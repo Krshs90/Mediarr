@@ -271,6 +271,11 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
               {seriesManagementErrorText(searchMutation.error)}
             </p>
           )}
+          {identifyMutation.isError && (
+            <p className="text-sm text-red-400">
+              {seriesManagementErrorText(identifyMutation.error)}
+            </p>
+          )}
           {searchMutation.data !== undefined && searchMutation.data.length === 0 && (
             <p className="text-sm text-zinc-500">No matches — try a different spelling.</p>
           )}
@@ -315,11 +320,6 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
             </ul>
           )}
 
-          {identifyMutation.isError && (
-            <p className="text-sm text-red-400">
-              {seriesManagementErrorText(identifyMutation.error)}
-            </p>
-          )}
         </section>
       )}
 
