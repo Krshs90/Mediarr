@@ -20,6 +20,8 @@ export const mediaLibrarySyncStateEnum = pgEnum('media_library_sync_state', [
 ]);
 // Mirrors ROOT_FOLDER_MODULE from @mediarr/shared (issue #22); keep in sync.
 export const rootFolderModuleEnum = pgEnum('root_folder_module', ['tv', 'movies', 'music', 'books']);
+// Mirrors INDEXER_PROTOCOL from @mediarr/shared (issue #76); keep in sync.
+export const indexerProtocolEnum = pgEnum('indexer_protocol', ['torznab', 'newznab']);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -209,6 +211,26 @@ export const tvEpisodes = pgTable(
     index().on(table.airDate),
     index().on(table.mediaItemId),
   ],
+);
+
+// Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
+// service (#78). The API key is AES-256-GCM ciphertext (see
+// apps/server/src/lib/crypto.ts); `categories` is a jsonb array of
+// Torznab/Newznab category ids — the db package doesn't depend on shared,
+// so the service layer enforces the shape (same as tv_quality_profiles).
+export const indexers = pgTable(
+  'indexers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    protocol: indexerProtocolEnum('protocol').notNull(),
+    baseUrl: text('base_url').notNull(),
+    apiKey: text('api_key').notNull(),
+    categories: jsonb('categories').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.name)],
 );
 
 export const settings = pgTable('settings', {

@@ -50,6 +50,13 @@
       "when": 1797123000811,
       "tag": "0006_marvelous_piledriver",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797130260172,
+      "tag": "0007_gray_freak",
+      "breakpoints": true
     }
   ]
 }

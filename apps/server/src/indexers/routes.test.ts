@@ -1,0 +1,226 @@
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createIndexerService } from './service.js';
+import { indexerRoutes } from './routes.js';
+import type { IndexerRow, IndexerStore } from './store.js';
+
+const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
+const SECRET = '***';
+
+const BASE_REQUEST = {
+  name: 'NZBGeek',
+  protocol: 'newznab' as const,
+  baseUrl: 'https://indexer.example.org/api',
+  apiKey: SECRET,
+  categories: [5070],
+  enabled: true,
+};
+
+function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
+  const rows = [...initial];
+  return {
+    async list() {
+      return [...rows];
+    },
+    async getById(id) {
+      return rows.find((row) => row.id === id) ?? null;
+    },
+    async getByName(name) {
+      return rows.find((row) => row.name === name) ?? null;
+    },
+    async insert(row) {
+      const created: IndexerRow = {
+        id: randomUUID(),
+        name: row.name,
+        protocol: row.protocol,
+        baseUrl: row.baseUrl,
+        apiKey: row.apiKey,
+        categories: row.categories,
+        enabled: row.enabled,
+        createdAt: new Date('2026-12-12T00:00:00Z'),
+      };
+      rows.push(created);
+      return { ...created };
+    },
+    async update(id, patch) {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (!row) return null;
+      if (patch.name !== undefined) row.name = patch.name;
+      if (patch.protocol !== undefined) row.protocol = patch.protocol;
+      if (patch.baseUrl !== undefined) row.baseUrl = patch.baseUrl;
+      if (patch.apiKey !== undefined) row.apiKey = patch.apiKey;
+      if (patch.categories !== undefined) row.categories = patch.categories;
+      if (patch.enabled !== undefined) row.enabled = patch.enabled;
+      return { ...row };
+    },
+    async remove(id) {
+      const index = rows.findIndex((row) => row.id === id);
+      if (index === -1) return false;
+      rows.splice(index, 1);
+      return true;
+    },
+  };
+}
+
+function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
+  return {
+    id: randomUUID(),
+    name: 'NZBGeek',
+    protocol: 'newznab',
+    baseUrl: 'https://indexer.example.org/api',
+    apiKey: 'seeded-ciphertext',
+    categories: [5070],
+    enabled: true,
+    createdAt: new Date('2026-12-12T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+const servers: Server[] = [];
+
+async function mount(store: IndexerStore): Promise<string> {
+  const service = createIndexerService({ store, credentialKey: TEST_KEY });
+  const app = express();
+  app.use(express.json());
+  app.use('/indexers', indexerRoutes({ service }));
+  app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(500).json({ error: 'internal_error' });
+  });
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const { port } = server.address() as AddressInfo;
+  servers.push(server);
+  return `http://127.0.0.1:${port}`;
+}
+
+afterAll(async () => {
+  await Promise.all(
+    servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+  );
+});
+
+/** POSTs a JSON body to the /indexers mount. Return type intentionally
+ * inferred: the express `Response` import shadows the global fetch one. */
+async function postIndexer(baseUrl: string, body: unknown) {
+  return fetch(`${baseUrl}/indexers`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('indexer config routes (issue #76)', () => {
+  it('lists indexers as DTOs and never exposes the API key', async () => {
+    const row = seedRow();
+    const url = await mount(createFakeStore([row]));
+    const res = await fetch(`${url}/indexers`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual([
+      {
+        id: row.id,
+        name: 'NZBGeek',
+        protocol: 'newznab',
+        baseUrl: 'https://indexer.example.org/api',
+        categories: [5070],
+        enabled: true,
+        createdAt: '2026-12-12T00:00:00.000Z',
+      },
+    ]);
+    expect(JSON.stringify(body)).not.toContain('apiKey');
+  });
+
+  it('creates with 201, applies request defaults, and normalizes the URL', async () => {
+    const url = await mount(createFakeStore());
+    const res = await postIndexer(url, {
+      name: '  Torznab One  ',
+      protocol: 'torznab',
+      baseUrl: 'https://t.example.org/',
+      apiKey: SECRET,
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as {
+      name: string;
+      baseUrl: string;
+      categories: number[];
+      enabled: boolean;
+    };
+    expect(body.name).toBe('Torznab One');
+    expect(body.baseUrl).toBe('https://t.example.org');
+    expect(body.categories).toEqual([]);
+    expect(body.enabled).toBe(true);
+    expect(JSON.stringify(body)).not.toContain(SECRET);
+  });
+
+  it('rejects invalid bodies with 400 invalid_request', async () => {
+    const url = await mount(createFakeStore());
+    for (const invalid of [
+      // Unknown protocol (schema enum)
+      { ...BASE_REQUEST, protocol: 'torrent' },
+      // Non-positive category id
+      { ...BASE_REQUEST, categories: [-1] },
+      // Whitespace-only name (trim + min(1))
+      { ...BASE_REQUEST, name: '   ' },
+      // Missing baseUrl
+      { name: 'X', protocol: 'torznab', apiKey: SECRET },
+    ]) {
+      const bad = await postIndexer(url, invalid);
+      expect(bad.status).toBe(400);
+      await expect(bad.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+  });
+
+  it('requires an API key on create with 400 api_key_required', async () => {
+    const url = await mount(createFakeStore());
+    const res = await postIndexer(url, { ...BASE_REQUEST, apiKey: undefined });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'api_key_required' });
+  });
+
+  it('answers 409 name_conflict on duplicate names', async () => {
+    const url = await mount(createFakeStore());
+    const first = await postIndexer(url, BASE_REQUEST);
+    expect(first.status).toBe(201);
+    const second = await postIndexer(url, { ...BASE_REQUEST, protocol: 'torznab' });
+    expect(second.status).toBe(409);
+    await expect(second.json()).resolves.toEqual({ error: 'name_conflict' });
+  });
+
+  it('updates with 200 and 404s on unknown ids', async () => {
+    const url = await mount(createFakeStore());
+    const created = await postIndexer(url, BASE_REQUEST);
+    const { id } = (await created.json()) as { id: string };
+
+    const updated = await fetch(`${url}/indexers/${id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, name: 'Renamed', enabled: false }),
+    });
+    expect(updated.status).toBe(200);
+    await expect(updated.json()).resolves.toMatchObject({ name: 'Renamed', enabled: false });
+
+    const missing = await fetch(`${url}/indexers/ix-9`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(BASE_REQUEST),
+    });
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('deletes with 204 and 404s on unknown ids', async () => {
+    const url = await mount(createFakeStore());
+    const created = await postIndexer(url, BASE_REQUEST);
+    const { id } = (await created.json()) as { id: string };
+
+    const deleted = await fetch(`${url}/indexers/${id}`, { method: 'DELETE' });
+    expect(deleted.status).toBe(204);
+
+    const missing = await fetch(`${url}/indexers/ix-9`, { method: 'DELETE' });
+    expect(missing.status).toBe(404);
+  });
+});

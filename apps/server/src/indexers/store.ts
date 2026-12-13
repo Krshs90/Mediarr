@@ -1,0 +1,96 @@
+import { eq } from 'drizzle-orm';
+import { schema, type MediarrDb } from '@mediarr/db';
+import type { IndexerProtocol } from '@mediarr/shared';
+
+/**
+ * Minimal persistence surface the indexer service (issue #76) needs, so
+ * credential encryption and validation can be tested without a live Postgres
+ * (same pattern as MediaServerStore in media-servers/store.ts).
+ * `categories` is raw jsonb — @mediarr/db doesn't depend on @mediarr/shared,
+ * so the service layer treats it as an opaque value and only the API
+ * boundary validates the shape.
+ */
+export interface IndexerRow {
+  id: string;
+  name: string;
+  protocol: IndexerProtocol;
+  baseUrl: string;
+  /** AES-256-GCM ciphertext (base64.iv.base64.tag.base64.data), never plaintext. */
+  apiKey: string;
+  /** jsonb array of Torznab/Newznab category ids; written only from validated input. */
+  categories: unknown;
+  enabled: boolean;
+  createdAt: Date;
+}
+
+export interface IndexerStore {
+  list(): Promise<IndexerRow[]>;
+  getById(id: string): Promise<IndexerRow | null>;
+  getByName(name: string): Promise<IndexerRow | null>;
+  insert(row: {
+    name: string;
+    protocol: IndexerProtocol;
+    baseUrl: string;
+    apiKey: string;
+    categories: number[];
+    enabled: boolean;
+  }): Promise<IndexerRow>;
+  update(
+    id: string,
+    patch: {
+      name?: string;
+      protocol?: IndexerProtocol;
+      baseUrl?: string;
+      apiKey?: string;
+      categories?: number[];
+      enabled?: boolean;
+    },
+  ): Promise<IndexerRow | null>;
+  remove(id: string): Promise<boolean>;
+}
+
+export function createIndexerStore(db: MediarrDb): IndexerStore {
+  return {
+    async list() {
+      return db.select().from(schema.indexers);
+    },
+    async getById(id) {
+      const [row] = await db
+        .select()
+        .from(schema.indexers)
+        .where(eq(schema.indexers.id, id))
+        .limit(1);
+      return row ?? null;
+    },
+    async getByName(name) {
+      const [row] = await db
+        .select()
+        .from(schema.indexers)
+        .where(eq(schema.indexers.name, name))
+        .limit(1);
+      return row ?? null;
+    },
+    async insert(row) {
+      const [created] = await db.insert(schema.indexers).values(row).returning();
+      if (!created) {
+        throw new Error('Indexer insert returned no row');
+      }
+      return created;
+    },
+    async update(id, patch) {
+      const [updated] = await db
+        .update(schema.indexers)
+        .set(patch)
+        .where(eq(schema.indexers.id, id))
+        .returning();
+      return updated ?? null;
+    },
+    async remove(id) {
+      const deleted = await db
+        .delete(schema.indexers)
+        .where(eq(schema.indexers.id, id))
+        .returning();
+      return deleted.length > 0;
+    },
+  };
+}
