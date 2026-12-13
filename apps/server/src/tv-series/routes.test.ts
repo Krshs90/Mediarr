@@ -35,6 +35,21 @@ function createFakeStore(
       state.set(id, { ...target, tmdbId });
       return true;
     },
+    // Mirrors the real store's #131 guarded replacement; the purge/reset
+    // side effects are invisible at this level.
+    async replaceTmdbId(id, oldTmdbId, newTmdbId) {
+      const target = state.get(id);
+      if (target === undefined || target.tmdbId !== oldTmdbId) {
+        return { status: 'stale' };
+      }
+      for (const [otherId, row] of state) {
+        if (otherId !== id && row.tmdbId === newTmdbId) {
+          return { status: 'conflict' };
+        }
+      }
+      state.set(id, { ...target, tmdbId: newTmdbId });
+      return { status: 'replaced', purged: 0, retained: 0 };
+    },
   };
 }
 
@@ -122,7 +137,12 @@ describe('PUT /tv/series/:seriesId/tmdb-id', () => {
 
     const res = await put(`${url}/tv/series/${SERIES_ID}/tmdb-id`, { tmdbId: 97727 });
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ seriesId: SERIES_ID, tmdbId: 97727 });
+    await expect(res.json()).resolves.toEqual({
+      seriesId: SERIES_ID,
+      tmdbId: 97727,
+      purged: 0,
+      retained: 0,
+    });
     expect(store.state.get(SERIES_ID)?.tmdbId).toBe(97727);
   });
 
@@ -132,7 +152,12 @@ describe('PUT /tv/series/:seriesId/tmdb-id', () => {
 
     const res = await put(`${url}/tv/series/${SERIES_ID}/tmdb-id`, { tmdbId: 97727 });
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ seriesId: SERIES_ID, tmdbId: 97727 });
+    await expect(res.json()).resolves.toEqual({
+      seriesId: SERIES_ID,
+      tmdbId: 97727,
+      purged: 0,
+      retained: 0,
+    });
     expect(store.state.get(SERIES_ID)?.tmdbId).toBe(97727);
   });
 
@@ -178,6 +203,8 @@ describe('PUT /tv/series/:seriesId/tmdb-id', () => {
       { tmdbId: 1.5 },
       // Above the integer column's bound.
       { tmdbId: 2_147_483_648 },
+      // Non-boolean replace flag (#131).
+      { tmdbId: 97727, replace: 'yes' },
     ]) {
       const res = await put(`${url}/tv/series/${SERIES_ID}/tmdb-id`, body);
       expect(res.status, JSON.stringify(body)).toBe(400);
@@ -191,5 +218,39 @@ describe('PUT /tv/series/:seriesId/tmdb-id', () => {
     const res = await put(`${url}/tv/series/not-a-uuid/tmdb-id`, { tmdbId: 97727 });
     expect(res.status).toBe(400);
     await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+  });
+
+  it('replaces a wrong match when the body carries replace: true (#131)', async () => {
+    const store = createFakeStore([{ id: SERIES_ID, tmdbId: 1396, monitored: true }]);
+    const url = await mount(store);
+
+    const res = await put(`${url}/tv/series/${SERIES_ID}/tmdb-id`, {
+      tmdbId: 97727,
+      replace: true,
+    });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      seriesId: SERIES_ID,
+      tmdbId: 97727,
+      purged: 0,
+      retained: 0,
+    });
+    expect(store.state.get(SERIES_ID)?.tmdbId).toBe(97727);
+  });
+
+  it('answers 409 tmdb_id_conflict for a replacement onto a held id (#131)', async () => {
+    const store = createFakeStore([
+      { id: OTHER_SERIES_ID, tmdbId: 97727, monitored: true },
+      { id: SERIES_ID, tmdbId: 1396, monitored: true },
+    ]);
+    const url = await mount(store);
+
+    const res = await put(`${url}/tv/series/${SERIES_ID}/tmdb-id`, {
+      tmdbId: 97727,
+      replace: true,
+    });
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: 'tmdb_id_conflict' });
+    expect(store.state.get(SERIES_ID)?.tmdbId).toBe(1396);
   });
 });

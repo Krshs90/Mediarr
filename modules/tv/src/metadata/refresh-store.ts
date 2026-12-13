@@ -30,6 +30,13 @@ export interface TvEpisodeMetadataWrite {
   /** YYYY-MM-DD from the provider, parsed to a UTC-midnight Date; null when unknown. */
   airDate: Date | null;
   stillUrl: string | null;
+  /**
+   * Provenance (issue #131): always true — the refresh engine only creates
+   * provider rows, and a TMDB-id replacement purges marked rows that gained
+   * no file. The import engine never writes the column, so file-linked
+   * episodes stay out of the purge.
+   */
+  providerCreated: boolean;
 }
 
 /**
@@ -176,6 +183,7 @@ export function createTvRefreshStore(db: MediarrDb): TvRefreshStore {
         title: row.title,
         airDate: row.airDate,
         stillUrl: row.stillUrl,
+        providerCreated: row.providerCreated,
       });
     },
 

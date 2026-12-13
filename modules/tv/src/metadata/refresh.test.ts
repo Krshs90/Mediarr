@@ -25,6 +25,8 @@ interface FakeState {
     stillUrl: string | null;
     mediaItemId: string | null;
     filePath: string | null;
+    // Set by the engine's creates (#131); hand-pushed fixture rows omit it.
+    providerCreated?: boolean;
   }>;
   updates: Array<{ id: string; values: { title?: string; airDate?: Date; stillUrl?: string } }>;
   seriesUpdates: Array<{ id: string; values: TvSeriesMetadataValues }>;
@@ -95,6 +97,7 @@ function fakeStore(state: Partial<FakeState> = {}): TvRefreshStore & { state: Fa
         stillUrl: row.stillUrl,
         mediaItemId: null,
         filePath: null,
+        providerCreated: row.providerCreated,
       });
     }),
     updateSeriesMetadata: vi.fn(async (id: string, values: TvSeriesMetadataValues) => {
@@ -204,6 +207,7 @@ describe('runTvMetadataRefresh', () => {
         stillUrl: null,
         mediaItemId: null,
         filePath: null,
+        providerCreated: true,
       },
       {
         id: 'ep-3',
@@ -214,6 +218,7 @@ describe('runTvMetadataRefresh', () => {
         stillUrl: null,
         mediaItemId: null,
         filePath: null,
+        providerCreated: true,
       },
     ]);
     expect(seriesId).toBe('series-1');
@@ -321,6 +326,25 @@ describe('runTvMetadataRefresh', () => {
     expect(summary.episodesSkipped).toBe(2);
     expect(summary.episodesCreated).toBe(1);
     expect(store.state.episodes.map((row) => row.episodeNumber)).toEqual(['5-6', '7']);
+  });
+
+  it('marks every episode it creates with provider provenance (#131)', async () => {
+    const store = fakeStore();
+    trackedSeries(store.state);
+    const provider = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(
+        metadataSeries({ seasons: [{ seasonNumber: 1, episodeCount: 2 }] }),
+      ),
+      getSeasonEpisodes: vi.fn().mockResolvedValue([
+        metadataEpisode({ episodeNumber: 1 }),
+        metadataEpisode({ episodeNumber: 2 }),
+      ]),
+    });
+
+    const summary = await runTvMetadataRefresh(store, provider);
+
+    expect(summary.episodesCreated).toBe(2);
+    expect(store.state.episodes.map((row) => row.providerCreated)).toEqual([true, true]);
   });
 
   it('counts a series the provider no longer knows as a failure', async () => {

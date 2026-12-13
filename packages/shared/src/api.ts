@@ -447,10 +447,14 @@ export type SeriesMonitoredRequest = z.infer<typeof SERIES_MONITORED_REQUEST>;
 /**
  * Admin manual-identify request (issue #123): adopt this provider id for
  * the series. The bound matches the integer column; conflicts are checked
- * against the library server-side.
+ * against the library server-side. `replace` (issue #131) carries explicit
+ * replacement intent: absent/false keeps the 409 already_matched default on
+ * a matched series; true replaces the match, purging file-less
+ * provider-created episodes and resetting provider-managed series metadata.
  */
 export const SERIES_TMDB_ID_REQUEST = z.object({
   tmdbId: z.number().int().positive().max(2_147_483_647),
+  replace: z.boolean().optional(),
 });
 export type SeriesTmdbIdRequest = z.infer<typeof SERIES_TMDB_ID_REQUEST>;
 

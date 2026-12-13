@@ -43,6 +43,13 @@
       "when": 1797039523212,
       "tag": "0005_conscious_thena",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797123000811,
+      "tag": "0006_marvelous_piledriver",
+      "breakpoints": true
     }
   ]
 }
