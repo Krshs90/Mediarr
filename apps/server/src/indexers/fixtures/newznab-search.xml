@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>
+    <title>NZB Fixture Indexer</title>
+    <description>Newznab fixture for issue #77 — recorded-feed shape, synthetic values.</description>
+    <item>
+      <title>Abbott.Elementary.S01E02.1080p.WEB-DD.x264-NTb</title>
+      <guid>https://fixture.example/get_nzb.php?id=507001</guid>
+      <link>https://fixture.example/details/507001</link>
+      <comments>https://fixture.example/get_nzb.php?id=507001</comments>
+      <pubDate>Fri, 12 Dec 2026 10:00:00 -0000</pubDate>
+      <category>5070</category>
+      <size>241172224</size>
+      <enclosure url="https://fixture.example/get_nzb.php?id=507001" length="241172224" type="application/x-nzb"/>
+      <newznab:attr name="category" value="5070"/>
+    </item>
+    <item>
+      <title>Some.Movie.2010.720p.BluRay.x264</title>
+      <guid>https://fixture.example/get_nzb.php?id=200002</guid>
+      <pubDate>Thu, 11 Dec 2026 22:00:00 -0000</pubDate>
+      <size>5242880000</size>
+      <enclosure url="https://fixture.example/get_nzb.php?id=200002" type="application/x-nzb"/>
+      <newznab:attr name="category" value="2000"/>
+    </item>
+    <item>
+      <title>No Size Element Release</title>
+      <guid>https://fixture.example/get_nzb.php?id=200003</guid>
+      <pubDate>Thu, 11 Dec 2026 21:00:00 -0000</pubDate>
+      <enclosure url="https://fixture.example/get_nzb.php?id=200003" length="1048576" type="application/x-nzb"/>
+    </item>
+  </channel>
+</rss>

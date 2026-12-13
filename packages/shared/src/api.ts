@@ -649,6 +649,28 @@ export const INDEXER_REQUEST = z.object({
 });
 export type IndexerRequest = z.infer<typeof INDEXER_REQUEST>;
 
+/**
+ * One normalized release from an indexer search (issue #77). Torznab and
+ * Newznab feeds parse into this shape; fields a feed doesn't carry are
+ * null rather than guessed. The M4 search service (#78) aggregates these
+ * across configured indexers.
+ */
+export const INDEXER_RELEASE = z.object({
+  title: z.string(),
+  /** Bytes; null when the feed reports no size. */
+  size: z.number().int().nonnegative().nullable(),
+  /** Torrent feeds only; null for Newznab or feeds without the attribute. */
+  seeders: z.number().int().nonnegative().nullable(),
+  leechers: z.number().int().nonnegative().nullable(),
+  /** Grabbable link: enclosure .torrent/.nzb URL, magnet, or comments page. */
+  downloadUrl: z.string(),
+  /** Feed guid — info-hash reference or NZB message id; null when absent. */
+  guid: z.string().nullable(),
+  /** Torznab/Newznab category id; null when the item carries none. */
+  category: z.number().int().nonnegative().nullable(),
+});
+export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),
