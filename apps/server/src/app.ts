@@ -16,6 +16,9 @@ import { mediaServerRoutes } from './media-servers/routes.js';
 import { createLibraryStore } from './libraries/store.js';
 import { createLibraryService } from './libraries/service.js';
 import { libraryRoutes } from './libraries/routes.js';
+import { createIndexerStore } from './indexers/store.js';
+import { createIndexerService } from './indexers/service.js';
+import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-refresh/routes.js';
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
@@ -150,6 +153,20 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     requireAdmin,
     libraryRoutes({ service: libraryService }),
+  );
+  // Indexer configuration (issue #76): admin-only infrastructure config like
+  // media servers — search sources and their encrypted API keys. The M4
+  // search service (#78) consumes these rows; this slice ships config only.
+  app.use(
+    `${API_PREFIX}/indexers`,
+    requireAuthMiddleware,
+    requireAdmin,
+    indexerRoutes({
+      service: createIndexerService({
+        store: createIndexerStore(deps.db),
+        credentialKey: deps.config.credentialKey,
+      }),
+    }),
   );
   // TV library import (issue #88): a whole-library operation like sync, so
   // admin-only with the same 202 + job-id trigger shape. The fixed dedupe

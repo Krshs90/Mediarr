@@ -607,6 +607,48 @@ export const TV_FILENAME_ATTRIBUTION_DTO = z.object({
 });
 export type TvFilenameAttributionDto = z.infer<typeof TV_FILENAME_ATTRIBUTION_DTO>;
 
+/**
+ * Indexer protocols (issue #76). Torznab serves torrent indexers, Newznab
+ * serves usenet; both answer the same `api?t=query` XML shape over HTTP,
+ * which the protocol clients (#77) implement.
+ */
+export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab']);
+export type IndexerProtocol = z.infer<typeof INDEXER_PROTOCOL>;
+
+/**
+ * An indexer configuration (issue #76). Never carries the API key — the
+ * search service (#78) decrypts it server-side, and the settings UI (#80)
+ * only needs the configuration.
+ */
+export const INDEXER_DTO = z.object({
+  id: z.string(),
+  name: z.string(),
+  protocol: INDEXER_PROTOCOL,
+  baseUrl: z.string(),
+  /** Torznab/Newznab category ids this indexer contributes to searches. */
+  categories: z.array(z.number().int().positive()),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+});
+export type IndexerDto = z.infer<typeof INDEXER_DTO>;
+
+/**
+ * Indexer create/edit request. The base URL must be a plain http(s) URL
+ * without userinfo, query or fragment (the protocol clients append the api
+ * path). On create `apiKey` is required; on edit, omitting it keeps the
+ * stored key. PUT is a full replace: omitted categories/enabled fall back
+ * to their defaults ([] / true).
+ */
+export const INDEXER_REQUEST = z.object({
+  name: z.string().trim().min(1).max(100),
+  protocol: INDEXER_PROTOCOL,
+  baseUrl: z.url(),
+  apiKey: z.string().min(1).max(4096).optional(),
+  categories: z.array(z.number().int().positive()).default([]),
+  enabled: z.boolean().default(true),
+});
+export type IndexerRequest = z.infer<typeof INDEXER_REQUEST>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),
