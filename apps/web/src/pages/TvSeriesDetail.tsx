@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { TvSeriesDetailDto } from '@mediarr/shared';
+import type { TvMetadataSearchHit, TvSeriesDetailDto } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import {
@@ -11,6 +11,8 @@ import {
   seriesFileCountLabel,
   seriesInitial,
   seriesManagementErrorText,
+  seriesReplaceConfirmLabel,
+  seriesReplaceSummaryLabel,
 } from './tv-helpers';
 
 const secondaryButtonClass =
@@ -24,7 +26,9 @@ const monitoredButtonClass =
  * tree, and the management flows that make the TV module usable end-to-end —
  * the series-level monitored toggle and quality-profile picker for admins,
  * plus the manual TMDB identify flow #107 reserved for "a future manual flow
- * with F". Episode monitoring stays read-only for now.
+ * with F" and its fix-wrong-match sibling (#132): the same search panel
+ * replaces an existing match behind an explicit confirmation. Episode
+ * monitoring stays read-only for now.
  */
 export default function TvSeriesDetail() {
   const { id } = useParams<{ id: string }>();
@@ -69,7 +73,12 @@ export default function TvSeriesDetail() {
 function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAdmin: boolean }) {
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
-  const [identifyOpen, setIdentifyOpen] = useState(false);
+  // The TMDB panel serves both flows (#132): 'identify' attaches a provider
+  // id to a title-only series, 'replace' swaps an existing match behind an
+  // explicit confirmation step.
+  const [panelMode, setPanelMode] = useState<'identify' | 'replace' | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<TvMetadataSearchHit | null>(null);
+  const [replaceSummary, setReplaceSummary] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Shares the Settings cache key so both surfaces see one profile list.
@@ -105,10 +114,15 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
   });
 
   const identifyMutation = useMutation({
-    mutationFn: (tmdbId: number) => api.identifySeriesTmdbId(detail.id, tmdbId),
-    onSuccess: () => {
-      setIdentifyOpen(false);
+    mutationFn: (target: { tmdbId: number; replace?: boolean }) =>
+      api.identifySeriesTmdbId(detail.id, target.tmdbId, target.replace),
+    onSuccess: (result) => {
+      setPanelMode(null);
+      setPendingReplace(null);
       searchMutation.reset();
+      // The summary label is null unless a replacement actually moved
+      // episode counts, so identify successes never show one.
+      setReplaceSummary(seriesReplaceSummaryLabel(result));
       invalidateSeries();
     },
     // No onError here on purpose: the panel below renders identifyMutation's
@@ -210,33 +224,54 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
                   ))}
                 </select>
 
-                {detail.tmdbId === null && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActionError(null);
-                      setIdentifyOpen((open) => !open);
-                    }}
-                    className={secondaryButtonClass}
-                  >
-                    {identifyOpen ? 'Close identify' : 'Identify on TMDB'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionError(null);
+                    setReplaceSummary(null);
+                    setPendingReplace(null);
+                    const mode = detail.tmdbId === null ? 'identify' : 'replace';
+                    setPanelMode((current) => (current === mode ? null : mode));
+                  }}
+                  className={secondaryButtonClass}
+                >
+                  {panelMode !== null
+                    ? 'Close'
+                    : detail.tmdbId === null
+                      ? 'Identify on TMDB'
+                      : 'Replace match'}
+                </button>
               </div>
             )}
 
             {actionError !== null && <p className="text-sm text-red-400">{actionError}</p>}
+            {replaceSummary !== null && (
+              <p className="text-sm text-emerald-400">{replaceSummary}</p>
+            )}
           </div>
         </div>
       </section>
 
-      {isAdmin && detail.tmdbId === null && identifyOpen && (
+      {isAdmin && panelMode !== null && (
         <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
           <div>
-            <h2 className="text-lg font-semibold">Identify on TMDB</h2>
+            <h2 className="text-lg font-semibold">
+              {panelMode === 'replace' ? 'Replace match' : 'Identify on TMDB'}
+            </h2>
             <p className="text-sm text-zinc-500">
-              Search for the right series and attach it. Episode and metadata
-              details arrive on the next metadata refresh.
+              {panelMode === 'replace' ? (
+                <>
+                  Search for the correct series and replace the current match
+                  (TMDB {detail.tmdbId ?? '—'}). Provider-created episodes
+                  without files are removed; episodes with files are kept.
+                  Fresh details arrive on the next metadata refresh.
+                </>
+              ) : (
+                <>
+                  Search for the right series and attach it. Episode and
+                  metadata details arrive on the next metadata refresh.
+                </>
+              )}
             </p>
           </div>
 
@@ -246,6 +281,8 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
               event.preventDefault();
               const query = searchQuery.trim();
               if (query !== '') {
+                // New results invalidate a pending confirmation (#132).
+                setPendingReplace(null);
                 searchMutation.mutate(query);
               }
             }}
@@ -276,6 +313,40 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
               {seriesManagementErrorText(identifyMutation.error)}
             </p>
           )}
+          {panelMode === 'replace' && detail.tmdbId !== null && pendingReplace !== null && (
+            <div className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
+              <p className="text-sm text-zinc-300">
+                {seriesReplaceConfirmLabel(detail.tmdbId, pendingReplace)}
+              </p>
+              <p className="text-sm text-zinc-500">
+                Episodes created by the provider without files are removed;
+                episodes with files are kept.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={identifyMutation.isPending}
+                  onClick={() => {
+                    setActionError(null);
+                    identifyMutation.mutate({
+                      tmdbId: pendingReplace.tmdbId,
+                      replace: true,
+                    });
+                  }}
+                  className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-sm text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-40"
+                >
+                  Confirm replacement
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingReplace(null)}
+                  className={secondaryButtonClass}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {searchMutation.data !== undefined && searchMutation.data.length === 0 && (
             <p className="text-sm text-zinc-500">No matches — try a different spelling.</p>
           )}
@@ -304,17 +375,33 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
                       {hit.firstAiredAt === null ? 'Unknown air date' : hit.firstAiredAt.slice(0, 4)}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={identifyMutation.isPending}
-                    onClick={() => {
-                      setActionError(null);
-                      identifyMutation.mutate(hit.tmdbId);
-                    }}
-                    className={secondaryButtonClass}
-                  >
-                    Identify
-                  </button>
+                  {panelMode === 'replace' ? (
+                    <button
+                      type="button"
+                      disabled={identifyMutation.isPending}
+                      onClick={() => {
+                        setActionError(null);
+                        setPendingReplace(
+                          pendingReplace?.tmdbId === hit.tmdbId ? null : hit,
+                        );
+                      }}
+                      className={secondaryButtonClass}
+                    >
+                      Replace
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={identifyMutation.isPending}
+                      onClick={() => {
+                        setActionError(null);
+                        identifyMutation.mutate({ tmdbId: hit.tmdbId });
+                      }}
+                      className={secondaryButtonClass}
+                    >
+                      Identify
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

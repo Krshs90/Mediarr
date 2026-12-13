@@ -11,6 +11,8 @@ import {
   seriesFileCountLabel,
   seriesInitial,
   seriesManagementErrorText,
+  seriesReplaceConfirmLabel,
+  seriesReplaceSummaryLabel,
   shiftDateOnly,
   toDateOnly,
 } from './tv-helpers';
@@ -162,5 +164,35 @@ describe('seriesManagementErrorText (issue #125)', () => {
       'Request failed (HTTP 500).',
     );
     expect(seriesManagementErrorText('nope')).toBe('Something went wrong.');
+  });
+});
+
+describe('replacement helpers (issue #132)', () => {
+  it('summarizes what a replacement did to the wrong-match episodes', () => {
+    expect(seriesReplaceSummaryLabel({ purged: 4, retained: 1 })).toBe(
+      'Removed 4 wrong-match episodes; kept 1 with files.',
+    );
+    expect(seriesReplaceSummaryLabel({ purged: 1, retained: 0 })).toBe(
+      'Removed 1 wrong-match episode.',
+    );
+    expect(seriesReplaceSummaryLabel({ purged: 0, retained: 2 })).toBe('Kept 2 with files.');
+  });
+
+  it('stays silent when a replacement changed nothing', () => {
+    expect(seriesReplaceSummaryLabel({ purged: 0, retained: 0 })).toBeNull();
+  });
+
+  it('names the incoming match and the replaced id in the confirmation', () => {
+    expect(
+      seriesReplaceConfirmLabel(97727, {
+        title: 'Abbott Elementary',
+        firstAiredAt: '2021-12-07',
+      }),
+    ).toBe(
+      'Replace the match with "Abbott Elementary" (2021)? The series is currently matched to TMDB 97727.',
+    );
+    expect(
+      seriesReplaceConfirmLabel(1396, { title: 'Unknown', firstAiredAt: null }),
+    ).toBe('Replace the match with "Unknown"? The series is currently matched to TMDB 1396.');
   });
 });

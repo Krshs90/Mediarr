@@ -141,10 +141,14 @@ export const api = {
       `/api/v1/tv/series/${encodeURIComponent(id)}/monitored`,
       { method: 'PUT', body: JSON.stringify({ monitored }) },
     ),
-  identifySeriesTmdbId: (id: string, tmdbId: number) =>
-    request<{ seriesId: string; tmdbId: number }>(
+  // The replace flag (issues #131/#132) opts an already-matched series into
+  // a replacement; absent/false keeps the 409 already_matched default. The
+  // response carries purged/retained episode counts from a replacement
+  // (always 0 on the plain-identify paths).
+  identifySeriesTmdbId: (id: string, tmdbId: number, replace?: boolean) =>
+    request<{ seriesId: string; tmdbId: number; purged: number; retained: number }>(
       `/api/v1/tv/series/${encodeURIComponent(id)}/tmdb-id`,
-      { method: 'PUT', body: JSON.stringify({ tmdbId }) },
+      { method: 'PUT', body: JSON.stringify({ tmdbId, replace }) },
     ),
   setSeriesQualityProfile: (id: string, profileId: string | null) =>
     request<{ seriesId: string; profileId: string | null }>(

@@ -150,7 +150,12 @@ beforeEach(() => {
   vi.mocked(api.tvMetadataSearch).mockResolvedValue([]);
   vi.mocked(api.qualityProfiles).mockResolvedValue([]);
   vi.mocked(api.setSeriesMonitored).mockResolvedValue({ seriesId: 'series-1', monitored: false });
-  vi.mocked(api.identifySeriesTmdbId).mockResolvedValue({ seriesId: 'series-1', tmdbId: 1234 });
+  vi.mocked(api.identifySeriesTmdbId).mockResolvedValue({
+    seriesId: 'series-1',
+    tmdbId: 1234,
+    purged: 0,
+    retained: 0,
+  });
   vi.mocked(api.setSeriesQualityProfile).mockResolvedValue({
     seriesId: 'series-1',
     profileId: null,
@@ -276,7 +281,9 @@ describe('TV series manual identify flow (issue #125)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Identify' }));
     await vi.waitFor(() => {
-      expect(api.identifySeriesTmdbId).toHaveBeenCalledWith('series-1', 1234);
+      // The third argument is the replace flag (#131); undefined keeps the
+      // plain-identify wire shape.
+      expect(api.identifySeriesTmdbId).toHaveBeenCalledWith('series-1', 1234, undefined);
     });
   });
 
@@ -321,5 +328,110 @@ describe('TV series manual identify flow (issue #125)', () => {
     await searchFor(user, 'zzz');
 
     expect(await screen.findByText('No matches — try a different spelling.')).toBeInTheDocument();
+  });
+});
+
+describe('TV series replace-match flow (issue #132)', () => {
+  it('offers replace on matched series and names the current match', async () => {
+    const user = userEvent.setup();
+    renderDetail();
+
+    const trigger = await screen.findByRole('button', { name: 'Replace match' });
+    await user.click(trigger);
+    expect(screen.getByRole('heading', { name: 'Replace match' })).toBeInTheDocument();
+    expect(screen.getByText(/replace the current match \(TMDB 97727\)/)).toBeInTheDocument();
+  });
+
+  it('hides the replace control from non-admin users', async () => {
+    vi.mocked(api.me).mockResolvedValue({ user: VIEWER });
+    renderDetail();
+
+    await screen.findByRole('heading', { name: 'Inside Job' });
+    expect(screen.queryByRole('button', { name: 'Replace match' })).not.toBeInTheDocument();
+  });
+
+  it('replaces a wrong match after an explicit confirmation', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvMetadataSearch).mockResolvedValue([HIT]);
+    vi.mocked(api.identifySeriesTmdbId).mockResolvedValue({
+      seriesId: 'series-1',
+      tmdbId: 1234,
+      purged: 2,
+      retained: 1,
+    });
+    renderDetail();
+
+    await user.click(await screen.findByRole('button', { name: 'Replace match' }));
+    await searchFor(user, 'Abbott');
+    await user.click(screen.getByRole('button', { name: 'Replace' }));
+
+    // The confirmation names the incoming match and the id being replaced,
+    // and nothing fires before it.
+    expect(
+      screen.getByText(
+        'Replace the match with "Abbott Elementary" (2021)? The series is currently matched to TMDB 97727.',
+      ),
+    ).toBeInTheDocument();
+    expect(api.identifySeriesTmdbId).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Confirm replacement' }));
+    await vi.waitFor(() => {
+      expect(api.identifySeriesTmdbId).toHaveBeenCalledWith('series-1', 1234, true);
+    });
+    expect(
+      await screen.findByText('Removed 2 wrong-match episodes; kept 1 with files.'),
+    ).toBeInTheDocument();
+  });
+
+  it('canceling the confirmation fires no mutation', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvMetadataSearch).mockResolvedValue([HIT]);
+    renderDetail();
+
+    await user.click(await screen.findByRole('button', { name: 'Replace match' }));
+    await searchFor(user, 'Abbott');
+    await user.click(screen.getByRole('button', { name: 'Replace' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(
+      screen.queryByText(/currently matched to TMDB 97727/),
+    ).not.toBeInTheDocument();
+    expect(api.identifySeriesTmdbId).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when a replacement changed no episodes', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvMetadataSearch).mockResolvedValue([HIT]);
+    renderDetail();
+
+    await user.click(await screen.findByRole('button', { name: 'Replace match' }));
+    await searchFor(user, 'Abbott');
+    await user.click(screen.getByRole('button', { name: 'Replace' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm replacement' }));
+
+    await vi.waitFor(() => {
+      expect(api.identifySeriesTmdbId).toHaveBeenCalledWith('series-1', 1234, true);
+    });
+    expect(screen.queryByText(/wrong-match/)).not.toBeInTheDocument();
+  });
+
+  it('surfaces replacement conflicts and keeps the panel open', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvMetadataSearch).mockResolvedValue([HIT]);
+    vi.mocked(api.identifySeriesTmdbId).mockRejectedValue(
+      new ApiError(409, { error: 'tmdb_id_conflict' }),
+    );
+    renderDetail();
+
+    await user.click(await screen.findByRole('button', { name: 'Replace match' }));
+    await searchFor(user, 'Abbott');
+    await user.click(screen.getByRole('button', { name: 'Replace' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm replacement' }));
+
+    expect(
+      await screen.findByText('Another series already holds that TMDB id.'),
+    ).toBeInTheDocument();
+    // The panel stays open so the user can pick another hit or cancel.
+    expect(screen.getByRole('button', { name: 'Confirm replacement' })).toBeInTheDocument();
   });
 });
