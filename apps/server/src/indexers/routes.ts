@@ -1,9 +1,12 @@
 import { Router, type NextFunction, type Response } from 'express';
-import { INDEXER_REQUEST } from '@mediarr/shared';
+import { INDEXER_REQUEST, INDEXER_SEARCH_REQUEST } from '@mediarr/shared';
 import { IndexerError, type IndexerService } from './service.js';
+import type { IndexerSearchService } from './search.js';
 
 export interface IndexerRouteDeps {
   service: IndexerService;
+  /** Search fan-out across enabled indexers (issue #78). */
+  search: IndexerSearchService;
 }
 
 /**
@@ -30,6 +33,22 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
         return;
       }
       res.status(201).json(await deps.service.create(parsed.data));
+    } catch (error) {
+      respondError(res, next, error);
+    }
+  });
+
+  // Fan-out search across the enabled indexers (issue #78): the
+  // admin-triggered surface; the TV module consumes the same service
+  // in-process via ModuleContext.indexerSearch.
+  router.post('/search', async (req, res, next) => {
+    try {
+      const parsed = INDEXER_SEARCH_REQUEST.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      res.json(await deps.search.search(parsed.data));
     } catch (error) {
       respondError(res, next, error);
     }

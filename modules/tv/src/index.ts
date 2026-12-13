@@ -127,6 +127,12 @@ const TMDB_ID_SCHEMA = z.coerce.number().int().positive().max(2_147_483_647);
 const SEASON_NUMBER_SCHEMA = z.coerce.number().int().min(0).max(100);
 const SERIES_ID_SCHEMA = z.string().uuid();
 
+// Matches the shared INDEXER_SEARCH_REQUEST bounds (issue #78).
+const RELEASE_SEARCH_SCHEMA = z.object({
+  query: z.string().trim().min(1).max(200),
+  limit: z.coerce.number().int().positive().max(100).optional(),
+});
+
 /**
  * Creates the TV module. The metadata provider is built once per instance
  * (issue #23); passing `metadataProvider` lets tests inject a fake without
@@ -270,6 +276,33 @@ export function createTvModule(options: TvModuleOptions = {}): MediarrModule {
           return;
         }
         await run(res, (p) => p.getSeasonEpisodes(id.data, season.data));
+      });
+
+      // Release search through the indexer search service (issue #78): the
+      // in-process equivalent of Prowlarr's app sync. Like the other module
+      // reads, any signed-in user may query it; without the capability
+      // wired the route answers 503. Grabbing lives with M10.
+      router.get('/releases/search', async (req: Request, res: Response) => {
+        const indexerSearch = ctx.indexerSearch;
+        if (!indexerSearch) {
+          res.status(503).json(ERROR_RESPONSE.parse({ error: 'indexer_search_unavailable' }));
+          return;
+        }
+        const parsed = RELEASE_SEARCH_SCHEMA.safeParse({
+          query: req.query.q,
+          limit: req.query.limit,
+        });
+        if (!parsed.success) {
+          badRequest(res, 'invalid_query');
+          return;
+        }
+        res.json(
+          await indexerSearch.search({
+            query: parsed.data.query,
+            mediaType: 'tv',
+            limit: parsed.data.limit,
+          }),
+        );
       });
 
       return router;

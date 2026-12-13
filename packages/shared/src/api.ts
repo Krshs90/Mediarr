@@ -671,6 +671,46 @@ export const INDEXER_RELEASE = z.object({
 });
 export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
 
+/**
+ * Per-media-type category mapping for indexer searches (issue #78). Values
+ * follow the standard Newznab/Torznab category scheme (5000 TV, 5030 TV/SD,
+ * 5040 TV/HD — the two public references agree; 5070 is not a standard
+ * entry). The search service intersects these with each indexer's
+ * configured categories; an indexer whose configuration doesn't overlap
+ * carries no such content and is skipped. Only 'tv' is mapped — the TV
+ * module is the first consumer; other media types join with their module
+ * (movies: M5).
+ */
+export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {
+  tv: [5000, 5030, 5040],
+};
+
+export const INDEXER_SEARCH_REQUEST = z.object({
+  query: z.string().trim().min(1).max(200),
+  /** Media module id the search is for ('tv', …); must exist in the map. */
+  mediaType: z.string().min(1).max(32),
+  limit: z.number().int().positive().max(100).optional(),
+});
+export type IndexerSearchRequest = z.infer<typeof INDEXER_SEARCH_REQUEST>;
+
+/** One indexer's search failure — a static reason code from the protocol clients. */
+export const INDEXER_SEARCH_ERROR = z.object({
+  indexerId: z.string(),
+  code: z.string(),
+});
+export type IndexerSearchError = z.infer<typeof INDEXER_SEARCH_ERROR>;
+
+/**
+ * Search fan-out outcome: merged, deduplicated releases plus per-indexer
+ * failures. A search where some indexers failed still answers 200 — the
+ * errors array says which indexers didn't contribute.
+ */
+export const INDEXER_SEARCH_RESPONSE = z.object({
+  results: z.array(INDEXER_RELEASE),
+  errors: z.array(INDEXER_SEARCH_ERROR),
+});
+export type IndexerSearchResponse = z.infer<typeof INDEXER_SEARCH_RESPONSE>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),

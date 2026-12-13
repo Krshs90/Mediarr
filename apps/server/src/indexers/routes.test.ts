@@ -4,8 +4,9 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createIndexerService } from './service.js';
+import { createIndexerService, IndexerError } from './service.js';
 import { indexerRoutes } from './routes.js';
+import type { IndexerSearchService } from './search.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -82,11 +83,18 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
 
 const servers: Server[] = [];
 
-async function mount(store: IndexerStore): Promise<string> {
+const stubSearch: IndexerSearchService = {
+  search: async () => ({ results: [], errors: [] }),
+};
+
+async function mount(
+  store: IndexerStore,
+  search: IndexerSearchService = stubSearch,
+): Promise<string> {
   const service = createIndexerService({ store, credentialKey: TEST_KEY });
   const app = express();
   app.use(express.json());
-  app.use('/indexers', indexerRoutes({ service }));
+  app.use('/indexers', indexerRoutes({ service, search }));
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: 'internal_error' });
   });
@@ -222,5 +230,72 @@ describe('indexer config routes (issue #76)', () => {
 
     const missing = await fetch(`${url}/indexers/ix-9`, { method: 'DELETE' });
     expect(missing.status).toBe(404);
+  });
+});
+
+describe('POST /indexers/search (issue #78)', () => {
+  const RELEASE = {
+    title: 'Abbott Elementary S01E02 1080p WEB-DD',
+    size: 356517240,
+    seeders: 23,
+    leechers: null,
+    downloadUrl: 'https://fixture.example/dl/a.torrent',
+    guid: 'hash-a1',
+    category: 5040,
+  };
+
+  it('passes a validated request to the search service and returns its outcome', async () => {
+    const seen: unknown[] = [];
+    const search: IndexerSearchService = {
+      search: async (request) => {
+        seen.push(request);
+        return { results: [RELEASE], errors: [] };
+      },
+    };
+    const url = await mount(createFakeStore(), search);
+    const res = await fetch(`${url}/indexers/search`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'Abbott Elementary S01E02', mediaType: 'tv', limit: 5 }),
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([{ query: 'Abbott Elementary S01E02', mediaType: 'tv', limit: 5 }]);
+    await expect(res.json()).resolves.toEqual({ results: [RELEASE], errors: [] });
+  });
+
+  it('rejects invalid bodies with 400 invalid_request', async () => {
+    const url = await mount(createFakeStore());
+    for (const invalid of [
+      // Missing mediaType
+      { query: 'Abbott S01E02' },
+      // Whitespace-only query (trim + min(1))
+      { query: '   ', mediaType: 'tv' },
+      // limit must be a positive int
+      { query: 'q', mediaType: 'tv', limit: 0 },
+    ]) {
+      const bad = await fetch(`${url}/indexers/search`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(invalid),
+      });
+      expect(bad.status).toBe(400);
+      await expect(bad.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+  });
+
+  it('maps service errors to their status and static code', async () => {
+    const search: IndexerSearchService = {
+      search: async () => {
+        throw new IndexerError(400, 'unsupported_media_type');
+      },
+    };
+    const url = await mount(createFakeStore(), search);
+    const res = await fetch(`${url}/indexers/search`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'q', mediaType: 'games' }),
+    });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'unsupported_media_type' });
   });
 });
