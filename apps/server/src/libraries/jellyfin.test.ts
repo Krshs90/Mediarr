@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { HttpFetch } from '../media-servers/clients.js';
 import {
   fetchJellyfinLibraries,
-  fetchJellyfinUpdatedSince,
+  jellyfinDateToMs,
+  jellyfinItemChangeKey,
   jellyfinTicksToMs,
   msToJellyfinTicks,
   walkJellyfinItems,
@@ -15,6 +16,9 @@ import {
 const EPOCH_TICKS = '621355968000000000';
 const TICKS_2020 = '637134336000000000';
 const MS_2020 = 1_577_836_800_000;
+// The exact shape a live Jellyfin 12.4 returned during #97 verification:
+// ISO-8601 with seven fractional digits, not .NET ticks.
+const ISO_2022_LIVE = '2022-11-21T11:40:14.0000000Z';
 
 interface FakeSpec {
   status?: number;
@@ -67,6 +71,70 @@ describe('jellyfin tick conversion', () => {
   it('emits exact ticks via BigInt and round-trips a modern date', () => {
     expect(msToJellyfinTicks(new Date(MS_2020))).toBe(TICKS_2020);
     expect(jellyfinTicksToMs(msToJellyfinTicks(new Date(MS_2020)))?.getTime()).toBe(MS_2020);
+  });
+});
+
+describe('jellyfinDateToMs (issue #97)', () => {
+  it('parses the ISO-8601 form Jellyfin 12.x serves', () => {
+    // The live 12.4 value carried seven fractional digits; parsing must not
+    // depend on that being trimmed.
+    expect(jellyfinDateToMs(ISO_2022_LIVE)?.getTime()).toBe(
+      new Date('2022-11-21T11:40:14Z').getTime(),
+    );
+  });
+
+  it('keeps pure-digit strings on the ticks path', () => {
+    expect(jellyfinDateToMs(TICKS_2020)?.toISOString()).toBe('2020-01-01T00:00:00.000Z');
+    expect(jellyfinDateToMs(637_134_336_000_000_000)?.getTime()).toBe(MS_2020);
+  });
+
+  it('returns null for missing or unparseable values', () => {
+    for (const bad of [null, undefined, '', 'not-a-date', 0, -1, Number.NaN]) {
+      expect(jellyfinDateToMs(bad)).toBeNull();
+    }
+  });
+});
+
+describe('jellyfinItemChangeKey (issue #97)', () => {
+  const base = {
+    Name: 'Pilot',
+    Path: '/data/tv/S01E01.mkv',
+    ProductionYear: 2008,
+    ParentIndexNumber: 1,
+    IndexNumber: 1,
+    SeriesName: 'Breaking Bad',
+    DateCreated: ISO_2022_LIVE,
+    ImageTags: { Primary: 'tag1' },
+  };
+
+  it('is stable for identical listings and a sha256 hex', () => {
+    const first = jellyfinItemChangeKey(base);
+    expect(first).toBe(jellyfinItemChangeKey({ ...base }));
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('changes when any hashed field changes', () => {
+    const edits = [
+      { ...base, Name: 'Pilot (remastered)' },
+      { ...base, Path: '/data/tv/moved/S01E01.mkv' },
+      { ...base, ProductionYear: 2009 },
+      { ...base, ParentIndexNumber: 2 },
+      { ...base, IndexNumber: 2 },
+      { ...base, SeriesName: 'Better Call Bad' },
+      { ...base, DateCreated: '2023-01-01T00:00:00.0000000Z' },
+      { ...base, ImageTags: { Primary: 'tag2' } },
+    ];
+    for (const edited of edits) {
+      expect(jellyfinItemChangeKey(edited)).not.toBe(jellyfinItemChangeKey(base));
+    }
+  });
+
+  it('ignores fields outside the fingerprint (metadata-only edits)', () => {
+    // CommunityRating/RunTicks are not listing-visible on 12.x and deliberately
+    // do not participate — the accepted limitation vs 10.x DateModified.
+    expect(
+      jellyfinItemChangeKey({ ...base, CommunityRating: 9.1, RunTicks: 1 }),
+    ).toBe(jellyfinItemChangeKey(base));
   });
 });
 
@@ -162,12 +230,39 @@ describe('walkJellyfinItems', () => {
       thumbKey: 'abc123',
       addedAt: new Date(MS_2020),
       updatedAt: new Date(MS_2020),
+      changeKey: expect.stringMatching(/^[0-9a-f]{64}$/),
       details: {
         runTicks: 10_800_000_000,
         communityRating: 9.3,
         providerIds: { Imdb: 'tt0111161', Tvdb: '12345' },
       },
     });
+  });
+
+  it('maps the Jellyfin 12.x listing shape: no DateModified, ISO DateCreated (issue #97)', async () => {
+    // Verified against a live 12.4: the listing carries no DateModified at
+    // all (not requestable), while a requested DateCreated arrives ISO-8601.
+    const twelveX = {
+      Id: 'x1',
+      Name: 'Inside Job S01E01',
+      Type: 'Episode',
+      ParentIndexNumber: 1,
+      IndexNumber: 1,
+      SeriesName: 'Inside Job',
+      Path: '/data/tv/inside job/inside.job.s01e01.mkv',
+      DateCreated: ISO_2022_LIVE,
+    };
+    const { fn, calls } = fakeFetch([{ body: { Items: [twelveX], TotalRecordCount: 1 } }]);
+    const [item] = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-9', fn);
+    expect(calls[0]?.url).toContain('Fields=Path,DateCreated');
+    expect(item).toMatchObject({
+      externalId: 'x1',
+      contentType: 'episode',
+      addedAt: new Date('2022-11-21T11:40:14Z'),
+      updatedAt: null,
+    });
+    // The fingerprint is what carries edits on 12.x — it must be present.
+    expect(item?.changeKey).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('captures episode file paths, numbering and series name (issue #86)', async () => {
@@ -188,7 +283,7 @@ describe('walkJellyfinItems', () => {
     };
     const { fn, calls } = fakeFetch([{ body: { Items: [episode], TotalRecordCount: 1 } }]);
     const [item] = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-2', fn);
-    expect(calls[0]?.url).toContain('Fields=Path');
+    expect(calls[0]?.url).toContain('Fields=Path,DateCreated');
     expect(item).toMatchObject({
       externalId: 'e1',
       contentType: 'episode',
@@ -235,42 +330,5 @@ describe('walkJellyfinItems', () => {
     expect(items[1]?.details).toBeNull();
     expect(items[1]?.addedAt).toBeNull();
     expect(items[1]?.contentType).toBe('unknown');
-  });
-});
-
-describe('fetchJellyfinUpdatedSince', () => {
-  it('sends the exact tick cursor and parses the delta defensively', async () => {
-    const { fn, calls } = fakeFetch([
-      {
-        body: {
-          Items: { i1: { DateModified: TICKS_2020 }, i2: {}, i3: { DateLastUpdated: TICKS_2020 } },
-          DateLastUpdated: TICKS_2020,
-        },
-      },
-    ]);
-    const delta = await fetchJellyfinUpdatedSince(
-      'http://jf.local:8096',
-      'api-key',
-      MS_2020,
-      fn,
-    );
-    expect(calls[0]?.url).toBe(
-      `http://jf.local:8096/Library/Media/Updated?UpdatedGreaterThan=${TICKS_2020}`,
-    );
-    expect(delta).toEqual({
-      changed: [
-        { externalId: 'i1', updatedAt: new Date(MS_2020) },
-        { externalId: 'i2', updatedAt: null },
-        { externalId: 'i3', updatedAt: new Date(MS_2020) },
-      ],
-      dateLastUpdated: new Date(MS_2020),
-    });
-  });
-
-  it('omits the filter when no cursor exists', async () => {
-    const { fn, calls } = fakeFetch([{ body: { Items: {}, DateLastUpdated: TICKS_2020 } }]);
-    const delta = await fetchJellyfinUpdatedSince('http://jf.local:8096', 'api-key', null, fn);
-    expect(calls[0]?.url).toBe('http://jf.local:8096/Library/Media/Updated');
-    expect(delta.changed).toEqual([]);
   });
 });

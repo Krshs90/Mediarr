@@ -91,6 +91,10 @@ export const mediaItems = pgTable(
     addedAt: timestamp('added_at', { withTimezone: true }),
     // Incremental-sync cursor source (server-side mtime).
     updatedAt: timestamp('updated_at', { withTimezone: true }),
+    // Fingerprint of the server-observable listing fields (issue #97): the
+    // change signal for servers that report no mtime (Jellyfin 12.x drops
+    // DateModified). null for Plex and older rows.
+    changeKey: text('change_key'),
     details: jsonb('details'),
   },
   (table) => [

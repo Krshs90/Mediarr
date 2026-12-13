@@ -51,8 +51,13 @@ export interface LibraryStore {
   updateLibrary(id: string, patch: LibraryPatch): Promise<LibraryRow | null>;
   /** Removes a library row; its items go with it via the FK cascade. */
   deleteLibrary(id: string): Promise<boolean>;
-  /** Stored externalId → updatedAt per item: the incremental cursors. */
-  getItemCursors(libraryId: string): Promise<Map<string, Date | null>>;
+  /**
+   * Stored incremental cursors per item: the server mtime and, for servers
+   * that report none (Jellyfin 12.x, issue #97), the listing fingerprint.
+   */
+  getItemCursors(
+    libraryId: string,
+  ): Promise<Map<string, { updatedAt: Date | null; changeKey: string | null }>>;
   /** Insert-or-update by (library, externalId); chunks to protect parameters. */
   upsertItems(libraryId: string, items: DiscoveredItem[]): Promise<void>;
   /** Prunes rows whose externalId vanished from a full walk; returns count. */
@@ -135,10 +140,13 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
         .select({
           externalId: schema.mediaItems.externalId,
           updatedAt: schema.mediaItems.updatedAt,
+          changeKey: schema.mediaItems.changeKey,
         })
         .from(schema.mediaItems)
         .where(eq(schema.mediaItems.mediaLibraryId, libraryId));
-      return new Map(rows.map((row) => [row.externalId, row.updatedAt]));
+      return new Map(
+        rows.map((row) => [row.externalId, { updatedAt: row.updatedAt, changeKey: row.changeKey }]),
+      );
     },
 
     async upsertItems(libraryId, items) {
@@ -157,6 +165,7 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
               thumbKey: item.thumbKey,
               addedAt: item.addedAt,
               updatedAt: item.updatedAt,
+              changeKey: item.changeKey,
               details: item.details,
             })),
           )
@@ -171,6 +180,7 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
               thumbKey: sql`excluded.thumb_key`,
               addedAt: sql`excluded.added_at`,
               updatedAt: sql`excluded.updated_at`,
+              changeKey: sql`excluded.change_key`,
               details: sql`excluded.details`,
             },
           });

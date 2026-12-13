@@ -133,6 +133,9 @@ function mapPlexMetadata(raw: unknown): DiscoveredItem | null {
     thumbKey: asString(attrs['@_thumb']),
     addedAt: plexEpochToSeconds(attrs['@_addedAt']),
     updatedAt: plexEpochToSeconds(attrs['@_updatedAt']),
+    // Plex always reports an mtime; the fingerprint path is Jellyfin-12.x
+    // only (issue #97).
+    changeKey: null,
     details: Object.keys(details).length > 0 ? details : null,
   };
 }

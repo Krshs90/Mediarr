@@ -143,6 +143,8 @@ describe('walkPlexItems', () => {
       thumbKey: '/library/thumb/1.jpg',
       addedAt: new Date(946_684_800_000),
       updatedAt: new Date(1_600_000_000_000),
+      // Plex reports an mtime, so it never fingerprints (issue #97).
+      changeKey: null,
       details: { originallyAvailableAt: '1994-10-14' },
     });
   });
