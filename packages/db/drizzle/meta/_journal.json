@@ -57,6 +57,13 @@
       "when": 1797130260172,
       "tag": "0007_gray_freak",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797134156342,
+      "tag": "0008_fast_preak",
+      "breakpoints": true
     }
   ]
 }

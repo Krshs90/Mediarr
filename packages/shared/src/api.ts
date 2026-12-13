@@ -616,6 +616,24 @@ export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab']);
 export type IndexerProtocol = z.infer<typeof INDEXER_PROTOCOL>;
 
 /**
+ * One health-probe outcome (issue #79). `message` is always a static reason
+ * code (an IndexerClientError code), never a response body or URL.
+ */
+export const INDEXER_TEST_RESULT = z.object({
+  ok: z.boolean(),
+  /** Indexer name at probe time; present on healthy probes only. */
+  name: z.string().optional(),
+  message: z.string().optional(),
+});
+export type IndexerTestResult = z.infer<typeof INDEXER_TEST_RESULT>;
+
+/** The last probe outcome persisted for an indexer, stamped with when. */
+export const INDEXER_HEALTH = INDEXER_TEST_RESULT.extend({
+  checkedAt: z.string(),
+});
+export type IndexerHealth = z.infer<typeof INDEXER_HEALTH>;
+
+/**
  * An indexer configuration (issue #76). Never carries the API key — the
  * search service (#78) decrypts it server-side, and the settings UI (#80)
  * only needs the configuration.
@@ -629,6 +647,8 @@ export const INDEXER_DTO = z.object({
   categories: z.array(z.number().int().positive()),
   enabled: z.boolean(),
   createdAt: z.string(),
+  /** Last health-check outcome (issue #79), or null when never checked. */
+  health: INDEXER_HEALTH.nullable(),
 });
 export type IndexerDto = z.infer<typeof INDEXER_DTO>;
 

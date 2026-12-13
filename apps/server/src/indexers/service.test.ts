@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { decryptSecret } from '../lib/crypto.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError, normalizeIndexerUrl } from './service.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
@@ -38,6 +39,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
         categories: row.categories,
         enabled: row.enabled,
         createdAt: new Date('2026-12-12T00:00:00Z'),
+        health: null,
       };
       rows.push(created);
       return { ...created };
@@ -58,6 +60,10 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
       if (index === -1) return false;
       rows.splice(index, 1);
       return true;
+    },
+    async setHealth(id, health) {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row) row.health = health;
     },
   };
 }
@@ -111,6 +117,7 @@ describe('indexer service (issue #76)', () => {
       categories: [5070],
       enabled: true,
       createdAt: '2026-12-12T00:00:00.000Z',
+      health: null,
     });
     expect(dto).not.toHaveProperty('apiKey');
 
@@ -208,6 +215,7 @@ describe('indexer service (issue #76)', () => {
         categories: 'not-an-array',
         enabled: false,
         createdAt: new Date('2026-12-12T00:00:00Z'),
+        health: null,
       },
     ]);
     const dtos = await createService(store).list();
@@ -220,8 +228,165 @@ describe('indexer service (issue #76)', () => {
         categories: [],
         enabled: false,
         createdAt: '2026-12-12T00:00:00.000Z',
+        health: null,
       },
     ]);
+  });
+
+  it('degrades malformed stored health to null instead of crashing', async () => {
+    const store = createFakeStore([
+      {
+        id: 'ix-1',
+        name: 'CorruptHealth',
+        protocol: 'torznab',
+        baseUrl: 'https://corrupt.example.org',
+        apiKey: 'seeded-ciphertext',
+        categories: [],
+        enabled: true,
+        createdAt: new Date('2026-12-12T00:00:00Z'),
+        health: { ok: 'not-a-boolean' },
+      },
+    ]);
+    const [dto] = await createService(store).list();
+    if (!dto) throw new Error('expected one DTO');
+    expect(dto.health).toBeNull();
+  });
+});
+
+describe('indexer health test (issue #79)', () => {
+  /** A minimal valid RSS feed — the health probe accepts an empty one. */
+  const EMPTY_FEED =
+    '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>fixture</title></channel></rss>';
+
+  function seedWithKey(overrides: Partial<IndexerRow> = {}): IndexerRow {
+    return {
+      id: randomUUID(),
+      name: 'probe-target',
+      protocol: 'torznab',
+      baseUrl: 'https://probe.example.org/api',
+      apiKey: encryptSecret(TEST_KEY, SECRET),
+      categories: [],
+      enabled: true,
+      createdAt: new Date('2026-12-12T00:00:00Z'),
+      health: null,
+      ...overrides,
+    };
+  }
+
+  function fetchReturning(status: number, body: string): HttpFetch {
+    return async () => ({
+      status,
+      headers: { get: () => null },
+      json: async () => ({}),
+      text: async () => body,
+    });
+  }
+
+  it('marks a valid (even empty) feed healthy and persists the outcome', async () => {
+    const seeded = seedWithKey();
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: fetchReturning(200, EMPTY_FEED),
+    });
+    const result = await service.test(seeded.id);
+
+    expect(result).toEqual({ ok: true, name: 'probe-target' });
+    const row = await store.getById(seeded.id);
+    if (!row?.health) throw new Error('expected the health outcome to persist');
+    expect(row.health).toMatchObject({
+      ok: true,
+      name: 'probe-target',
+      checkedAt: expect.any(String),
+    });
+  });
+
+  it('maps a 401 to invalid_api_key and persists it', async () => {
+    const seeded = seedWithKey();
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: fetchReturning(401, ''),
+    });
+    const result = await service.test(seeded.id);
+    expect(result).toEqual({ ok: false, message: 'invalid_api_key' });
+
+    const row = await store.getById(seeded.id);
+    if (!row?.health) throw new Error('expected the health outcome to persist');
+    expect(row.health).toMatchObject({ ok: false, message: 'invalid_api_key' });
+  });
+
+  it('maps an HTML error page served with 200 to malformed_feed', async () => {
+    const seeded = seedWithKey();
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: fetchReturning(200, '<html><body>Cloudflare</body></html>'),
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: false, message: 'malformed_feed' });
+  });
+
+  it('routes by protocol and sends the probe query with the stored key', async () => {
+    const captured: string[] = [];
+    const seeded = seedWithKey({
+      protocol: 'newznab',
+      name: 'usenet-one',
+    });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: async (url) => {
+        captured.push(url);
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+          text: async () => EMPTY_FEED,
+        };
+      },
+    });
+    await service.test(seeded.id);
+
+    const [url] = captured;
+    if (!url) throw new Error('expected the probe to fetch');
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api');
+    expect(parsed.searchParams.get('t')).toBe('search');
+    expect(parsed.searchParams.get('q')).toBe('mediarr');
+    expect(parsed.searchParams.get('limit')).toBe('1');
+    expect(parsed.searchParams.get('apikey')).toBe(SECRET);
+  });
+
+  it('404s unknown ids and 503s without a credential key', async () => {
+    const store = createFakeStore([seedWithKey()]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: fetchReturning(200, EMPTY_FEED),
+    });
+    await expectIndexerError(service.test('missing-id'), 404, 'not_found');
+
+    const noKey = createIndexerService({ store });
+    await expectIndexerError(noKey.test('missing-id'), 503, 'credential_key_required');
+  });
+
+  it('clears the stored health when an update changes the configuration', async () => {
+    const seeded = seedWithKey();
+    seeded.health = { ok: true, name: 'probe-target', checkedAt: '2026-12-12T00:00:00.000Z' };
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: fetchReturning(200, EMPTY_FEED),
+    });
+    await service.update(seeded.id, { ...BASE_REQUEST, baseUrl: seeded.baseUrl });
+
+    const row = await store.getById(seeded.id);
+    expect(row?.health).toBeNull();
   });
 });
 

@@ -229,6 +229,10 @@ export const indexers = pgTable(
     categories: jsonb('categories').notNull(),
     enabled: boolean('enabled').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    // Last health-check outcome (INDEXER_HEALTH shape from @mediarr/shared,
+    // issue #79), null until the first check runs. Written by the
+    // indexer.health job and the manual test route.
+    health: jsonb('health'),
   },
   (table) => [unique().on(table.name)],
 );

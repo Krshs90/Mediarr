@@ -1,5 +1,8 @@
-import type { IndexerDto, IndexerRequest } from '@mediarr/shared';
-import { encryptSecret } from '../lib/crypto.js';
+import type { IndexerDto, IndexerHealth, IndexerRequest, IndexerTestResult } from '@mediarr/shared';
+import { INDEXER_HEALTH } from '@mediarr/shared';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import type { HttpFetch } from '../media-servers/clients.js';
+import { IndexerClientError, searchNewznab, searchTorznab } from './clients.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
@@ -17,6 +20,8 @@ export interface IndexerServiceDeps {
   store: IndexerStore;
   /** From CREDENTIAL_KEY; absent means key operations are refused. */
   credentialKey?: string;
+  /** Test seam for the health probe (#79); defaults to global fetch. */
+  fetchImpl?: HttpFetch;
 }
 
 export interface IndexerService {
@@ -24,6 +29,22 @@ export interface IndexerService {
   create(request: IndexerRequest): Promise<IndexerDto>;
   update(id: string, request: IndexerRequest): Promise<IndexerDto>;
   remove(id: string): Promise<void>;
+  /** Probes connectivity + API validity and persists the outcome (#79). */
+  test(id: string): Promise<IndexerTestResult>;
+}
+
+/**
+ * The health probe runs a minimal real search through the #77 protocol
+ * clients — the cheapest request that still exercises connectivity, the
+ * stored API key, and feed parsing end to end. A valid-but-empty feed is
+ * a healthy indexer.
+ */
+const HEALTH_PROBE_QUERY = 'mediarr';
+
+/** jsonb is untyped at the DB boundary; corrupt values degrade to null. */
+function parseHealth(value: unknown): IndexerHealth | null {
+  const parsed = INDEXER_HEALTH.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 function toDto(row: IndexerRow): IndexerDto {
@@ -39,6 +60,7 @@ function toDto(row: IndexerRow): IndexerDto {
     categories: Array.isArray(row.categories) ? (row.categories as number[]) : [],
     enabled: row.enabled,
     createdAt: row.createdAt.toISOString(),
+    health: parseHealth(row.health),
   };
 }
 
@@ -65,6 +87,8 @@ export function normalizeIndexerUrl(raw: string): string {
 }
 
 export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
+  const fetchImpl: HttpFetch = deps.fetchImpl ?? globalThis.fetch;
+
   function requireCredentialKey(): string {
     if (!deps.credentialKey) {
       throw new IndexerError(503, 'credential_key_required');
@@ -128,6 +152,10 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       if (!row) {
         throw new IndexerError(404, 'not_found');
       }
+      // The stored URL or key may have just changed, so a previous healthy
+      // badge no longer describes this configuration (same posture as the
+      // media-server credential on edit).
+      await deps.store.setHealth(id, null);
       return toDto(row);
     },
 
@@ -136,6 +164,41 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       if (!removed) {
         throw new IndexerError(404, 'not_found');
       }
+    },
+
+    async test(id) {
+      const key = requireCredentialKey();
+      const row = await deps.store.getById(id);
+      if (!row) {
+        throw new IndexerError(404, 'not_found');
+      }
+      const apiKey = decryptSecret(key, row.apiKey);
+      let result: IndexerTestResult;
+      try {
+        const search = row.protocol === 'torznab' ? searchTorznab : searchNewznab;
+        await search(
+          {
+            baseUrl: row.baseUrl,
+            apiKey,
+            categories: Array.isArray(row.categories) ? (row.categories as number[]) : [],
+            query: HEALTH_PROBE_QUERY,
+            limit: 1,
+          },
+          fetchImpl,
+        );
+        // A valid feed — even an empty one — proves connectivity, the key,
+        // and the response shape end to end.
+        result = { ok: true, name: row.name };
+      } catch (error) {
+        // Static client codes only; the message never echoes a URL or body.
+        result = {
+          ok: false,
+          message: error instanceof IndexerClientError ? error.code : 'search_failed',
+        };
+      }
+      // Persist so the health sweep and the UI share one source of truth.
+      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });
+      return result;
     },
   };
 }

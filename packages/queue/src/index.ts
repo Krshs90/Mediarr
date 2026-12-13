@@ -7,6 +7,7 @@ export const MEDIARR_QUEUE_NAME = 'mediarr';
 export const JOB_NAMES = {
   moduleSync: 'module.sync',
   mediaServerHealth: 'media-server.health',
+  indexerHealth: 'indexer.health',
   tvImport: 'tv.import',
   tvMetadataRefresh: 'tv.metadata-refresh',
   tvRegrade: 'tv.regrade',

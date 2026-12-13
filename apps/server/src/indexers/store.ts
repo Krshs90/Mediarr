@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import type { IndexerProtocol } from '@mediarr/shared';
+import type { IndexerHealth, IndexerProtocol } from '@mediarr/shared';
 
 /**
  * Minimal persistence surface the indexer service (issue #76) needs, so
@@ -21,6 +21,8 @@ export interface IndexerRow {
   categories: unknown;
   enabled: boolean;
   createdAt: Date;
+  /** Last health-check outcome (INDEXER_HEALTH shape); null until first check. */
+  health: unknown;
 }
 
 export interface IndexerStore {
@@ -47,6 +49,8 @@ export interface IndexerStore {
     },
   ): Promise<IndexerRow | null>;
   remove(id: string): Promise<boolean>;
+  /** Persists (or clears, with null) the last health-check outcome (#79). */
+  setHealth(id: string, health: IndexerHealth | null): Promise<void>;
 }
 
 export function createIndexerStore(db: MediarrDb): IndexerStore {
@@ -91,6 +95,12 @@ export function createIndexerStore(db: MediarrDb): IndexerStore {
         .where(eq(schema.indexers.id, id))
         .returning();
       return deleted.length > 0;
+    },
+    async setHealth(id, health) {
+      await db
+        .update(schema.indexers)
+        .set({ health })
+        .where(eq(schema.indexers.id, id));
     },
   };
 }

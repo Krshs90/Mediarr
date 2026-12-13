@@ -23,6 +23,10 @@ import {
   MEDIA_SERVER_HEALTH_INTERVAL_MS,
   runMediaServerHealthCheck,
 } from './jobs/media-server-health.js';
+import {
+  INDEXER_HEALTH_INTERVAL_MS,
+  runIndexerHealthCheck,
+} from './jobs/indexer-health.js';
 import { LIBRARY_SYNC_INTERVAL_MS, runLibrarySync } from './jobs/library-sync.js';
 import {
   TV_METADATA_REFRESH_INTERVAL_MS,
@@ -34,6 +38,7 @@ import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
 import { createIndexerStore } from './indexers/store.js';
 import { createIndexerSearchService } from './indexers/search.js';
+import { createIndexerService } from './indexers/service.js';
 import { SERVER_VERSION } from './version.js';
 
 async function main(): Promise<void> {
@@ -68,6 +73,14 @@ async function main(): Promise<void> {
   // its own for the metadata routes (the client is stateless).
   const tmdbProvider = config.tmdbApiKey ? createTmdbClient({ apiKey: config.tmdbApiKey }) : null;
   const filenameAttributionStore = createFilenameAttributionStore(db);
+  // One indexer store backs both the health sweep (worker) and the module
+  // search capability (ModuleContext below); the admin API builds its own
+  // instances in app.ts.
+  const indexerStore = createIndexerStore(db);
+  const indexerHealthService = createIndexerService({
+    store: indexerStore,
+    credentialKey: config.credentialKey,
+  });
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
       const summary = await runLibrarySync(job.data, librarySyncDeps, logger);
@@ -76,6 +89,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.mediaServerHealth]: async () => {
       const sweep = await runMediaServerHealthCheck(mediaServerHealthService, logger);
       logger.info(sweep, 'Media server health sweep completed');
+    },
+    [JOB_NAMES.indexerHealth]: async () => {
+      const sweep = await runIndexerHealthCheck(indexerHealthService, logger);
+      logger.info(sweep, 'Indexer health sweep completed');
     },
     [JOB_NAMES.tvImport]: async () => {
       // The opt-in is read per run (issue #98): a settings change applies
@@ -107,6 +124,17 @@ async function main(): Promise<void> {
     { every: MEDIA_SERVER_HEALTH_INTERVAL_MS },
     {
       name: JOB_NAMES.mediaServerHealth,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
+  // Indexer health sweep (issue #79): same cadence and posture as the
+  // media-server sweep; manual trigger: POST /indexers/:id/test.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.indexerHealth,
+    { every: INDEXER_HEALTH_INTERVAL_MS },
+    {
+      name: JOB_NAMES.indexerHealth,
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },
@@ -155,7 +183,7 @@ async function main(): Promise<void> {
     // equivalent of Prowlarr's app sync. Stateless — the admin API routes
     // build their own instance in app.ts.
     indexerSearch: createIndexerSearchService({
-      store: createIndexerStore(db),
+      store: indexerStore,
       credentialKey: config.credentialKey,
     }),
   };

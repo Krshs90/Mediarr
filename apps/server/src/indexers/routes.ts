@@ -76,6 +76,17 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
     }
   });
 
+  // Manual health check (issue #79): probes the indexer and persists the
+  // outcome, which the background sweep and the settings UI (#80) read back
+  // through the DTO's health field.
+  router.post('/:id/test', async (req, res, next) => {
+    try {
+      res.json(await deps.service.test(req.params.id));
+    } catch (error) {
+      respondError(res, next, error);
+    }
+  });
+
   return router;
 }
 
