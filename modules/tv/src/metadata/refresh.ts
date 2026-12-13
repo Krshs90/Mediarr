@@ -209,6 +209,7 @@ export async function runTvMetadataRefresh(
             title: episode.title,
             airDate,
             stillUrl: episode.stillUrl,
+            providerCreated: true,
           });
           summary.episodesCreated += 1;
         }

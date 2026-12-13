@@ -1,0 +1,1 @@
+ALTER TABLE "tv_episodes" ADD COLUMN "provider_created" boolean DEFAULT false NOT NULL;

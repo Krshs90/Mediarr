@@ -51,7 +51,11 @@ export function tvSeriesRoutes(deps: TvSeriesRouteDeps): Router {
         return;
       }
       res.json(
-        await deps.service.identifySeriesTmdbId(req.params.seriesId, parsed.data.tmdbId),
+        await deps.service.identifySeriesTmdbId(
+          req.params.seriesId,
+          parsed.data.tmdbId,
+          parsed.data.replace,
+        ),
       );
     } catch (error) {
       respondError(res, next, error);

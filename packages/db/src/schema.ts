@@ -188,6 +188,11 @@ export const tvEpisodes = pgTable(
     overview: text('overview'),
     airDate: timestamp('air_date', { withTimezone: true }),
     stillUrl: text('still_url'),
+    // Provenance (issue #131): true only for rows the metadata-refresh
+    // engine created from the provider. Set once at insert; the import
+    // engine's upsert never touches it. A TMDB-id replacement purges
+    // these rows while they still have no file.
+    providerCreated: boolean('provider_created').notNull().default(false),
     monitored: boolean('monitored').notNull().default(true),
     // Set when the episode is matched to a synced media-server item
     // (issue #25); cleared again when the file goes away.
