@@ -11,6 +11,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/module-api/package.json packages/module-api/
 COPY packages/queue/package.json packages/queue/
 COPY modules/tv/package.json modules/tv/
+COPY modules/movies/package.json modules/movies/
 RUN npm ci
 
 # ---- Build: compile the server and prune dev dependencies ----
@@ -19,7 +20,9 @@ COPY tsconfig.base.json ./
 COPY packages packages
 COPY modules modules
 COPY apps/server apps/server
-RUN npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/server \
+# Workspace subset for the server image (apps/web is not copied here); keep
+# in sync with the root package.json build order.
+RUN npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/server \
   && npm prune --omit=dev
 
 # ---- Runtime ----
