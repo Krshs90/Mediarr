@@ -45,6 +45,9 @@ function createFakeStore(rows: IndexerRow[]): IndexerStore {
     async remove() {
       throw new Error('unused in search tests');
     },
+    async setHealth() {
+      // Health writes belong to the CRUD service (#79), not the search fan-out.
+    },
   };
 }
 
@@ -58,6 +61,7 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     categories: [],
     enabled: true,
     createdAt: new Date('2026-12-13T00:00:00Z'),
+    health: null,
     ...overrides,
   };
 }

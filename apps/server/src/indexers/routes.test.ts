@@ -4,6 +4,8 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
+import { encryptSecret } from '../lib/crypto.js';
+import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError } from './service.js';
 import { indexerRoutes } from './routes.js';
 import type { IndexerSearchService } from './search.js';
@@ -43,6 +45,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
         categories: row.categories,
         enabled: row.enabled,
         createdAt: new Date('2026-12-12T00:00:00Z'),
+        health: null,
       };
       rows.push(created);
       return { ...created };
@@ -64,6 +67,10 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
       rows.splice(index, 1);
       return true;
     },
+    async setHealth(id, health) {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row) row.health = health;
+    },
   };
 }
 
@@ -77,6 +84,7 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     categories: [5070],
     enabled: true,
     createdAt: new Date('2026-12-12T00:00:00Z'),
+    health: null,
     ...overrides,
   };
 }
@@ -90,8 +98,9 @@ const stubSearch: IndexerSearchService = {
 async function mount(
   store: IndexerStore,
   search: IndexerSearchService = stubSearch,
+  fetchImpl?: HttpFetch,
 ): Promise<string> {
-  const service = createIndexerService({ store, credentialKey: TEST_KEY });
+  const service = createIndexerService({ store, credentialKey: TEST_KEY, fetchImpl });
   const app = express();
   app.use(express.json());
   app.use('/indexers', indexerRoutes({ service, search }));
@@ -137,6 +146,7 @@ describe('indexer config routes (issue #76)', () => {
         categories: [5070],
         enabled: true,
         createdAt: '2026-12-12T00:00:00.000Z',
+        health: null,
       },
     ]);
     expect(JSON.stringify(body)).not.toContain('apiKey');
@@ -297,5 +307,46 @@ describe('POST /indexers/search (issue #78)', () => {
     });
     expect(res.status).toBe(400);
     await expect(res.json()).resolves.toEqual({ error: 'unsupported_media_type' });
+  });
+});
+
+describe('POST /indexers/:id/test (issue #79)', () => {
+  const EMPTY_FEED =
+    '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>fixture</title></channel></rss>';
+
+  const feedFetch: HttpFetch = async () => ({
+    status: 200,
+    headers: { get: () => null },
+    json: async () => ({}),
+    text: async () => EMPTY_FEED,
+  });
+
+  it('returns the probe outcome and persists it as the row health', async () => {
+    const store = createFakeStore([
+      seedRow({
+        id: 'ix-1',
+        apiKey: encryptSecret(TEST_KEY, SECRET),
+      }),
+    ]);
+    const url = await mount(store, stubSearch, feedFetch);
+    const res = await fetch(`${url}/indexers/ix-1/test`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({ ok: true, name: 'NZBGeek' });
+
+    const row = await store.getById('ix-1');
+    if (!row?.health) throw new Error('expected the health outcome to persist');
+    expect(row.health).toMatchObject({
+      ok: true,
+      name: 'NZBGeek',
+      checkedAt: expect.any(String),
+    });
+  });
+
+  it('404s unknown ids', async () => {
+    const url = await mount(createFakeStore(), stubSearch, feedFetch);
+    const res = await fetch(`${url}/indexers/ix-missing/test`, { method: 'POST' });
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
   });
 });
