@@ -10,8 +10,14 @@ import {
   episodeNamingErrorText,
   filenameAttributionErrorText,
   healthText,
+  indexerCategoriesText,
+  indexerErrorText,
+  indexerHealthText,
+  indexerProbeMessageText,
+  indexerTestResultText,
   moveQuality,
   namingFormatIssueText,
+  parseIndexerCategories,
   qualityKey,
   qualityProfileErrorText,
   removeQuality,
@@ -264,5 +270,74 @@ describe('quality allow-list editing helpers (issue #112)', () => {
     addQuality(list, hdtv720);
     removeQuality(list, web1080);
     expect(list).toEqual([web1080, bluray2160]);
+  });
+});
+
+describe('indexer helpers (issue #80)', () => {
+  it('indexerErrorText maps the static API codes', () => {
+    expect(indexerErrorText(apiError(400, 'api_key_required'))).toContain('API key is required');
+    expect(indexerErrorText(apiError(409, 'name_conflict'))).toBe(
+      'Another indexer already uses that name.',
+    );
+    expect(indexerErrorText(apiError(503, 'credential_key_required'))).toContain('CREDENTIAL_KEY');
+    expect(indexerErrorText(apiError(404, 'not_found'))).toContain('no longer exists');
+    expect(indexerErrorText(apiError(400, 'invalid_request'))).toContain('plain http(s) address');
+  });
+
+  it('indexerErrorText falls back like the other mappers', () => {
+    expect(indexerErrorText(apiError(500, 'something_else'))).toBe('Request failed (HTTP 500).');
+    expect(indexerErrorText(null)).toBe('Something went wrong.');
+  });
+
+  it('indexerProbeMessageText maps indexer codes and delegates network codes', () => {
+    expect(indexerProbeMessageText('invalid_api_key')).toContain('API key is not valid');
+    expect(indexerProbeMessageText('rate_limited')).toContain('rate limiting');
+    expect(indexerProbeMessageText('malformed_feed')).toContain('not a feed');
+    expect(indexerProbeMessageText('search_failed')).toContain('health probe failed');
+    expect(indexerProbeMessageText('timeout')).toBe('The server did not respond in time.');
+    expect(indexerProbeMessageText('unexpected_status_503')).toBe(
+      'The server returned HTTP 503.',
+    );
+    expect(indexerProbeMessageText(undefined)).toBe('Connection failed.');
+  });
+
+  it('indexerTestResultText renders probe outcomes', () => {
+    expect(indexerTestResultText({ ok: true, name: 'NZBGeek' })).toBe('Connected — NZBGeek');
+    expect(indexerTestResultText({ ok: true })).toBe('Connected');
+    expect(indexerTestResultText({ ok: false, message: 'invalid_api_key' })).toContain(
+      'API key is not valid',
+    );
+  });
+
+  it('indexerHealthText renders the persisted outcome', () => {
+    expect(indexerHealthText({ ok: true, checkedAt: '2026-12-12T00:00:00.000Z' })).toContain(
+      'Healthy',
+    );
+    expect(
+      indexerHealthText({ ok: false, message: 'unreachable', checkedAt: '2026-12-12T00:00:00.000Z' }),
+    ).toBe('Unhealthy — Could not reach the server.');
+  });
+
+  it('parseIndexerCategories accepts empty, lists, and rejects anything else', () => {
+    expect(parseIndexerCategories('')).toEqual({ ok: true, categories: [] });
+    expect(parseIndexerCategories('  ')).toEqual({ ok: true, categories: [] });
+    expect(parseIndexerCategories('5000, 5030 ,5040')).toEqual({
+      ok: true,
+      categories: [5000, 5030, 5040],
+    });
+    // Duplicates collapse, first occurrence wins.
+    expect(parseIndexerCategories('5040,5040,5000')).toEqual({
+      ok: true,
+      categories: [5040, 5000],
+    });
+    expect(parseIndexerCategories('5000, abc')).toEqual({ ok: false });
+    expect(parseIndexerCategories('-1')).toEqual({ ok: false });
+    expect(parseIndexerCategories('0')).toEqual({ ok: false });
+    expect(parseIndexerCategories('5.5')).toEqual({ ok: false });
+  });
+
+  it('indexerCategoriesText summarizes the restriction', () => {
+    expect(indexerCategoriesText([])).toBe('All categories');
+    expect(indexerCategoriesText([5040, 5070])).toBe('Categories: 5040, 5070');
   });
 });
