@@ -18,11 +18,12 @@ packages/shared    Zod schemas + DTOs shared by server and web (@mediarr/shared)
 packages/db        Drizzle ORM schema, client, migrations (@mediarr/db)
 packages/queue     BullMQ queue/worker wrappers + Redis URL parsing (@mediarr/queue)
 packages/module-api  The MediarrModule contract every media module implements
-modules/tv         TV module (stub; real data layer arrives in M3)
+modules/tv         TV module (Sonarr parity; complete in M3)
+modules/movies     Movies module (Radarr parity; M5 in flight)
 ```
 
 Build order matters: `shared` → `db` → `module-api` → `queue` → `module-tv` →
-`server` → `web` (root `npm run build` encodes this).
+`module-movies` → `server` → `web` (root `npm run build` encodes this).
 
 ## Key design decisions
 

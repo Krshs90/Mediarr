@@ -9,6 +9,7 @@ const alias = {
   '@mediarr/module-api': src('./packages/module-api/src/index.ts'),
   '@mediarr/queue': src('./packages/queue/src/index.ts'),
   '@mediarr/module-tv': src('./modules/tv/src/index.ts'),
+  '@mediarr/module-movies': src('./modules/movies/src/index.ts'),
 };
 
 export default defineConfig({

@@ -11,6 +11,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/module-api/package.json packages/module-api/
 COPY packages/queue/package.json packages/queue/
 COPY modules/tv/package.json modules/tv/
+COPY modules/movies/package.json modules/movies/
 RUN npm ci
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared

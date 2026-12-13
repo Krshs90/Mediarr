@@ -259,6 +259,42 @@ export const MOVIE_DTO = z.object({
 });
 export type MovieDto = z.infer<typeof MOVIE_DTO>;
 
+/** A movie search hit from the metadata provider (issue #34). */
+export const MOVIE_METADATA_SEARCH_HIT = z.object({
+  tmdbId: z.number(),
+  title: z.string(),
+  overview: z.string().nullable(),
+  posterUrl: z.string().nullable(),
+  /** YYYY-MM-DD, or null when TMDB has no release date. */
+  releaseDate: z.string().nullable(),
+});
+export type MovieMetadataSearchHit = z.infer<typeof MOVIE_METADATA_SEARCH_HIT>;
+
+/** Franchise reference carried by a movie; collection grouping lands with issue #36. */
+export const MOVIE_METADATA_COLLECTION_REF = z.object({
+  tmdbId: z.number(),
+  name: z.string(),
+});
+export type MovieMetadataCollectionRef = z.infer<typeof MOVIE_METADATA_COLLECTION_REF>;
+
+/** Full movie details from the metadata provider (issue #34). */
+export const MOVIE_METADATA = z.object({
+  tmdbId: z.number(),
+  title: z.string(),
+  overview: z.string().nullable(),
+  posterUrl: z.string().nullable(),
+  backdropUrl: z.string().nullable(),
+  /** YYYY-MM-DD, or null when TMDB has no release date. */
+  releaseDate: z.string().nullable(),
+  /** Runtime in minutes; null when TMDB reports none. */
+  runtimeMinutes: z.number().nullable(),
+  /** Genre names in TMDB order. */
+  genres: z.array(z.string()),
+  /** Franchise this movie belongs to; null for stand-alone movies. */
+  collection: MOVIE_METADATA_COLLECTION_REF.nullable(),
+});
+export type MovieMetadata = z.infer<typeof MOVIE_METADATA>;
+
 /** A series search hit from the metadata provider (issue #23). */
 export const TV_METADATA_SEARCH_HIT = z.object({
   tmdbId: z.number(),
