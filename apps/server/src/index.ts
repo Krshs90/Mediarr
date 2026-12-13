@@ -9,6 +9,7 @@ import {
   runTvImport,
   runTvRegrade,
 } from '@mediarr/module-tv';
+import { createMoviesModule } from '@mediarr/module-movies';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
@@ -167,6 +168,7 @@ async function main(): Promise<void> {
 
   const registry = createModuleRegistry();
   registry.register(createTvModule({ tmdbApiKey: config.tmdbApiKey }));
+  registry.register(createMoviesModule({ tmdbApiKey: config.tmdbApiKey }));
 
   const moduleCtx: ModuleContext = {
     db,
