@@ -86,7 +86,7 @@ function fakeMediaServerStore(servers: MediaServerRow[]): MediaServerStore {
  */
 function createFakeLibraryStore() {
   const libraries = new Map<string, LibraryRow>();
-  const items = new Map<string, Map<string, Date | null>>();
+  const items = new Map<string, Map<string, { updatedAt: Date | null; changeKey: string | null }>>();
   let nextId = 1;
   // Intentionally NOT annotated as LibraryStore: the tests assert against
   // the vi.fn mock typing (.mock.calls) and read the internal state maps.
@@ -131,13 +131,17 @@ function createFakeLibraryStore() {
       return libraries.delete(id);
     }),
     getItemCursors: vi.fn(
-      async (libraryId: string) => new Map<string, Date | null>(items.get(libraryId) ?? []),
+      async (libraryId: string) =>
+        new Map<string, { updatedAt: Date | null; changeKey: string | null }>(
+          items.get(libraryId) ?? [],
+        ),
     ),
     upsertItems: vi.fn(async (libraryId: string, discovered: DiscoveredItem[]) => {
-      const bucket = items.get(libraryId) ?? new Map<string, Date | null>();
+      const bucket =
+        items.get(libraryId) ?? new Map<string, { updatedAt: Date | null; changeKey: string | null }>();
       items.set(libraryId, bucket);
       for (const item of discovered) {
-        bucket.set(item.externalId, item.updatedAt);
+        bucket.set(item.externalId, { updatedAt: item.updatedAt, changeKey: item.changeKey });
       }
     }),
     deleteItems: vi.fn(async (libraryId: string, externalIds: string[]) => {
@@ -293,8 +297,10 @@ describe('syncServer (Plex)', () => {
     expect(movies.lastError).toBeNull();
     // Cursors advanced: stored mtimes now match the second walk.
     const cursors = store.items.get(movies.id);
-    expect(cursors?.get('10')).toEqual(T3);
-    expect(cursors?.get('13')).toBeNull();
+    expect(cursors?.get('10')?.updatedAt).toEqual(T3);
+    expect(cursors?.get('13')?.updatedAt).toBeNull();
+    // Plex never fingerprints — the change key stays null (issue #97).
+    expect(cursors?.get('10')?.changeKey).toBeNull();
   });
 
   it('an unchanged re-sync writes no item rows at all', async () => {
@@ -484,6 +490,101 @@ describe('syncServer (Jellyfin)', () => {
       guid: 'imdb://tt0111161',
       updatedAt: T1,
     });
+  });
+
+  // The live 12.4 listing shape verified during #97: no DateModified at all,
+  // DateCreated as ISO-8601. Change propagation rides the fingerprint.
+  function jellyfinDeps(store: LibraryStore, fetchImpl: HttpFetch) {
+    return {
+      libraryStore: store,
+      mediaServerStore: fakeMediaServerStore([jellyfinServerRow()]),
+      credentialKey: CREDENTIAL_KEY,
+      fetchImpl,
+    };
+  }
+
+  function twelveXPage(name: string, path: string) {
+    return {
+      json: {
+        Items: [
+          {
+            Id: 'x1',
+            Name: name,
+            Type: 'movie',
+            Path: path,
+            ProductionYear: 2021,
+            DateCreated: '2022-11-21T11:40:14.0000000Z',
+          },
+        ],
+        TotalRecordCount: 1,
+      },
+    };
+  }
+
+  it('propagates 12.x edits through the fingerprint and stays quiet otherwise (issue #97)', async () => {
+    let page = twelveXPage('J Movie 12x', '/data/movies/a.mkv');
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      {
+        pattern: '/Library/VirtualFolders',
+        spec: () => ({
+          json: [{ Name: 'Movies', CollectionType: 'movies', ItemId: 'vf-1', Locations: ['/data/movies'] }],
+        }),
+      },
+      { pattern: '/Items?', spec: () => page },
+    ]);
+    const deps = jellyfinDeps(store, fn);
+
+    // First sync writes everything and stores the fingerprint.
+    await syncServer('server-2', deps, logger);
+    const movies = findLibrary(store, 'vf-1');
+    const stored = store.items.get(movies.id)?.get('x1');
+    expect(stored?.updatedAt).toBeNull();
+    expect(stored?.changeKey).toMatch(/^[0-9a-f]{64}$/);
+
+    // Unchanged re-sync: silent.
+    store.upsertItems.mockClear();
+    await syncServer('server-2', deps, logger);
+    expect(store.upsertItems).not.toHaveBeenCalled();
+
+    // Server-side edit visible in the listing (rename): propagates.
+    page = twelveXPage('J Movie 12x v2', '/data/movies/a.mkv');
+    await syncServer('server-2', deps, logger);
+    const rewritten = store.upsertItems.mock.calls[0]?.[1] ?? [];
+    expect(rewritten.map((item) => item.title)).toEqual(['J Movie 12x v2']);
+    expect(store.items.get(movies.id)?.get('x1')?.changeKey).not.toBe(stored?.changeKey);
+
+    // And then settles again.
+    store.upsertItems.mockClear();
+    await syncServer('server-2', deps, logger);
+    expect(store.upsertItems).not.toHaveBeenCalled();
+  });
+
+  it('rewrites a 12.x row once when its stored fingerprint is missing (pre-migration)', async () => {
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      {
+        pattern: '/Library/VirtualFolders',
+        spec: () => ({
+          json: [{ Name: 'Movies', CollectionType: 'movies', ItemId: 'vf-1', Locations: ['/data/movies'] }],
+        }),
+      },
+      { pattern: '/Items?', spec: () => twelveXPage('J Movie 12x', '/data/movies/a.mkv') },
+    ]);
+    const deps = jellyfinDeps(store, fn);
+    await syncServer('server-2', deps, logger);
+    const movies = findLibrary(store, 'vf-1');
+
+    // Simulate a row synced before the change_key column existed.
+    store.items.get(movies.id)?.set('x1', { updatedAt: null, changeKey: null });
+    store.upsertItems.mockClear();
+    await syncServer('server-2', deps, logger);
+    expect((store.upsertItems.mock.calls[0]?.[1] ?? []).map((item) => item.externalId)).toEqual(['x1']);
+
+    // The rewritten row now carries the fingerprint: the next sync is quiet.
+    store.upsertItems.mockClear();
+    await syncServer('server-2', deps, logger);
+    expect(store.upsertItems).not.toHaveBeenCalled();
   });
 });
 

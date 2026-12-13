@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   classifyFetchError,
   jellyfinAuthHeaders,
@@ -48,6 +49,50 @@ export function msToJellyfinTicks(date: Date): string {
   return (BigInt(date.getTime()) * 10_000n + BigInt(DOTNET_EPOCH_TICKS)).toString();
 }
 
+/**
+ * Jellyfin reports dates in two forms (issue #97): .NET ticks on 10.x, and
+ * ISO-8601 strings on 12.x — verified against a live 12.4 during #97, where
+ * a requested DateCreated arrives as "2022-11-21T11:40:14.0000000Z".
+ * Pure-digit strings stay on the ticks path; everything else parses as ISO.
+ */
+export function jellyfinDateToMs(value: unknown): Date | null {
+  if (typeof value === 'string' && !/^\d+$/.test(value)) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return jellyfinTicksToMs(asTicks(value));
+}
+
+/**
+ * Fingerprint of the listing fields Jellyfin 12.x still serves (issue #97):
+ * 12.x dropped DateModified from every surface — /Items listings, item
+ * details, and the /Library/Media/Updated delta — so the only way to notice
+ * an edit is to compare what the listing does report. Any change to the
+ * hashed fields (rename, file move, re-add, re-number) produces a new key;
+ * purely cosmetic server-side edits that touch none of them stay invisible,
+ * which is the accepted limitation versus 10.x's DateModified.
+ */
+export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
+  const [firstPath] = toList(record.Path).map((path) => asString(path));
+  const imageTags =
+    typeof record.ImageTags === 'object' && record.ImageTags !== null
+      ? (record.ImageTags as Record<string, unknown>)
+      : undefined;
+  const key = JSON.stringify([
+    asString(record.Name),
+    firstPath ?? null,
+    asNumber(record.ProductionYear),
+    asNumber(record.ParentIndexNumber),
+    asNumber(record.IndexNumber),
+    asString(record.SeriesName),
+    typeof record.DateCreated === 'string' || typeof record.DateCreated === 'number'
+      ? record.DateCreated
+      : null,
+    typeof imageTags?.Primary === 'string' ? imageTags.Primary : null,
+  ]);
+  return createHash('sha256').update(key).digest('hex');
+}
+
 interface JellyfinVirtualFolderJson {
   Name?: unknown;
   CollectionType?: unknown;
@@ -77,11 +122,6 @@ interface JellyfinItemJson {
   ParentIndexNumber?: unknown;
   IndexNumber?: unknown;
   SeriesName?: unknown;
-}
-
-interface JellyfinUpdatedJson {
-  Items?: unknown;
-  DateLastUpdated?: unknown;
 }
 
 function asTicks(value: unknown): number | string | null {
@@ -182,8 +222,11 @@ function mapJellyfinItem(raw: unknown): DiscoveredItem | null {
     year: asNumber(record.ProductionYear),
     guid: jellyfinGuid(record.ProviderIds),
     thumbKey: asString(imageTags?.Primary),
-    addedAt: jellyfinTicksToMs(asTicks(record.DateCreated)),
+    // 12.x serves DateCreated as ISO-8601, 10.x as ticks — both parse (#97).
+    addedAt: jellyfinDateToMs(record.DateCreated),
+    // Absent on 12.x entirely; the change key carries edits there instead.
     updatedAt: jellyfinTicksToMs(asTicks(record.DateModified)),
+    changeKey: jellyfinItemChangeKey(record),
     details: Object.keys(details).length > 0 ? details : null,
   };
 }
@@ -235,10 +278,12 @@ export async function walkJellyfinItems(
   for (let page = 0; page < MAX_PAGES; page += 1) {
     // Jellyfin 12.x omits Path from /Items listing payloads unless Fields=Path
     // is requested — verified against a live 12.4 during #25 verification,
-    // where filePath never populated without it.
+    // where filePath never populated without it. DateCreated joins the request
+    // for the same reason on 12.x (#97): it is requestable there, DateModified
+    // is not, and added_at must not silently go null on new servers.
     const path =
       `/Items?ParentId=${encodeURIComponent(parentId)}&Recursive=true` +
-      `&StartIndex=${startIndex}&Limit=${ITEM_PAGE_SIZE}&Fields=Path`;
+      `&StartIndex=${startIndex}&Limit=${ITEM_PAGE_SIZE}&Fields=Path,DateCreated`;
     const body = (await jellyfinGet(baseUrl, token, path, fetchImpl)) as JellyfinItemsPageJson | null;
     const pageItems = toList(body?.Items);
     for (const raw of pageItems) {
@@ -254,52 +299,4 @@ export async function walkJellyfinItems(
     startIndex += pageItems.length;
   }
   return items;
-}
-
-export interface JellyfinDelta {
-  /** Ids (and mtimes, when the server reports them) changed since the cursor. */
-  changed: Array<{ externalId: string; updatedAt: Date | null }>;
-  /** Server-wide "last library change" stamp; null when absent. */
-  dateLastUpdated: Date | null;
-}
-
-/**
- * Delta fetch via /Library/Media/Updated. Pass null for `updatedGreaterThanMs`
- * to get the current state without a filter. The inner per-item shape varies
- * by Jellyfin version, so timestamps are read defensively (DateModified, then
- * DateLastUpdated) and the engine re-fetches changed items in full.
- */
-export async function fetchJellyfinUpdatedSince(
-  baseUrl: string,
-  token: string,
-  updatedGreaterThanMs: number | null,
-  fetchImpl: HttpFetch,
-): Promise<JellyfinDelta> {
-  const query =
-    updatedGreaterThanMs === null
-      ? ''
-      : `?UpdatedGreaterThan=${msToJellyfinTicks(new Date(updatedGreaterThanMs))}`;
-  const body = (await jellyfinGet(
-    baseUrl,
-    token,
-    `/Library/Media/Updated${query}`,
-    fetchImpl,
-  )) as JellyfinUpdatedJson | null;
-  const changed: Array<{ externalId: string; updatedAt: Date | null }> = [];
-  const items = body?.Items;
-  if (typeof items === 'object' && items !== null) {
-    for (const [externalId, raw] of Object.entries(items)) {
-      const record = (typeof raw === 'object' && raw !== null ? raw : {}) as {
-        DateModified?: unknown;
-        DateLastUpdated?: unknown;
-      };
-      changed.push({
-        externalId,
-        updatedAt:
-          jellyfinTicksToMs(asTicks(record.DateModified)) ??
-          jellyfinTicksToMs(asTicks(record.DateLastUpdated)),
-      });
-    }
-  }
-  return { changed, dateLastUpdated: jellyfinTicksToMs(asTicks(body?.DateLastUpdated)) };
 }

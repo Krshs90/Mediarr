@@ -40,6 +40,13 @@ export interface DiscoveredItem {
   thumbKey: string | null;
   addedAt: Date | null;
   updatedAt: Date | null;
+  /**
+   * Fingerprint of the server-observable listing fields (issue #97): a hash
+   * the sync engine compares when a server reports no mtime — Jellyfin 12.x
+   * drops DateModified from every surface it serves. null when the walker
+   * cannot fingerprint the item (Plex always reports an mtime instead).
+   */
+  changeKey: string | null;
   /** Server-specific payload subset that has no column of its own. */
   details: Record<string, unknown> | null;
 }

@@ -10,15 +10,19 @@ import type { LibraryRow, LibraryStore } from './store.js';
 
 /**
  * Incremental library sync (issue #63). Every pass is a full walk of the
- * library; only rows whose server-side updatedAt is newer than the stored
- * cursor (or that are new) get written, and rows whose externalId vanished
- * from the walk get pruned — which is only safe because the walk is full.
+ * library; only rows whose server-side state changed (or that are new) get
+ * written, and rows whose externalId vanished from the walk get pruned —
+ * which is only safe because the walk is full.
  *
- * Jellyfin's /Library/Media/Updated delta endpoint is deliberately not used
- * here: it reports changes server-wide and cannot attribute an item (or a
- * new item) to a library, and gating on its DateLastUpdated risks silently
- * skipping real changes. fetchJellyfinUpdatedSince stays available for a
- * future optimization.
+ * Change detection has two signals (issue #97):
+ * - a server mtime (DateModified on Jellyfin 10.x, updatedAt on Plex) —
+ *   strictly-newer wins;
+ * - a listing fingerprint (media_items.change_key) for servers that report
+ *   no mtime. Jellyfin 12.x drops DateModified from every surface it serves
+ *   (/Items listings, item details — and /Library/Media/Updated is dead
+ *   there: GET answers 405 and POST+JSON answers 204 for every query shape,
+ *   verified against a live 12.4), so the walker fingerprints the fields the
+ *   listing still carries instead.
  */
 export interface LibrarySyncDeps {
   libraryStore: LibraryStore;
@@ -49,20 +53,31 @@ export interface SyncServerResult {
   errors: number;
 }
 
+/** A stored incremental cursor (what getItemCursors returns per item). */
+export interface StoredCursor {
+  updatedAt: Date | null;
+  changeKey: string | null;
+}
+
 /**
  * True when a discovered item must overwrite the stored row: new items always
- * do; otherwise only a strictly newer server mtime. A discovered null mtime
- * against a stored one rewrites once (the server may have edited without
- * bumping the stamp we can see), then settles — null/null never changes.
+ * do; otherwise a server mtime, when the server reports one, wins with
+ * strictly-newer. Without an mtime the listing fingerprint decides (issue
+ * #97) — a differing or newly-available key rewrites once and then settles.
+ * With neither signal, the legacy rule applies: a discovered null mtime
+ * against a stored one rewrites once, then null/null never changes.
  */
-function isItemChanged(discovered: Date | null, stored: Date | null | undefined): boolean {
+export function isItemChanged(item: DiscoveredItem, stored: StoredCursor | undefined): boolean {
   if (stored === undefined) {
     return true;
   }
-  if (discovered === null) {
-    return stored !== null;
+  if (item.updatedAt !== null) {
+    return stored.updatedAt === null || item.updatedAt.getTime() > stored.updatedAt.getTime();
   }
-  return stored === null || discovered.getTime() > stored.getTime();
+  if (item.changeKey !== null) {
+    return item.changeKey !== stored.changeKey;
+  }
+  return stored.updatedAt !== null;
 }
 
 function errorCode(error: unknown): string {
@@ -117,7 +132,7 @@ async function syncLibraryRow(
     const changed = new Map<string, DiscoveredItem>();
     for (const item of discovered) {
       discoveredIds.add(item.externalId);
-      if (isItemChanged(item.updatedAt, cursors.get(item.externalId))) {
+      if (isItemChanged(item, cursors.get(item.externalId))) {
         changed.set(item.externalId, item);
       }
     }
