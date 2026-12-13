@@ -1,4 +1,9 @@
-import type { TvCalendarEpisodeDto, TvQuality, TvSeriesStatsDto } from '@mediarr/shared';
+import type {
+  TvCalendarEpisodeDto,
+  TvMetadataSearchHit,
+  TvQuality,
+  TvSeriesStatsDto,
+} from '@mediarr/shared';
 import { ApiError } from '../lib/api';
 
 /**
@@ -129,4 +134,42 @@ export function seriesManagementErrorText(error: unknown): string {
     return `Request failed (HTTP ${error.status}).`;
   }
   return 'Something went wrong.';
+}
+
+/**
+ * Replacement summary (issue #132): what a replace operation did to the
+ * wrong match's provider-created episodes. Null when it changed nothing —
+ * identify successes and clean replacements stay silent.
+ */
+export function seriesReplaceSummaryLabel(result: {
+  purged: number;
+  retained: number;
+}): string | null {
+  if (result.purged === 0 && result.retained === 0) {
+    return null;
+  }
+  const plural = (count: number) => (count === 1 ? 'episode' : 'episodes');
+  const parts: string[] = [];
+  if (result.purged > 0) {
+    parts.push(`Removed ${result.purged} wrong-match ${plural(result.purged)}`);
+  }
+  if (result.retained > 0) {
+    parts.push(`kept ${result.retained} with files`);
+  }
+  const text = parts.join('; ');
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
+
+/**
+ * Confirmation sentence for a replacement (issue #132): names the incoming
+ * match and the id being replaced, so the explicit opt-in says exactly what
+ * it will do before anything is deleted.
+ */
+export function seriesReplaceConfirmLabel(
+  currentTmdbId: number,
+  hit: Pick<TvMetadataSearchHit, 'title' | 'firstAiredAt'>,
+): string {
+  const year = hit.firstAiredAt === null ? null : hit.firstAiredAt.slice(0, 4);
+  const target = year === null ? `"${hit.title}"` : `"${hit.title}" (${year})`;
+  return `Replace the match with ${target}? The series is currently matched to TMDB ${currentTmdbId}.`;
 }
