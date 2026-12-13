@@ -4,10 +4,14 @@ import { ApiError } from '../lib/api';
 import {
   CALENDAR_WINDOW_DAYS,
   calendarWindow,
+  formatReleaseSize,
   formatSeasonEpisode,
   groupEpisodesByDate,
   needsIdentifyLabel,
   qualityBadgeText,
+  releaseSearchErrorText,
+  releaseSearchFailureNote,
+  seedersLabel,
   seriesFileCountLabel,
   seriesInitial,
   seriesManagementErrorText,
@@ -194,5 +198,50 @@ describe('replacement helpers (issue #132)', () => {
     expect(
       seriesReplaceConfirmLabel(1396, { title: 'Unknown', firstAiredAt: null }),
     ).toBe('Replace the match with "Unknown"? The series is currently matched to TMDB 1396.');
+  });
+});
+
+describe('release search helpers (issue #140)', () => {
+  it('formatReleaseSize renders binary units and an em dash for null', () => {
+    expect(formatReleaseSize(null)).toBe('—');
+    expect(formatReleaseSize(0)).toBe('0 B');
+    expect(formatReleaseSize(999)).toBe('999 B');
+    expect(formatReleaseSize(1024)).toBe('1.0 KB');
+    expect(formatReleaseSize(356517240)).toBe('340.0 MB');
+    expect(formatReleaseSize(5 * 1024 ** 3)).toBe('5.0 GB');
+    // Sizes above the last unit stay in TB rather than overflowing.
+    expect(formatReleaseSize(2048 * 1024 ** 3)).toBe('2.0 TB');
+  });
+
+  it('seedersLabel pluralizes and hides usenet rows', () => {
+    expect(seedersLabel(null)).toBe('—');
+    expect(seedersLabel(1)).toBe('1 seeder');
+    expect(seedersLabel(23)).toBe('23 seeders');
+  });
+
+  it('releaseSearchErrorText gives actionable sentences for the known codes', () => {
+    expect(releaseSearchErrorText(new ApiError(400, { error: 'invalid_query' }))).toContain(
+      'Enter a search query',
+    );
+    expect(releaseSearchErrorText(new ApiError(503, { error: 'indexer_search_unavailable' }))).toContain(
+      'not configured',
+    );
+    expect(releaseSearchErrorText(new ApiError(500, { error: 'internal_error' }))).toBe(
+      'Request failed (HTTP 500).',
+    );
+    expect(releaseSearchErrorText(new Error('boom'))).toBe('Something went wrong.');
+  });
+
+  it('releaseSearchFailureNote counts fan-out failures without leaking codes', () => {
+    expect(releaseSearchFailureNote([])).toBeNull();
+    expect(releaseSearchFailureNote([{ indexerId: 'ix-1', code: 'invalid_api_key' }])).toBe(
+      '1 indexer failed — results may be incomplete.',
+    );
+    expect(
+      releaseSearchFailureNote([
+        { indexerId: 'ix-1', code: 'unreachable' },
+        { indexerId: 'ix-2', code: 'rate_limited' },
+      ]),
+    ).toBe('2 indexers failed — results may be incomplete.');
   });
 });

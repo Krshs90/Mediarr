@@ -7,6 +7,7 @@ import type {
   HealthResponse,
   IndexerDto,
   IndexerRequest,
+  IndexerSearchResponse,
   IndexerTestResult,
   LoginRequest,
   MediaLibraryDto,
@@ -155,6 +156,13 @@ export const api = {
   tvMetadataSearch: (q: string) =>
     request<TvMetadataSearchHit[]>(
       `/api/v1/modules/tv/metadata/search?q=${encodeURIComponent(q)}`,
+    ),
+  // Release search across the configured indexers (M4 #78, UI in #140);
+  // the module routes it at mediaType 'tv' server-side.
+  tvReleasesSearch: (q: string, limit?: number) =>
+    request<IndexerSearchResponse>(
+      `/api/v1/modules/tv/releases/search?q=${encodeURIComponent(q)}` +
+        (limit === undefined ? '' : `&limit=${limit}`),
     ),
   setSeriesMonitored: (id: string, monitored: boolean) =>
     request<{ seriesId: string; monitored: boolean }>(

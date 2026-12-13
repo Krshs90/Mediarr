@@ -21,6 +21,7 @@ vi.mock('../lib/api', async (importOriginal) => {
       me: vi.fn(),
       tvSeriesDetail: vi.fn(),
       tvMetadataSearch: vi.fn(),
+      tvReleasesSearch: vi.fn(),
       setSeriesMonitored: vi.fn(),
       identifySeriesTmdbId: vi.fn(),
       setSeriesQualityProfile: vi.fn(),
@@ -140,6 +141,7 @@ beforeEach(() => {
   vi.mocked(api.me).mockReset();
   vi.mocked(api.tvSeriesDetail).mockReset();
   vi.mocked(api.tvMetadataSearch).mockReset();
+  vi.mocked(api.tvReleasesSearch).mockReset();
   vi.mocked(api.setSeriesMonitored).mockReset();
   vi.mocked(api.identifySeriesTmdbId).mockReset();
   vi.mocked(api.setSeriesQualityProfile).mockReset();
@@ -148,6 +150,7 @@ beforeEach(() => {
   vi.mocked(api.me).mockResolvedValue({ user: ADMIN });
   vi.mocked(api.tvSeriesDetail).mockResolvedValue(detailFixture());
   vi.mocked(api.tvMetadataSearch).mockResolvedValue([]);
+  vi.mocked(api.tvReleasesSearch).mockResolvedValue({ results: [], errors: [] });
   vi.mocked(api.qualityProfiles).mockResolvedValue([]);
   vi.mocked(api.setSeriesMonitored).mockResolvedValue({ seriesId: 'series-1', monitored: false });
   vi.mocked(api.identifySeriesTmdbId).mockResolvedValue({
@@ -433,5 +436,76 @@ describe('TV series replace-match flow (issue #132)', () => {
     ).toBeInTheDocument();
     // The panel stays open so the user can pick another hit or cancel.
     expect(screen.getByRole('button', { name: 'Confirm replacement' })).toBeInTheDocument();
+  });
+});
+
+describe('release search panel (issue #140)', () => {
+  it('searches with the prefilled series title and renders the results', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvReleasesSearch).mockResolvedValue({
+      results: [
+        {
+          title: 'Inside.Job.S01E02.1080p.Web-DD',
+          size: 356517240,
+          seeders: 23,
+          leechers: null,
+          downloadUrl: 'https://fixture.example/dl/a.torrent',
+          guid: 'hash-a1',
+          category: 5040,
+        },
+        {
+          title: 'Inside.Job.S01E02.NZBGroup',
+          size: null,
+          seeders: null,
+          leechers: null,
+          downloadUrl: 'https://fixture.example/dl/b.nzb',
+          guid: null,
+          category: null,
+        },
+      ],
+      errors: [{ indexerId: 'ix-1', code: 'rate_limited' }],
+    });
+    renderDetail();
+
+    // The query starts as the series title; searching uses it as-is.
+    const input = await screen.findByRole('textbox', { name: 'Release search query' });
+    expect(input).toHaveValue('Inside Job');
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+
+    expect(api.tvReleasesSearch).toHaveBeenCalledWith('Inside Job');
+    expect(await screen.findByText('Inside.Job.S01E02.1080p.Web-DD')).toBeInTheDocument();
+    expect(screen.getByText('340.0 MB · 23 seeders · cat 5040')).toBeInTheDocument();
+    // The usenet row shows em dashes instead of guessed values.
+    expect(screen.getByText('— · —')).toBeInTheDocument();
+    const downloadLinks = screen.getAllByRole('link', { name: 'Download' });
+    expect(downloadLinks).toHaveLength(2);
+    expect(downloadLinks[0]).toHaveAttribute('href', 'https://fixture.example/dl/a.torrent');
+    expect(screen.getByText('1 indexer failed — results may be incomplete.')).toBeInTheDocument();
+  });
+
+  it('edits the query before searching for a specific episode', async () => {
+    const user = userEvent.setup();
+    renderDetail();
+
+    const input = await screen.findByRole('textbox', { name: 'Release search query' });
+    await user.clear(input);
+    await user.type(input, 'Inside Job S01E02');
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+
+    expect(api.tvReleasesSearch).toHaveBeenCalledWith('Inside Job S01E02');
+    expect(await screen.findByText('No releases found.')).toBeInTheDocument();
+  });
+
+  it('surfaces the unconfigured-indexer state', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.tvReleasesSearch).mockRejectedValue(
+      new ApiError(503, { error: 'indexer_search_unavailable' }),
+    );
+    renderDetail();
+
+    await user.click(await screen.findByRole('button', { name: 'Search releases' }));
+    expect(
+      await screen.findByText(/Indexer search is not configured/),
+    ).toBeInTheDocument();
   });
 });
