@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:torznab="http://apache.org/torznab/rss/ns">
+  <channel>
+    <title>Mediarr Test Indexer (Jackett)</title>
+    <description>Torznab fixture for issue #77 — recorded-feed shape, synthetic values.</description>
+    <link>http://127.0.0.1:9117</link>
+    <item>
+      <title>Abbott Elementary S01E02 1080p WEB-DD P5 10bit H264-iND</title>
+      <guid>abc123def456</guid>
+      <comments>http://127.0.0.1:9117/details?id=1</comments>
+      <pubDate>Fri, 12 Dec 2026 09:00:00 -0000</pubDate>
+      <category>5070</category>
+      <size>356517240</size>
+      <enclosure url="http://127.0.0.1:9117/dl/torrent?file=abbott.s01e02.torrent" length="356517240" type="application/x-bittorrent"/>
+      <torznab:attr name="seeders" value="23"/>
+      <torznab:attr name="peers" value="31"/>
+      <torznab:attr name="grabs" value="102"/>
+      <torznab:attr name="category" value="5070"/>
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:abc123def456"/>
+    </item>
+    <item>
+      <title>Abbott Elementary S01E02 720p WEB-DL AAC2.0 H264-KOGi</title>
+      <guid>789012def345</guid>
+      <pubDate>Fri, 12 Dec 2026 08:30:00 -0000</pubDate>
+      <size>182536110</size>
+      <enclosure url="http://127.0.0.1:9117/dl/torrent?file=abbott.s01e02.720p.torrent" length="182536110" type="application/x-bittorrent"/>
+      <torznab:attr name="seeders" value="7"/>
+      <torznab:attr name="leechers" value="2"/>
+    </item>
+    <item>
+      <title>Unusable: no enclosure, no comments, no magnet</title>
+      <guid>nolink000</guid>
+      <pubDate>Fri, 12 Dec 2026 08:00:00 -0000</pubDate>
+      <size>1000</size>
+    </item>
+    <item>
+      <title>Magnet-only release</title>
+      <guid>magnet001</guid>
+      <pubDate>Fri, 12 Dec 2026 07:30:00 -0000</pubDate>
+      <torznab:attr name="magnetUrl" value="magnet:?xt=urn:btih:deadbeef"/>
+      <torznab:attr name="seeders" value="1"/>
+    </item>
+  </channel>
+</rss>

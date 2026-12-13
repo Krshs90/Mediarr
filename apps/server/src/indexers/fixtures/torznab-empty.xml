@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:torznab="http://apache.org/torznab/rss/ns">
+  <channel>
+    <title>Mediarr Test Indexer (Jackett)</title>
+    <description>Torznab empty-feed fixture for issue #77 — a valid feed without items.</description>
+  </channel>
+</rss>
