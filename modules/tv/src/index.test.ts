@@ -562,3 +562,60 @@ describe('TV series routes (issue #123)', () => {
     expect(store.getSeriesDetail).not.toHaveBeenCalled();
   });
 });
+
+describe('TV release search (issue #78)', () => {
+  const SEARCH_RESPONSE = {
+    results: [
+      {
+        title: 'Abbott Elementary S01E02 1080p WEB-DD',
+        size: 356517240,
+        seeders: 23,
+        leechers: null,
+        downloadUrl: 'https://fixture.example/dl/a.torrent',
+        guid: 'hash-a1',
+        category: 5040,
+      },
+    ],
+    errors: [],
+  };
+
+  function ctxWithSearch(search: NonNullable<ModuleContext['indexerSearch']>): ModuleContext {
+    return { ...stubCtx, indexerSearch: search };
+  }
+
+  it('answers 503 indexer_search_unavailable without the capability', async () => {
+    const url = await mount(createTvModule().createRouter(stubCtx));
+    const res = await fetch(`${url}/releases/search?q=abbott+s01e02`);
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({ error: 'indexer_search_unavailable' });
+  });
+
+  it('passes a validated tv search to the indexer service', async () => {
+    const calls: unknown[] = [];
+    const ctx = ctxWithSearch({
+      search: async (query) => {
+        calls.push(query);
+        return SEARCH_RESPONSE;
+      },
+    });
+    const url = await mount(createTvModule().createRouter(ctx));
+
+    const res = await fetch(`${url}/releases/search?q=%20abbott%20s01e02%20&limit=5`);
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([{ query: 'abbott s01e02', mediaType: 'tv', limit: 5 }]);
+    await expect(res.json()).resolves.toEqual(SEARCH_RESPONSE);
+  });
+
+  it('rejects missing, empty and oversized queries with 400 invalid_query', async () => {
+    const search = vi.fn().mockResolvedValue(SEARCH_RESPONSE);
+    const url = await mount(createTvModule().createRouter(ctxWithSearch({ search })));
+
+    for (const q of ['', '   ', `x`.repeat(201)]) {
+      const suffix = q === '' ? '' : `?q=${encodeURIComponent(q)}`;
+      const res = await fetch(`${url}/releases/search${suffix}`);
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+    }
+    expect(search).not.toHaveBeenCalled();
+  });
+});

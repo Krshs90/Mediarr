@@ -32,6 +32,8 @@ import { createLibraryStore } from './libraries/store.js';
 import type { LibrarySyncDeps } from './libraries/sync.js';
 import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
+import { createIndexerStore } from './indexers/store.js';
+import { createIndexerSearchService } from './indexers/search.js';
 import { SERVER_VERSION } from './version.js';
 
 async function main(): Promise<void> {
@@ -149,6 +151,13 @@ async function main(): Promise<void> {
       const job = await queue.add(jobName, data);
       return String(job.id);
     },
+    // Indexer search fan-out for modules (issue #78): the in-process
+    // equivalent of Prowlarr's app sync. Stateless — the admin API routes
+    // build their own instance in app.ts.
+    indexerSearch: createIndexerSearchService({
+      store: createIndexerStore(db),
+      credentialKey: config.credentialKey,
+    }),
   };
   await registry.startup(moduleCtx);
 

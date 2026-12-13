@@ -18,6 +18,7 @@ import { createLibraryService } from './libraries/service.js';
 import { libraryRoutes } from './libraries/routes.js';
 import { createIndexerStore } from './indexers/store.js';
 import { createIndexerService } from './indexers/service.js';
+import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-refresh/routes.js';
@@ -154,16 +155,22 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     libraryRoutes({ service: libraryService }),
   );
-  // Indexer configuration (issue #76): admin-only infrastructure config like
-  // media servers — search sources and their encrypted API keys. The M4
-  // search service (#78) consumes these rows; this slice ships config only.
+  // Indexer configuration (issue #76) and search fan-out (issue #78):
+  // admin-only infrastructure config like media servers — search sources,
+  // their encrypted API keys, and the query surface the TV module consumes
+  // in-process via ModuleContext.indexerSearch.
+  const indexerStore = createIndexerStore(deps.db);
   app.use(
     `${API_PREFIX}/indexers`,
     requireAuthMiddleware,
     requireAdmin,
     indexerRoutes({
       service: createIndexerService({
-        store: createIndexerStore(deps.db),
+        store: indexerStore,
+        credentialKey: deps.config.credentialKey,
+      }),
+      search: createIndexerSearchService({
+        store: indexerStore,
         credentialKey: deps.config.credentialKey,
       }),
     }),

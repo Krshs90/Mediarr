@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { encryptSecret } from '../lib/crypto.js';
+import type { HttpFetch } from '../media-servers/clients.js';
+import {
+  createIndexerSearchService,
+  effectiveCategories,
+  type IndexerSearchService,
+} from './search.js';
+import { IndexerError } from './service.js';
+import type { IndexerRow, IndexerStore } from './store.js';
+
+const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
+
+/** Builds a minimal valid RSS feed with the given items. */
+function feed(items: { title: string; guid: string; url: string }[]): string {
+  const entries = items
+    .map(
+      (item) =>
+        `<item><title>${item.title}</title><guid>${item.guid}</guid>` +
+        `<enclosure url="${item.url}" type="application/x-bittorrent"/></item>`,
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>fixture</title>${entries}</channel></rss>`;
+}
+
+function createFakeStore(rows: IndexerRow[]): IndexerStore {
+  const all = [...rows];
+  return {
+    async list() {
+      return [...all];
+    },
+    async getById(id) {
+      return all.find((row) => row.id === id) ?? null;
+    },
+    async getByName(name) {
+      return all.find((row) => row.name === name) ?? null;
+    },
+    async insert() {
+      throw new Error('unused in search tests');
+    },
+    async update() {
+      throw new Error('unused in search tests');
+    },
+    async remove() {
+      throw new Error('unused in search tests');
+    },
+  };
+}
+
+function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
+  return {
+    id: randomUUID(),
+    name: 'fixture-indexer',
+    protocol: 'torznab',
+    baseUrl: 'https://one.example.org',
+    apiKey: encryptSecret(TEST_KEY, 'key-one'),
+    categories: [],
+    enabled: true,
+    createdAt: new Date('2026-12-13T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+interface FakeIndexer {
+  baseUrl: string;
+  body?: string;
+  status?: number;
+  error?: Error;
+}
+
+/** Routes fetches by base URL so several indexers can answer one search. */
+function routedFetch(indexers: FakeIndexer[], captured?: string[]): HttpFetch {
+  return async (url) => {
+    captured?.push(url);
+    const target = indexers.find((indexer) => url.startsWith(indexer.baseUrl));
+    if (!target) {
+      throw new Error('unexpected fetch target');
+    }
+    if (target.error !== undefined) {
+      throw target.error;
+    }
+    const status = target.status ?? 200;
+    const body = target.body ?? '';
+    return {
+      status,
+      headers: { get: () => null },
+      json: async () => ({}),
+      text: async () => body,
+    };
+  };
+}
+
+/** Asserts the service rejects with an IndexerError carrying status and code. */
+async function expectSearchError(
+  promise: Promise<unknown>,
+  status: number,
+  code: string,
+): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(IndexerError);
+    const indexerError = error as IndexerError;
+    expect(indexerError.status).toBe(status);
+    expect(indexerError.code).toBe(code);
+    return;
+  }
+  throw new Error(`Expected the search to reject with ${code}`);
+}
+
+function createService(
+  rows: IndexerRow[],
+  fetchImpl: HttpFetch,
+): IndexerSearchService {
+  return createIndexerSearchService({
+    store: createFakeStore(rows),
+    credentialKey: TEST_KEY,
+    fetchImpl,
+  });
+}
+
+describe('indexer search service (issue #78)', () => {
+  it('fans out across enabled indexers and dedupes shared releases', async () => {
+    const captured: string[] = [];
+    const one = seedRow();
+    const two = seedRow({
+      name: 'second',
+      protocol: 'newznab',
+      baseUrl: 'https://two.example.org',
+      apiKey: encryptSecret(TEST_KEY, 'key-two'),
+    });
+    const service = createService(
+      [one, two],
+      routedFetch(
+        [
+          {
+            baseUrl: 'https://one.example.org',
+            body: feed([
+              { title: 'Shared Release', guid: 'hash-shared', url: 'https://one.example/dl/a.torrent' },
+            ]),
+          },
+          {
+            baseUrl: 'https://two.example.org',
+            body: feed([
+              // Same release from the second indexer: guid differs only in case.
+              { title: 'Shared Release (nzb)', guid: 'HASH-SHARED', url: 'https://two.example/dl/a.nzb' },
+              { title: 'Only On Two', guid: 'hash-b', url: 'https://two.example/dl/b.nzb' },
+            ]),
+          },
+        ],
+        captured,
+      ),
+    );
+    const response = await service.search({ query: 'shared', mediaType: 'tv' });
+
+    expect(response.results.map((release) => release.title)).toEqual([
+      'Shared Release',
+      'Only On Two',
+    ]);
+    expect(response.errors).toEqual([]);
+    // Neither indexer has configured categories: the full TV mapping goes out.
+    expect(captured).toHaveLength(2);
+    for (const url of captured) {
+      expect(new URL(url).searchParams.get('cat')).toBe('5000,5030,5040');
+    }
+  });
+
+  it('skips disabled indexers', async () => {
+    const captured: string[] = [];
+    const one = seedRow();
+    const off = seedRow({
+      name: 'off',
+      baseUrl: 'https://off.example.org',
+      enabled: false,
+    });
+    const service = createService(
+      [one, off],
+      routedFetch([
+        {
+          baseUrl: 'https://one.example.org',
+          body: feed([{ title: 'A', guid: 'g-a', url: 'https://one.example/a.torrent' }]),
+        },
+      ], captured),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    expect(response.results).toHaveLength(1);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toContain('one.example.org');
+  });
+
+  it('intersects configured categories and skips non-overlapping indexers', async () => {
+    const captured: string[] = [];
+    const partial = seedRow({ name: 'partial', categories: [5040, 5070] });
+    const none = seedRow({ name: 'none', categories: [9999] });
+    const service = createService(
+      [partial, none],
+      routedFetch([
+        {
+          baseUrl: 'https://one.example.org',
+          body: feed([{ title: 'A', guid: 'g-a', url: 'https://one.example/a.torrent' }]),
+        },
+      ], captured),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    // Only the overlapping category goes out; the non-overlapping indexer
+    // is skipped without a request and without an error.
+    const [url] = captured;
+    if (!url) throw new Error('expected exactly one fetch');
+    expect(captured).toHaveLength(1);
+    expect(new URL(url).searchParams.get('cat')).toBe('5040');
+    expect(response.errors).toEqual([]);
+    expect(response.results).toHaveLength(1);
+  });
+
+  it('isolates per-indexer failures into the errors array', async () => {
+    const bad = seedRow({ name: 'bad-key', baseUrl: 'https://bad.example.org' });
+    const good = seedRow({
+      name: 'good',
+      baseUrl: 'https://good.example.org',
+      apiKey: encryptSecret(TEST_KEY, 'key-good'),
+    });
+    const boom = seedRow({ name: 'boom', baseUrl: 'https://boom.example.org' });
+    const service = createService(
+      [bad, good, boom],
+      routedFetch([
+        { baseUrl: 'https://bad.example.org', status: 401 },
+        {
+          baseUrl: 'https://good.example.org',
+          body: feed([{ title: 'G', guid: 'g-g', url: 'https://good.example/g.torrent' }]),
+        },
+        { baseUrl: 'https://boom.example.org', error: new Error('exploded') },
+      ]),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    expect(response.results.map((release) => release.title)).toEqual(['G']);
+    // Failures are reported in store order with static codes only. The
+    // client already classifies a thrown fetch error as unreachable, so
+    // that is the code that reaches the errors array.
+    expect(response.errors).toEqual([
+      { indexerId: bad.id, code: 'invalid_api_key' },
+      { indexerId: boom.id, code: 'unreachable' },
+    ]);
+  });
+
+  it('caps merged results at the requested limit', async () => {
+    const one = seedRow();
+    const two = seedRow({
+      name: 'two',
+      baseUrl: 'https://two.example.org',
+      apiKey: encryptSecret(TEST_KEY, 'key-two'),
+    });
+    const service = createService(
+      [one, two],
+      routedFetch([
+        {
+          baseUrl: 'https://one.example.org',
+          body: feed([
+            { title: 'A1', guid: 'g1', url: 'https://one.example/1' },
+            { title: 'A2', guid: 'g2', url: 'https://one.example/2' },
+          ]),
+        },
+        {
+          baseUrl: 'https://two.example.org',
+          body: feed([
+            { title: 'B1', guid: 'g3', url: 'https://two.example/3' },
+            { title: 'B2', guid: 'g4', url: 'https://two.example/4' },
+          ]),
+        },
+      ]),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv', limit: 3 });
+    expect(response.results.map((release) => release.title)).toEqual(['A1', 'A2', 'B1']);
+  });
+
+  it('rejects unsupported media types and missing credential keys', async () => {
+    const rows = [seedRow()];
+    const fetchImpl = routedFetch([]);
+    await expectSearchError(
+      createService(rows, fetchImpl).search({ query: 'q', mediaType: 'games' }),
+      400,
+      'unsupported_media_type',
+    );
+    // Built without a credentialKey on purpose — a defaulted helper would
+    // silently substitute one.
+    await expectSearchError(
+      createIndexerSearchService({ store: createFakeStore(rows), fetchImpl }).search({
+        query: 'q',
+        mediaType: 'tv',
+      }),
+      503,
+      'credential_key_required',
+    );
+  });
+
+  it('passes the query and limit through to the indexer request', async () => {
+    const captured: string[] = [];
+    const service = createService(
+      [seedRow()],
+      routedFetch([{ baseUrl: 'https://one.example.org', body: feed([]) }], captured),
+    );
+    await service.search({ query: 'Abbott Elementary S01E02', mediaType: 'tv', limit: 25 });
+    const [url] = captured;
+    if (!url) throw new Error('expected the service to fetch');
+    const params = new URL(url).searchParams;
+    expect(params.get('t')).toBe('search');
+    expect(params.get('q')).toBe('Abbott Elementary S01E02');
+    expect(params.get('limit')).toBe('25');
+  });
+});
+
+describe('effectiveCategories (issue #78)', () => {
+  const MAPPED = [5000, 5030, 5040];
+
+  it('falls back to the full mapping when no categories are configured', () => {
+    expect(effectiveCategories(seedRow({ categories: [] }), MAPPED)).toEqual(MAPPED);
+    // Malformed jsonb degrades to the fallback, never a crash.
+    expect(effectiveCategories(seedRow({ categories: 'not-an-array' }), MAPPED)).toEqual(MAPPED);
+  });
+
+  it('intersects configured categories, preserving mapping order', () => {
+    expect(effectiveCategories(seedRow({ categories: [5040, 5070] }), MAPPED)).toEqual([5040]);
+    expect(effectiveCategories(seedRow({ categories: [5070] }), MAPPED)).toEqual([]);
+  });
+});

@@ -1,5 +1,6 @@
 import type { Router } from 'express';
 import type { MediarrDb } from '@mediarr/db';
+import type { IndexerSearchResponse } from '@mediarr/shared';
 
 /**
  * Minimal logging surface modules may use. The server adapts pino to this,
@@ -20,11 +21,29 @@ export interface ModuleDescriptor {
   description: string;
 }
 
+export interface IndexerSearchQuery {
+  query: string;
+  /** Media module id the search is for ('tv', …); mapped to indexer categories server-side. */
+  mediaType: string;
+  limit?: number;
+}
+
+/**
+ * Cross-module indexer search capability (issue #78) — the in-process
+ * equivalent of Prowlarr's app sync. Optional on ModuleContext: modules
+ * whose server didn't wire it answer 503 from their search routes.
+ */
+export interface IndexerSearch {
+  search(query: IndexerSearchQuery): Promise<IndexerSearchResponse>;
+}
+
 export interface ModuleContext {
   db: MediarrDb;
   logger: MediarrLogger;
   /** Enqueues a background job and returns the job id. */
   enqueueJob(jobName: string, data: unknown): Promise<string>;
+  /** Indexer search fan-out (M4, issue #78); absent when the server wires no search. */
+  indexerSearch?: IndexerSearch;
 }
 
 /**
