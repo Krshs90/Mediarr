@@ -217,6 +217,39 @@ export const tvEpisodes = pgTable(
   ],
 );
 
+// Movies module library table (M5, issue #35). Movies are flat — no
+// season/episode hierarchy — so one row carries the provider key, the
+// monitoring flag, and the file state that tv_episodes spreads across its
+// rows. tmdbId is the provider key from the metadata integration (issue
+// #34) and stays null until a movie is matched; the unique index tolerates
+// many nulls, so unmatched movies coexist (same convention as tv_series).
+export const movies = pgTable('movies', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tmdbId: integer('tmdb_id'),
+  title: text('title').notNull(),
+  sortTitle: text('sort_title'),
+  overview: text('overview'),
+  posterUrl: text('poster_url'),
+  year: integer('year'),
+  monitored: boolean('monitored').notNull().default(true),
+  // Movie folder on disk; assigned later from the root-folder mapping
+  // (issue #22). Null until the movie has a home.
+  path: text('path'),
+  // Set when the movie is matched to a synced media-server item (issue
+  // #144); cleared again when the file goes away.
+  mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {
+    onDelete: 'set null',
+  }),
+  filePath: text('file_path'),
+  // Quality slot (jsonb) until movie quality profiles (issue #37) define
+  // its shape — same convention as tv_episodes.quality.
+  quality: jsonb('quality'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique().on(table.tmdbId),
+  index().on(table.mediaItemId),
+]);
+
 // Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
 // service (#78). The API key is AES-256-GCM ciphertext (see
 // apps/server/src/lib/crypto.ts); `categories` is a jsonb array of

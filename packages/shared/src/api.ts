@@ -233,6 +233,32 @@ export const TV_EPISODE_DTO = z.object({
 });
 export type TvEpisodeDto = z.infer<typeof TV_EPISODE_DTO>;
 
+/**
+ * A tracked movie (M5, issue #35). Movies are flat: the row carries the
+ * provider key (null until matched, issue #34), the monitoring flag, and
+ * the file state the TV module spreads across episode rows.
+ */
+export const MOVIE_DTO = z.object({
+  id: z.string(),
+  tmdbId: z.number().nullable(),
+  title: z.string(),
+  sortTitle: z.string().nullable(),
+  overview: z.string().nullable(),
+  posterUrl: z.string().nullable(),
+  year: z.number().nullable(),
+  monitored: z.boolean(),
+  /** Movie folder on disk; null until a root folder assigns one. */
+  path: z.string().nullable(),
+  /** Synced media-server item this movie is matched to (issue #144), if any. */
+  mediaItemId: z.string().nullable(),
+  filePath: z.string().nullable(),
+  /** Quality slot; shape lands with movie quality profiles (issue #37). */
+  quality: z.unknown().nullable(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type MovieDto = z.infer<typeof MOVIE_DTO>;
+
 /** A series search hit from the metadata provider (issue #23). */
 export const TV_METADATA_SEARCH_HIT = z.object({
   tmdbId: z.number(),
