@@ -5,6 +5,9 @@ import type {
   EpisodeNamingDto,
   EpisodeNamingPreviewDto,
   HealthResponse,
+  IndexerDto,
+  IndexerRequest,
+  IndexerTestResult,
   LoginRequest,
   MediaLibraryDto,
   MediaServerDto,
@@ -111,6 +114,23 @@ export const api = {
     }),
   deleteRootFolder: (id: string) =>
     request<void>(`/api/v1/root-folders/${id}`, { method: 'DELETE' }),
+  // Indexer management (M4, issue #80). API keys are write-only: the DTO
+  // never carries one, and an update that omits it keeps the stored key.
+  indexers: () => request<IndexerDto[]>('/api/v1/indexers'),
+  createIndexer: (body: IndexerRequest) =>
+    request<IndexerDto>('/api/v1/indexers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateIndexer: (id: string, body: IndexerRequest) =>
+    request<IndexerDto>(`/api/v1/indexers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteIndexer: (id: string) => request<void>(`/api/v1/indexers/${id}`, { method: 'DELETE' }),
+  // The probe result is persisted server-side as the row's health.
+  testIndexer: (id: string) =>
+    request<IndexerTestResult>(`/api/v1/indexers/${id}/test`, { method: 'POST' }),
   // Sync triggers answer 202 with the job that will run; repeated triggers
   // for the same target deduplicate server-side via BullMQ jobIds.
   triggerLibrarySync: (id: string) =>
