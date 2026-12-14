@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   toCollectionMemberDto,
   toMovieCollectionDto,
+  toMovieDetailDto,
   toMovieDto,
+  toMovieGridItemDto,
   type MovieCollectionMemberRow,
   type MovieCollectionRowWithMovies,
   type MovieLibraryRow,
@@ -130,5 +132,49 @@ describe('toMovieCollectionDto', () => {
     expect(toCollectionMemberDto(member({ posterUrl: 'https://img.example/p.jpg' })).posterUrl).toBe(
       'https://img.example/p.jpg',
     );
+  });
+});
+
+describe('toMovieGridItemDto / toMovieDetailDto (issue #38)', () => {
+  it('the grid item carries the display subset with the parsed quality', () => {
+    const dto = toMovieGridItemDto({
+      ...row(),
+      qualityProfileName: 'Any',
+      quality: { resolution: '1080p', source: 'bluray', gradedFrom: 'filename' },
+    });
+    expect(dto).toEqual({
+      id: 'movie-1',
+      title: 'The Matrix',
+      tmdbId: 603,
+      year: 1999,
+      posterUrl: null,
+      monitored: true,
+      qualityProfileId: null,
+      qualityProfileName: 'Any',
+      filePath: '/movies/The Matrix (1999)/The Matrix (1999).mkv',
+      quality: { resolution: '1080p', source: 'bluray', gradedFrom: 'filename' },
+    });
+  });
+
+  it('the grid item reports malformed jsonb as ungraded, never guessed', () => {
+    const dto = toMovieGridItemDto({
+      ...row(),
+      qualityProfileName: null,
+      quality: { bogus: true },
+    });
+    expect(dto.quality).toBeNull();
+  });
+
+  it('the detail DTO is the full movie row plus the display joins', () => {
+    const dto = toMovieDetailDto({
+      ...row(),
+      qualityProfileName: 'Any',
+      collectionName: 'Matrix Collection',
+    });
+    expect(dto).toEqual({
+      ...toMovieDto(row()),
+      qualityProfileName: 'Any',
+      collectionName: 'Matrix Collection',
+    });
   });
 });

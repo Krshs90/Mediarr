@@ -3,11 +3,13 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ModuleContext } from '@mediarr/module-api';
+import type { IndexerSearch, ModuleContext } from '@mediarr/module-api';
 import type { MovieMetadataProvider } from './metadata/types.js';
 import { MovieMetadataError } from './metadata/types.js';
 import type {
   MovieCollectionRowWithMovies,
+  MovieDetailRow,
+  MovieGridRow,
   MovieLibraryRow,
   MovieLibraryStore,
   MovieQualityProfileRow,
@@ -21,6 +23,12 @@ const stubCtx = {
   logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
   enqueueJob: async () => '',
 } as ModuleContext;
+
+// The release-search route reads ctx.indexerSearch; mounting with (or
+// without) it exercises both the 503 and the wired paths.
+function ctxWithIndexerSearch(indexerSearch?: IndexerSearch): ModuleContext {
+  return { ...stubCtx, indexerSearch } as ModuleContext;
+}
 
 function fakeProvider(overrides: Partial<MovieMetadataProvider> = {}): MovieMetadataProvider {
   return {
@@ -211,10 +219,22 @@ function fakeLibrary(overrides: Partial<MovieLibraryStore> = {}): MovieLibrarySt
   return {
     listMissingMovies: vi.fn().mockResolvedValue([]),
     listMoviesWithFile: vi.fn().mockResolvedValue([]),
+    listMovies: vi.fn().mockResolvedValue([]),
+    getMovie: vi.fn().mockResolvedValue(null),
     listQualityProfiles: vi.fn().mockResolvedValue([]),
     listCollections: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
+}
+
+/** A grid row (#38): the base row plus the profile-name join. */
+function gridRow(overrides: Partial<MovieGridRow> = {}): MovieGridRow {
+  return { ...movieRow(), qualityProfileName: null, ...overrides };
+}
+
+/** A detail row (#38): the base row plus profile + collection joins. */
+function detailRow(overrides: Partial<MovieDetailRow> = {}): MovieDetailRow {
+  return { ...movieRow(), qualityProfileName: null, collectionName: null, ...overrides };
 }
 
 describe('movies library views (issue #36)', () => {
@@ -448,5 +468,191 @@ describe('movies wanted view (issue #37)', () => {
     const res = await fetch(`${url}/wanted`);
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+describe('movies library grid + detail (issue #38)', () => {
+  it('GET /library returns the display subset with the profile join', async () => {
+    const library = fakeLibrary({
+      listMovies: vi.fn().mockResolvedValue([
+        gridRow(),
+        gridRow({
+          id: 'movie-2',
+          title: 'The Matrix Reloaded',
+          tmdbId: 604,
+          qualityProfileId: 'qp-1',
+          qualityProfileName: 'Any',
+          filePath: '/movies/the.matrix.reloadied.1999.1080p.BluRay.mkv',
+          quality: { resolution: '1080p', source: 'bluray', gradedFrom: 'filename' },
+        }),
+      ]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      movies: [
+        {
+          id: 'movie-1',
+          title: 'The Matrix',
+          tmdbId: 603,
+          year: 1999,
+          posterUrl: null,
+          monitored: true,
+          qualityProfileId: null,
+          qualityProfileName: null,
+          filePath: null,
+          quality: null,
+        },
+        {
+          id: 'movie-2',
+          title: 'The Matrix Reloaded',
+          tmdbId: 604,
+          year: 1999,
+          posterUrl: null,
+          monitored: true,
+          qualityProfileId: 'qp-1',
+          qualityProfileName: 'Any',
+          filePath: '/movies/the.matrix.reloadied.1999.1080p.BluRay.mkv',
+          quality: { resolution: '1080p', source: 'bluray', gradedFrom: 'filename' },
+        },
+      ],
+    });
+  });
+
+  it('GET /library reports a corrupt stored grade as ungraded', async () => {
+    const library = fakeLibrary({
+      listMovies: vi.fn().mockResolvedValue([
+        gridRow({ filePath: '/movies/c.mkv', quality: { bogus: true } }),
+      ]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      movies: [
+        expect.objectContaining({ id: 'movie-1', quality: null }),
+      ],
+    });
+  });
+
+  it('GET /library answers an empty list before any import has run', async () => {
+    const url = await mount(createMoviesModule({ libraryStore: fakeLibrary() }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ movies: [] });
+  });
+
+  it('GET /library/:movieId returns the full row plus display joins', async () => {
+    // The route validates the param against z.uuid() before the store, so
+    // the happy path needs a well-formed id.
+    const MOVIE_UUID = '00000000-0000-4000-8000-000000000001';
+    const library = fakeLibrary({
+      getMovie: vi.fn().mockResolvedValue(
+        detailRow({
+          id: MOVIE_UUID,
+          qualityProfileId: 'qp-1',
+          qualityProfileName: 'Any',
+          collectionName: 'Matrix Collection',
+          filePath: '/movies/the.matrix.1999.720p.WEB-DL.mkv',
+          quality: { resolution: '720p', source: 'web', gradedFrom: 'filename' },
+        }),
+      ),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library/${MOVIE_UUID}`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      id: MOVIE_UUID,
+      tmdbId: 603,
+      title: 'The Matrix',
+      sortTitle: null,
+      overview: 'A hacker discovers reality.',
+      posterUrl: null,
+      year: 1999,
+      monitored: true,
+      path: null,
+      qualityProfileId: 'qp-1',
+      mediaItemId: null,
+      filePath: '/movies/the.matrix.1999.720p.WEB-DL.mkv',
+      quality: { resolution: '720p', source: 'web', gradedFrom: 'filename' },
+      createdAt: '2026-12-13T00:00:00.000Z',
+      qualityProfileName: 'Any',
+      collectionName: 'Matrix Collection',
+    });
+    expect(library.getMovie).toHaveBeenCalledWith(MOVIE_UUID);
+  });
+
+  it('GET /library/:movieId answers 404 not_found for unknown movies', async () => {
+    const url = await mount(createMoviesModule({ libraryStore: fakeLibrary() }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library/00000000-0000-4000-8000-000000000000`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('GET /library/:movieId rejects a non-uuid id with 400 invalid_movie_id', async () => {
+    const url = await mount(createMoviesModule({ libraryStore: fakeLibrary() }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_movie_id' });
+  });
+
+  it('GET /library propagates store failures to the error handler', async () => {
+    const library = fakeLibrary({
+      listMovies: vi.fn().mockRejectedValue(new Error('db down')),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+describe('movies release search (issue #38)', () => {
+  it('answers 503 indexer_search_unavailable without the capability wired', async () => {
+    const url = await mount(createMoviesModule().createRouter(stubCtx));
+
+    const res = await fetch(`${url}/releases/search?q=the matrix`);
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({ error: 'indexer_search_unavailable' });
+  });
+
+  it('routes the query at mediaType "movies" and passes the response through', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createMoviesModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    const res = await fetch(`${url}/releases/search?q=%20the%20matrix%20&limit=25`);
+    expect(res.status).toBe(200);
+    expect(search).toHaveBeenCalledWith({
+      query: 'the matrix',
+      mediaType: 'movies',
+      limit: 25,
+    });
+    await expect(res.json()).resolves.toEqual({ results: [], errors: [] });
+  });
+
+  it('rejects missing, empty and oversized queries with 400 invalid_query', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createMoviesModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    for (const q of ['', '   ', `x`.repeat(201)]) {
+      const res = await fetch(`${url}/releases/search?q=${encodeURIComponent(q)}`);
+      expect(res.status, JSON.stringify(q)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+    }
+    const missing = await fetch(`${url}/releases/search`);
+    expect(missing.status).toBe(400);
+    expect(search).not.toHaveBeenCalled();
   });
 });

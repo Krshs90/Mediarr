@@ -6,9 +6,13 @@ import {
   EPISODE_NAMING_DEFAULT_FORMAT,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
   EPISODE_NAMING_PLACEHOLDERS,
+  MOVIE_NAMING_DEFAULT_FORMAT,
+  MOVIE_NAMING_FORMAT_MAX_LENGTH,
+  MOVIE_NAMING_PLACEHOLDERS,
   ROOT_FOLDER_MODULE,
   allQualities,
   parseEpisodeNamingFormat,
+  parseMovieNamingFormat,
 } from '@mediarr/shared';
 import type {
   EpisodeNamingFormatParse,
@@ -24,6 +28,9 @@ import type {
   MediaServerRequest,
   MediaServerTestResult,
   MediaServerType,
+  MovieNamingFormatParse,
+  MovieNamingPreviewDto,
+  MovieQualityProfileDto,
   QualityProfileRequest,
   RootFolderDto,
   RootFolderModule,
@@ -286,17 +293,24 @@ export function qualityProfileErrorText(error: unknown): string {
   return 'Something went wrong.';
 }
 
+/**
+ * Shared issue-message renderer for both naming vocabularies (#112, #38):
+ * the reason codes are the parser's, the length cap and the allowed
+ * placeholder list belong to the module.
+ */
 function formatIssueMessage(
   reason: 'empty' | 'too_long' | 'unknown_placeholder',
   unknown: string[] | undefined,
+  maxLength: number,
+  placeholders: readonly string[],
 ): string {
   switch (reason) {
     case 'empty':
       return 'The format cannot be empty.';
     case 'too_long':
-      return `The format must be at most ${EPISODE_NAMING_FORMAT_MAX_LENGTH} characters.`;
+      return `The format must be at most ${maxLength} characters.`;
     case 'unknown_placeholder':
-      return `Unknown placeholder${unknown !== undefined && unknown.length === 1 ? '' : 's'}: ${(unknown ?? []).join(', ')}. Allowed: ${EPISODE_NAMING_PLACEHOLDERS.join(', ')}.`;
+      return `Unknown placeholder${unknown !== undefined && unknown.length === 1 ? '' : 's'}: ${(unknown ?? []).join(', ')}. Allowed: ${placeholders.join(', ')}.`;
   }
 }
 
@@ -306,7 +320,29 @@ function formatIssueMessage(
  * PUT ever fires.
  */
 export function namingFormatIssueText(issue: EpisodeNamingFormatParse): string | null {
-  return issue.ok ? null : formatIssueMessage(issue.reason, issue.unknown);
+  return issue.ok
+    ? null
+    : formatIssueMessage(
+        issue.reason,
+        issue.unknown,
+        EPISODE_NAMING_FORMAT_MAX_LENGTH,
+        EPISODE_NAMING_PLACEHOLDERS,
+      );
+}
+
+/**
+ * Client-side text for a movie format validation failure (issue #38) — the
+ * same shared parser over the movie vocabulary ({movie}, {year}).
+ */
+export function movieNamingFormatIssueText(issue: MovieNamingFormatParse): string | null {
+  return issue.ok
+    ? null
+    : formatIssueMessage(
+        issue.reason,
+        issue.unknown,
+        MOVIE_NAMING_FORMAT_MAX_LENGTH,
+        MOVIE_NAMING_PLACEHOLDERS,
+      );
 }
 
 /** Maps the episode-naming API codes; invalid_format carries the parse reason. */
@@ -316,13 +352,46 @@ export function episodeNamingErrorText(error: unknown): string {
     if (body?.error === 'invalid_format') {
       const reason = body.reason;
       if (reason === 'empty' || reason === 'too_long' || reason === 'unknown_placeholder') {
-        return formatIssueMessage(reason, body.unknown);
+        return formatIssueMessage(
+          reason,
+          body.unknown,
+          EPISODE_NAMING_FORMAT_MAX_LENGTH,
+          EPISODE_NAMING_PLACEHOLDERS,
+        );
       }
       return 'That format is not valid.';
     }
     switch (body?.error) {
       case 'episode_not_found':
         return 'That episode is no longer tracked.';
+      case 'invalid_request':
+        return 'Check the format.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/** Maps the movie-naming API codes (#38); invalid_format carries the parse reason. */
+export function movieNamingErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { error?: string; reason?: string; unknown?: string[] } | null;
+    if (body?.error === 'invalid_format') {
+      const reason = body.reason;
+      if (reason === 'empty' || reason === 'too_long' || reason === 'unknown_placeholder') {
+        return formatIssueMessage(
+          reason,
+          body.unknown,
+          MOVIE_NAMING_FORMAT_MAX_LENGTH,
+          MOVIE_NAMING_PLACEHOLDERS,
+        );
+      }
+      return 'That format is not valid.';
+    }
+    switch (body?.error) {
+      case 'movie_not_found':
+        return 'That movie is no longer tracked.';
       case 'invalid_request':
         return 'Check the format.';
       default:
@@ -461,6 +530,27 @@ export default function Settings() {
           <FilenameAttributionManager />
         ) : (
           <p className="text-sm text-zinc-400">Only admins can configure series attribution.</p>
+        )}
+      </section>
+
+      {/* Movie config (issue #38): the movie counterparts of the TV profile
+          and naming sections above — parallel managers over the movie API
+          surface (#37), sharing the pure quality/naming helpers. */}
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Movie quality profiles</h2>
+        {isAdmin ? (
+          <MovieQualityProfilesManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage movie quality profiles.</p>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Movie naming</h2>
+        {isAdmin ? (
+          <MovieNamingManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can configure movie naming.</p>
         )}
       </section>
 
@@ -2375,6 +2465,465 @@ function FilenameAttributionManager() {
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
       {saved && <p className="text-sm text-emerald-400">Setting saved.</p>}
+    </div>
+  );
+}
+
+/**
+ * Movie quality-profile management (issue #38): the movie counterpart of
+ * QualityProfilesManager above — same allow-list editor over the movie API
+ * surface (#37), which answers the same static error codes. The seeded
+ * default ("Any") is protected from deletion; the detail page's picker
+ * shares the ['movie-quality-profiles'] cache key.
+ */
+function MovieQualityProfilesManager() {
+  const queryClient = useQueryClient();
+  const profiles = useQuery({
+    queryKey: ['movie-quality-profiles'],
+    queryFn: api.movieQualityProfiles,
+  });
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<MovieQualityProfileDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMovieQualityProfile(id),
+  });
+
+  function closeForm() {
+    setShowForm(false);
+    setEditing(null);
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        A profile is an ordered allow-list of qualities. Import grading
+        compares each movie against the profile assigned to it.
+      </p>
+      {profiles.isError && (
+        <p className="text-sm text-red-400">{qualityProfileErrorText(profiles.error)}</p>
+      )}
+
+      <ul className="space-y-2">
+        {profiles.data?.map((profile) => (
+          <li
+            key={profile.id}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-zinc-100">{profile.name}</span>
+                {profile.isDefault && (
+                  <span className="rounded-full bg-indigo-950 px-2 py-0.5 text-xs text-indigo-300">
+                    default
+                  </span>
+                )}
+                {profile.upgradeAllowed && (
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                    upgrades allowed
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  onClick={() => {
+                    setActionError(null);
+                    setShowForm(false);
+                    setEditing(profile);
+                  }}
+                >
+                  Edit
+                </button>
+                {!profile.isDefault && (
+                  <button
+                    type="button"
+                    className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      setActionError(null);
+                      deleteMutation.mutate(profile.id, {
+                        onSuccess: () =>
+                          queryClient.invalidateQueries({
+                            queryKey: ['movie-quality-profiles'],
+                          }),
+                        onError: (error) => setActionError(qualityProfileErrorText(error)),
+                      });
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {profile.qualities.map((quality) => (
+                <li
+                  key={qualityKey(quality)}
+                  className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300"
+                >
+                  {qualityBadgeText(quality)}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
+
+      {showForm || editing ? (
+        <MovieQualityProfileForm
+          initial={editing}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
+      ) : (
+        <button
+          type="button"
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          onClick={() => {
+            setActionError(null);
+            setShowForm(true);
+          }}
+        >
+          Add movie quality profile
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MovieQualityProfileForm({
+  initial,
+  onSaved,
+  onCancel,
+}: {
+  initial: MovieQualityProfileDto | null;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(initial?.name ?? '');
+  const [qualities, setQualities] = useState<TvQuality[]>(initial?.qualities ?? []);
+  const [upgradeAllowed, setUpgradeAllowed] = useState(initial?.upgradeAllowed ?? true);
+  const [error, setError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: (body: QualityProfileRequest) =>
+      initial ? api.updateMovieQualityProfile(initial.id, body) : api.createMovieQualityProfile(body),
+  });
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    saveMutation.mutate(
+      { name, qualities, upgradeAllowed },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: ['movie-quality-profiles'] });
+          onSaved();
+        },
+        onError: (err) => setError(qualityProfileErrorText(err)),
+      },
+    );
+  }
+
+  const selected = new Set(qualities.map(qualityKey));
+  const available = allQualities().filter((quality) => !selected.has(qualityKey(quality)));
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+    >
+      <h3 className="text-sm font-semibold text-zinc-200">
+        {initial ? `Edit ${initial.name}` : 'Add movie quality profile'}
+      </h3>
+
+      <div>
+        <label htmlFor="movie-profile-name" className={labelClass}>
+          Name
+        </label>
+        <input
+          id="movie-profile-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+          maxLength={100}
+          className={inputClass}
+        />
+      </div>
+
+      <div>
+        <span className={labelClass}>Allowed qualities — best first</span>
+        {qualities.length === 0 ? (
+          <p className="text-sm text-amber-400">
+            Add at least one quality — grading needs a non-empty allow-list.
+          </p>
+        ) : (
+          <ol className="space-y-1">
+            {qualities.map((quality, index) => {
+              const label = qualityBadgeText(quality) ?? '';
+              return (
+                <li
+                  key={qualityKey(quality)}
+                  className="flex items-center justify-between gap-2 rounded-md bg-zinc-800/60 px-3 py-1.5"
+                >
+                  <span className="text-sm text-zinc-200">{label}</span>
+                  <span className="flex gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} up`}
+                      disabled={index === 0}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => moveQuality(list, index, -1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} down`}
+                      disabled={index === qualities.length - 1}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => moveQuality(list, index, 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${label}`}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => removeQuality(list, quality))}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {available.map((quality) => (
+            <button
+              key={qualityKey(quality)}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => setQualities((list) => addQuality(list, quality))}
+            >
+              + {qualityBadgeText(quality)}
+            </button>
+          ))}
+          {available.length === 0 && (
+            <span className="text-xs text-zinc-500">Every catalog quality is allowed.</span>
+          )}
+        </div>
+      </div>
+
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={upgradeAllowed}
+          onChange={(event) => setUpgradeAllowed(event.target.checked)}
+          className="size-4 accent-indigo-500"
+        />
+        Allow automatic upgrades within the list
+      </label>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+
+      <div className="flex gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={saveMutation.isPending || qualities.length === 0}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save
+        </button>
+        <button type="button" className={secondaryButtonClass} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Movie-naming config + live preview (issue #38): the movie counterpart of
+ * EpisodeNamingManager above, over the {movie}/{year} vocabulary (#37). The
+ * preview renders against the first tracked movie in the library — the
+ * ['movies', 'library'] cache the Movies page shares — and the debounce,
+ * format-override and dirty-state mechanics mirror #112 exactly.
+ */
+function MovieNamingManager() {
+  const queryClient = useQueryClient();
+  const naming = useQuery({ queryKey: ['movie-naming'], queryFn: api.movieNaming });
+  // The preview needs a tracked movie to render against; the library grid
+  // is the smallest stable source and shares its cache with the Movies page.
+  const library = useQuery({ queryKey: ['movies', 'library'], queryFn: api.movieLibrary });
+  const [editedFormat, setEditedFormat] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [preview, setPreview] = useState<MovieNamingPreviewDto | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const storedFormat = naming.data?.format ?? '';
+  // null until the first edit: the editor shows the stored (or default)
+  // format and diverges only when the user types.
+  const effectiveFormat = editedFormat ?? storedFormat;
+  const parsed = parseMovieNamingFormat(effectiveFormat);
+  const previewFormat = parsed.ok ? parsed.format : null;
+  const previewMovieId = library.data?.movies[0]?.id ?? null;
+
+  const saveMutation = useMutation({ mutationFn: api.setMovieNaming });
+
+  // Live preview: a debounced server-side render of the in-progress format
+  // through the format override, so the client never re-implements the
+  // renderer. Invalid formats skip the call — the inline validation below
+  // already explains why.
+  useEffect(() => {
+    if (previewMovieId === null || previewFormat === null) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      api.previewMovieNaming(previewMovieId, previewFormat).then(
+        (result) => {
+          if (active) {
+            setPreview(result);
+            setPreviewError(null);
+          }
+        },
+        (err: unknown) => {
+          if (active) {
+            setPreview(null);
+            setPreviewError(movieNamingErrorText(err));
+          }
+        },
+      );
+    }, NAMING_PREVIEW_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [previewMovieId, previewFormat]);
+
+  function updateFormat(next: string) {
+    setEditedFormat(next);
+    setSaved(false);
+  }
+
+  function handleSave() {
+    if (!parsed.ok) {
+      return;
+    }
+    setError(null);
+    setSaved(false);
+    saveMutation.mutate(parsed.format, {
+      onSuccess: () => {
+        setSaved(true);
+        queryClient.invalidateQueries({ queryKey: ['movie-naming'] });
+      },
+      onError: (err) => setError(movieNamingErrorText(err)),
+    });
+  }
+
+  const dirty = parsed.ok && parsed.format !== storedFormat;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        The filename template for tracked movies. This configures and previews
+        only — renaming files on disk executes in M10.
+      </p>
+      {naming.isError && (
+        <p className="text-sm text-red-400">{movieNamingErrorText(naming.error)}</p>
+      )}
+
+      <div>
+        <label htmlFor="movie-naming-format" className={labelClass}>
+          Format
+        </label>
+        <input
+          id="movie-naming-format"
+          value={effectiveFormat}
+          onChange={(event) => updateFormat(event.target.value)}
+          maxLength={MOVIE_NAMING_FORMAT_MAX_LENGTH}
+          spellCheck={false}
+          className={`${inputClass} font-mono`}
+        />
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {MOVIE_NAMING_PLACEHOLDERS.map((token) => (
+            <button
+              key={token}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => updateFormat(`${effectiveFormat}${token}`)}
+            >
+              {token}
+            </button>
+          ))}
+        </div>
+        {editedFormat !== null && !parsed.ok && (
+          <p className="mt-1.5 text-sm text-amber-400">
+            {movieNamingFormatIssueText(parsed) ?? 'That format is not valid.'}
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+          Live preview
+        </p>
+        {previewMovieId === null ? (
+          <p className="text-sm text-zinc-500">
+            {library.isLoading
+              ? 'Loading a tracked movie…'
+              : 'No tracked movies yet — import a movie library to see a live preview.'}
+          </p>
+        ) : preview !== null ? (
+          <div className="space-y-1">
+            <p className="break-all font-mono text-sm text-zinc-200">
+              {preview.path ?? preview.fileName}
+            </p>
+            {preview.path === null && (
+              <p className="text-xs text-zinc-500">
+                The movie has no folder assigned — it previews as the bare filename.
+              </p>
+            )}
+          </div>
+        ) : previewError !== null ? (
+          <p className="text-sm text-red-400">{previewError}</p>
+        ) : (
+          <p className="text-sm text-zinc-500">Rendering…</p>
+        )}
+      </div>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+      {saved && <p className="text-sm text-emerald-400">Format saved.</p>}
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={!dirty || saveMutation.isPending}
+          onClick={handleSave}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save format
+        </button>
+        <button
+          type="button"
+          className={secondaryButtonClass}
+          onClick={() => updateFormat(MOVIE_NAMING_DEFAULT_FORMAT)}
+        >
+          Reset to default
+        </button>
+      </div>
     </div>
   );
 }
