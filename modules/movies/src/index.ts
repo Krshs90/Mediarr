@@ -13,6 +13,19 @@ export { createTmdbMovieClient } from './metadata/tmdb.js';
 export type { TmdbClientOptions, TmdbFetch, TmdbFetchResponse } from './metadata/tmdb.js';
 export { MovieMetadataError } from './metadata/types.js';
 export type { MovieMetadataProvider } from './metadata/types.js';
+export {
+  runMovieImport,
+  type MovieImportSummary,
+  type MovieUnparsedReason,
+} from './import/engine.js';
+export {
+  createMovieImportStore,
+  type MovieFileWrite,
+  type MovieImportItemRow,
+  type MovieImportStore,
+  type MovieRow,
+} from './import/store.js';
+export { parseMovieQuality, parseMovieYear } from './import/filename.js';
 
 export interface MoviesModuleOptions {
   /**

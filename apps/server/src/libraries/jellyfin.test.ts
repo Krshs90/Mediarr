@@ -123,10 +123,22 @@ describe('jellyfinItemChangeKey (issue #97)', () => {
       { ...base, SeriesName: 'Better Call Bad' },
       { ...base, DateCreated: '2023-01-01T00:00:00.0000000Z' },
       { ...base, ImageTags: { Primary: 'tag2' } },
+      // Provider ids join the fingerprint (#144 verification): a metadata
+      // refresh that adds or changes ids must rewrite the row.
+      { ...base, ProviderIds: { Tmdb: '1396' } },
+      { ...base, ProviderIds: { Imdb: 'tt0111161', Tvdb: '99999' } },
     ];
     for (const edited of edits) {
       expect(jellyfinItemChangeKey(edited)).not.toBe(jellyfinItemChangeKey(base));
     }
+  });
+
+  it('fingerprints provider ids canonically — dict order is not an edit', () => {
+    expect(
+      jellyfinItemChangeKey({ ...base, ProviderIds: { Tmdb: '1396', Imdb: 'tt0111161' } }),
+    ).toBe(jellyfinItemChangeKey({ ...base, ProviderIds: { Imdb: 'tt0111161', Tmdb: '1396' } }));
+    // Absent and empty provider ids normalize identically.
+    expect(jellyfinItemChangeKey({ ...base, ProviderIds: {} })).toBe(jellyfinItemChangeKey(base));
   });
 
   it('ignores fields outside the fingerprint (metadata-only edits)', () => {
@@ -254,7 +266,9 @@ describe('walkJellyfinItems', () => {
     };
     const { fn, calls } = fakeFetch([{ body: { Items: [twelveX], TotalRecordCount: 1 } }]);
     const [item] = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-9', fn);
-    expect(calls[0]?.url).toContain('Fields=Path,DateCreated');
+    // ProviderIds is requestable-only on 12.x — the walk must ask for it or
+    // details.providerIds never populates (#144 verification finding).
+    expect(calls[0]?.url).toContain('Fields=Path,DateCreated,ProviderIds');
     expect(item).toMatchObject({
       externalId: 'x1',
       contentType: 'episode',
@@ -283,7 +297,7 @@ describe('walkJellyfinItems', () => {
     };
     const { fn, calls } = fakeFetch([{ body: { Items: [episode], TotalRecordCount: 1 } }]);
     const [item] = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-2', fn);
-    expect(calls[0]?.url).toContain('Fields=Path,DateCreated');
+    expect(calls[0]?.url).toContain('Fields=Path,DateCreated,ProviderIds');
     expect(item).toMatchObject({
       externalId: 'e1',
       contentType: 'episode',

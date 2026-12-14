@@ -9,7 +9,11 @@ import {
   runTvImport,
   runTvRegrade,
 } from '@mediarr/module-tv';
-import { createMoviesModule } from '@mediarr/module-movies';
+import {
+  createMovieImportStore,
+  createMoviesModule,
+  runMovieImport,
+} from '@mediarr/module-movies';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
@@ -103,6 +107,10 @@ async function main(): Promise<void> {
         filenameSeriesAttribution,
       });
       logger.info(summary, 'TV import completed');
+    },
+    [JOB_NAMES.movieImport]: async () => {
+      const summary = await runMovieImport(createMovieImportStore(db));
+      logger.info(summary, 'Movie import completed');
     },
     [JOB_NAMES.tvRegrade]: async () => {
       const summary = await runTvRegrade(createTvRegradeStore(db));

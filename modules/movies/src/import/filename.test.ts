@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { parseMovieQuality, parseMovieYear } from './filename.js';
+
+describe('parseMovieQuality', () => {
+  it('grades a fully-tokened scene filename', () => {
+    expect(parseMovieQuality('/movies/The.Matrix.1999.1080p.BluRay.x264.mkv')).toEqual({
+      resolution: '1080p',
+      source: 'bluray',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('folds release separators and case (WEB-DL → web)', () => {
+    expect(parseMovieQuality('Movie.2020.720p.WEB-DL.mkv')).toEqual({
+      resolution: '720p',
+      source: 'web',
+      gradedFrom: 'filename',
+    });
+    expect(parseMovieQuality('movie 1080p amzn webrip')?.source).toBe('web');
+  });
+
+  it('stays ungraded when only one side is present — never guessed', () => {
+    expect(parseMovieQuality('Movie.1080p.mkv')).toBeNull();
+    expect(parseMovieQuality('Movie.BluRay.mkv')).toBeNull();
+    expect(parseMovieQuality('Movie.mkv')).toBeNull();
+  });
+
+  it('never matches pixel counts or release-group tokens', () => {
+    expect(parseMovieQuality('Movie.1920x1080.bluray.mkv')).toBeNull();
+    expect(parseMovieQuality('Movie.1080p.x264-group.mkv')).toBeNull();
+  });
+
+  it('lets the first occurrence of a token kind win', () => {
+    expect(parseMovieQuality('Movie.1080p.bluray.720p.dvd.mkv')).toEqual({
+      resolution: '1080p',
+      source: 'bluray',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('handles Windows-style paths and spaces', () => {
+    expect(parseMovieQuality('C:\\movies\\Some Movie 2019 2160p WEB.mkv')).toEqual({
+      resolution: '2160p',
+      source: 'web',
+      gradedFrom: 'filename',
+    });
+  });
+});
+
+describe('parseMovieYear', () => {
+  it('extracts a parenthesized year (the Radarr/Sonarr convention)', () => {
+    expect(parseMovieYear('/movies/The Matrix (1999)/The Matrix (1999).mkv')).toBe(1999);
+  });
+
+  it('extracts a scene-style year between release tokens', () => {
+    expect(parseMovieYear('The.Matrix.1999.1080p.BluRay.x264.mkv')).toBe(1999);
+    expect(parseMovieYear('Movie 2020 WEB-DL.mkv')).toBe(2020);
+  });
+
+  it('returns null when there is no year token', () => {
+    expect(parseMovieYear('Movie.1080p.BluRay.mkv')).toBeNull();
+    expect(parseMovieYear('No.Year.here.mkv')).toBeNull();
+  });
+
+  it('keeps quality tokens and pixel counts out of the year', () => {
+    expect(parseMovieYear('Movie.1920x1080.bluray.mkv')).toBeNull();
+    expect(parseMovieYear('Movie.2160p.x264.mkv')).toBeNull();
+  });
+
+  it('requires digit/letter boundaries — glued digits never parse', () => {
+    expect(parseMovieYear('Movie1999.mkv')).toBeNull();
+    expect(parseMovieYear('2012.mkv')).toBe(2012); // a title that IS the year: documented
+  });
+
+  it('stays inside the 18xx–20xx range', () => {
+    expect(parseMovieYear('Movie 2100.mkv')).toBeNull();
+    expect(parseMovieYear('Movie 1799.mkv')).toBeNull();
+    expect(parseMovieYear('Movie 1985.mkv')).toBe(1985);
+  });
+
+  it('lets the first year token win', () => {
+    expect(parseMovieYear('Sequel 1999 part 2000.mkv')).toBe(1999);
+  });
+
+  it('handles Windows-style paths', () => {
+    expect(parseMovieYear('C:\\movies\\Some Movie 1998.mkv')).toBe(1998);
+  });
+});

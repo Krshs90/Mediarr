@@ -1,0 +1,283 @@
+import { describe, expect, it, vi } from 'vitest';
+import { runMovieImport } from './engine.js';
+import type { MovieFileWrite, MovieImportItemRow, MovieImportStore } from './store.js';
+
+interface FakeState {
+  items: MovieImportItemRow[];
+  movies: Array<{ id: string; title: string; tmdbId: number | null; year: number | null }>;
+  writes: MovieFileWrite[];
+}
+
+function fakeStore(state: Partial<FakeState> = {}): MovieImportStore & { state: FakeState } {
+  const full: FakeState = { items: [], movies: [], writes: [], ...state };
+  let nextId = 1;
+  const store: MovieImportStore & { state: FakeState } = {
+    state: full,
+    listMovieItems: vi.fn(async () => full.items),
+    findMovieByTmdbId: vi.fn(async (tmdbId: number) => {
+      const match = full.movies.find((movie) => movie.tmdbId === tmdbId) ?? null;
+      return match ? { id: match.id, year: match.year } : null;
+    }),
+    findMoviesByTitle: vi.fn(async (title: string) =>
+      full.movies
+        .filter((movie) => movie.title === title)
+        .map((movie) => ({ id: movie.id, year: movie.year })),
+    ),
+    createMovie: vi.fn(async (row: { title: string; tmdbId: number | null; year: number | null }) => {
+      const created = { id: `movie-${nextId++}`, ...row };
+      full.movies.push(created);
+      return { id: created.id, year: created.year };
+    }),
+    updateMovieFile: vi.fn(async (write: MovieFileWrite) => {
+      full.writes.push(write);
+    }),
+  };
+  return store;
+}
+
+function item(
+  id: string,
+  details: Record<string, unknown> | null,
+  overrides: Partial<MovieImportItemRow> = {},
+): MovieImportItemRow {
+  return { id, title: 'The Matrix', year: null, details, ...overrides };
+}
+
+describe('runMovieImport — attribution', () => {
+  it('imports a fully-reported jellyfin-style movie', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/movies/The.Matrix.1999.1080p.BluRay.x264.mkv',
+          providerIds: { Tmdb: '603', Imdb: 'tt0133093' },
+        }, { year: 1999 }),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(store.state.movies).toEqual([
+      { id: 'movie-1', title: 'The Matrix', tmdbId: 603, year: 1999 },
+    ]);
+    expect(store.state.writes).toEqual([
+      {
+        movieId: 'movie-1',
+        mediaItemId: 'mi-1',
+        filePath: '/data/movies/The.Matrix.1999.1080p.BluRay.x264.mkv',
+        quality: { resolution: '1080p', source: 'bluray', gradedFrom: 'filename' },
+      },
+    ]);
+    expect(summary).toEqual({
+      itemsScanned: 1,
+      moviesCreated: 1,
+      moviesMatched: 0,
+      moviesGraded: 1,
+      moviesYearFromFilename: 0,
+      unparsed: [],
+      parseSuccessRate: 1,
+    });
+  });
+
+  it('accepts provider ids as JSON numbers, not just numeric strings', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Movie.mkv', providerIds: { Tmdb: 603 } })],
+    });
+    await runMovieImport(store);
+
+    expect(store.state.movies[0]?.tmdbId).toBe(603);
+  });
+
+  it('lets the server year win over the filename year', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/The.Matrix.2021.1080p.WEB-DL.mkv' }, { year: 1999 }),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(store.state.movies[0]?.year).toBe(1999);
+    expect(summary.moviesYearFromFilename).toBe(0);
+  });
+
+  it('backfills the year from the filename when the server has none', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Some.Movie.1998.720p.WEB-DL.mkv' })],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(store.state.movies[0]?.year).toBe(1998);
+    expect(summary.moviesYearFromFilename).toBe(1);
+    expect(summary.moviesGraded).toBe(1);
+  });
+
+  it('matches by provider id without consulting the title', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Alien.1979.1080p.BluRay.mkv', providerIds: { Tmdb: 348 } }, { title: 'Alien' }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-9', title: 'Alien', tmdbId: 348, year: 1979 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesMatched).toBe(1);
+    expect(summary.moviesCreated).toBe(0);
+    expect(store.state.writes).toHaveLength(1);
+    expect(store.state.writes[0]?.movieId).toBe('movie-9');
+  });
+
+  it('falls through to the title match when the provider id is unknown', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1995.720p.DVD.mkv', providerIds: { Tmdb: 942934 } }, { title: 'Heat' }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesMatched).toBe(1);
+    expect(store.state.writes[0]?.movieId).toBe('movie-heat');
+  });
+
+  it('matches by exact title when no provider id is reported', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Heat.mkv' }, { title: 'Heat' })],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesMatched).toBe(1);
+    expect(summary.moviesCreated).toBe(0);
+  });
+
+  it('breaks remake ties with a known year', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Alien.mkv' }, { title: 'Alien', year: 2024 })],
+    });
+    store.state.movies.push(
+      { id: 'movie-1979', title: 'Alien', tmdbId: null, year: 1979 },
+      { id: 'movie-2024', title: 'Alien', tmdbId: null, year: 2024 },
+    );
+    const summary = await runMovieImport(store);
+
+    expect(store.state.writes[0]?.movieId).toBe('movie-2024');
+    expect(summary.moviesMatched).toBe(1);
+    expect(summary.unparsed).toEqual([]);
+  });
+
+  it('reports an unresolved title tie instead of guessing between copies', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Alien.mkv' }, { title: 'Alien' })],
+    });
+    store.state.movies.push(
+      { id: 'movie-1979', title: 'Alien', tmdbId: null, year: 1979 },
+      { id: 'movie-2024', title: 'Alien', tmdbId: null, year: 2024 },
+    );
+    const summary = await runMovieImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'ambiguous_title' }]);
+    expect(store.state.writes).toEqual([]);
+    expect(store.state.movies).toHaveLength(2);
+    expect(summary.parseSuccessRate).toBe(0);
+  });
+
+  it('reports a year that matches no copy as ambiguous, never a coin flip', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Alien.mkv' }, { title: 'Alien', year: 2016 })],
+    });
+    store.state.movies.push(
+      { id: 'movie-1979', title: 'Alien', tmdbId: null, year: 1979 },
+      { id: 'movie-2024', title: 'Alien', tmdbId: null, year: 2024 },
+    );
+    const summary = await runMovieImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'ambiguous_title' }]);
+    expect(store.state.writes).toEqual([]);
+  });
+
+  it('matches a second item to the row created for the same identity in one run', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/The.Matrix.1999.1080p.BluRay.mkv', providerIds: { Tmdb: 603 } }, { year: 1999 }),
+        item('mi-2', { filePath: '/data/movies/The.Matrix.1999.720p.WEB-DL.mkv', providerIds: { Tmdb: 603 } }, { year: 1999 }),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(1);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-1']);
+  });
+
+  it('matches a second item by title when the first created the row', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.mkv' }, { title: 'Heat' }),
+        item('mi-2', { filePath: '/data/movies/Heat.1080p.mkv' }, { title: 'Heat' }),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(1);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-1']);
+  });
+
+  it('reports items without a file path as no_file', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', null, { year: 1999 }),
+        item('mi-2', { providerIds: { Tmdb: 603 } }, { year: 1999 }),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.unparsed).toEqual([
+      { itemId: 'mi-1', reason: 'no_file' },
+      { itemId: 'mi-2', reason: 'no_file' },
+    ]);
+    expect(store.state.movies).toEqual([]);
+    expect(store.state.writes).toEqual([]);
+    expect(summary.parseSuccessRate).toBe(0);
+  });
+});
+
+describe('runMovieImport — quality', () => {
+  it('never guesses quality when no tokens parse — the item is still attributed', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Some.Movie.1998.mkv' })],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(store.state.writes[0]?.quality).toBeNull();
+    expect(summary.moviesGraded).toBe(0);
+    expect(summary.parseSuccessRate).toBe(1);
+  });
+
+  it('grades quality from filename tokens only', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Movie.2020.2160p.WEB-DL.mkv' })],
+    });
+    await runMovieImport(store);
+
+    expect(store.state.writes[0]?.quality).toEqual({
+      resolution: '2160p',
+      source: 'web',
+      gradedFrom: 'filename',
+    });
+  });
+});
+
+describe('runMovieImport — summary', () => {
+  it('reports a null success rate when nothing was scanned', async () => {
+    const summary = await runMovieImport(fakeStore());
+
+    expect(summary).toEqual({
+      itemsScanned: 0,
+      moviesCreated: 0,
+      moviesMatched: 0,
+      moviesGraded: 0,
+      moviesYearFromFilename: 0,
+      unparsed: [],
+      parseSuccessRate: null,
+    });
+  });
+});
