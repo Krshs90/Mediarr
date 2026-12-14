@@ -252,7 +252,7 @@ export const MOVIE_DTO = z.object({
   /** Synced media-server item this movie is matched to (issue #144), if any. */
   mediaItemId: z.string().nullable(),
   filePath: z.string().nullable(),
-  /** Quality slot; shape lands with movie quality profiles (issue #37). */
+  /** Graded file quality (MOVIE_FILE_QUALITY); null until a file is imported (#144). */
   quality: z.unknown().nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
@@ -371,6 +371,13 @@ export const TV_EPISODE_QUALITY = QUALITY.extend({
   gradedFrom: z.literal('filename'),
 });
 export type TvEpisodeQuality = z.infer<typeof TV_EPISODE_QUALITY>;
+
+/** The graded file quality stored in movies.quality (contract from #144). */
+export const MOVIE_FILE_QUALITY = QUALITY.extend({
+  /** How the quality was determined; filename tokens for now (#144). */
+  gradedFrom: z.literal('filename'),
+});
+export type MovieFileQuality = z.infer<typeof MOVIE_FILE_QUALITY>;
 
 /**
  * One episode entry in a calendar window or the missing-episode list

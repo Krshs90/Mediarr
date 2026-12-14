@@ -14,8 +14,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@mediarr/db": "^0.1.0",
     "@mediarr/module-api": "^0.1.0",
     "@mediarr/shared": "^0.1.0",
+    "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "zod": "^4.6.7"
   },

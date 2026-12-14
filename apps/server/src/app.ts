@@ -21,6 +21,7 @@ import { createIndexerService } from './indexers/service.js';
 import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
+import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-refresh/routes.js';
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
 import { createRootFolderStore } from './root-folders/store.js';
@@ -180,6 +181,10 @@ export function createApp(deps: AppDeps): Express {
   // jobId makes repeat triggers no-ops that answer with the running job's
   // id, so the trigger cannot amplify work.
   app.use(`${API_PREFIX}/tv`, requireAuthMiddleware, requireAdmin, tvImportRoutes({ triggerImport: createTvImportTrigger(deps.enqueueJob) }));
+  // Movie library import (issue #144): a whole-library operation like the
+  // TV import — admin-only with the same 202 + job-id trigger shape and
+  // fixed dedupe jobId.
+  app.use(`${API_PREFIX}/movies`, requireAuthMiddleware, requireAdmin, moviesImportRoutes({ triggerImport: createMoviesImportTrigger(deps.enqueueJob) }));
   // TV metadata refresh (issue #103): a whole-library metadata operation like
   // import, so admin-only with the same 202 + job-id trigger shape. Without
   // a TMDB API key the endpoint answers 503 instead of queueing a no-op.

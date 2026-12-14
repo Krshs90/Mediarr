@@ -11,6 +11,7 @@ export const JOB_NAMES = {
   tvImport: 'tv.import',
   tvMetadataRefresh: 'tv.metadata-refresh',
   tvRegrade: 'tv.regrade',
+  movieImport: 'movie.import',
 } as const;
 export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 
