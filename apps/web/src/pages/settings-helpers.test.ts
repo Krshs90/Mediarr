@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
+  MOVIE_NAMING_FORMAT_MAX_LENGTH,
   parseEpisodeNamingFormat,
+  parseMovieNamingFormat,
   type TvQuality,
 } from '@mediarr/shared';
 import {
@@ -16,6 +18,8 @@ import {
   indexerProbeMessageText,
   indexerTestResultText,
   moveQuality,
+  movieNamingErrorText,
+  movieNamingFormatIssueText,
   namingFormatIssueText,
   parseIndexerCategories,
   qualityKey,
@@ -230,6 +234,58 @@ describe('namingFormatIssueText (issue #112)', () => {
       '{seasn}',
     );
     expect(namingFormatIssueText(parseEpisodeNamingFormat('{series}'))).toBeNull();
+  });
+});
+
+describe('movieNamingFormatIssueText (issue #38)', () => {
+  it('mirrors the shared parser through the movie vocabulary', () => {
+    expect(movieNamingFormatIssueText(parseMovieNamingFormat(''))).toBe(
+      'The format cannot be empty.',
+    );
+    expect(
+      movieNamingFormatIssueText(parseMovieNamingFormat('{movie} ({production year}')),
+    ).toContain('{production year}');
+    expect(movieNamingFormatIssueText(parseMovieNamingFormat('{movie} ({year})'))).toBeNull();
+  });
+
+  it('does not share the episode vocabulary', () => {
+    expect(movieNamingFormatIssueText(parseMovieNamingFormat('{series}'))).toContain('{series}');
+    expect(movieNamingFormatIssueText(parseMovieNamingFormat('{movie}'))).toBeNull();
+  });
+});
+
+describe('movieNamingErrorText (issue #38)', () => {
+  it('maps the invalid_format reason through the movie vocabulary', () => {
+    expect(
+      movieNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'empty' })),
+    ).toBe('The format cannot be empty.');
+    expect(
+      movieNamingErrorText(
+        new ApiError(400, {
+          error: 'invalid_format',
+          reason: 'unknown_placeholder',
+          unknown: ['{series}'],
+        }),
+      ),
+    ).toContain('{movie}, {year}');
+    expect(
+      movieNamingErrorText(
+        new ApiError(400, { error: 'invalid_format', reason: 'too_long' }),
+      ),
+    ).toContain(`at most ${MOVIE_NAMING_FORMAT_MAX_LENGTH} characters`);
+  });
+
+  it('maps the movie-not-found and invalid-request codes', () => {
+    expect(movieNamingErrorText(apiError(404, 'movie_not_found'))).toContain('no longer');
+    expect(movieNamingErrorText(apiError(400, 'invalid_request'))).toBe('Check the format.');
+  });
+
+  it('falls back for unrecognized reasons, codes and non-errors', () => {
+    expect(
+      movieNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'weird' })),
+    ).toBe('That format is not valid.');
+    expect(movieNamingErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(movieNamingErrorText('nope')).toBe('Something went wrong.');
   });
 });
 

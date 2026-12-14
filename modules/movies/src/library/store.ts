@@ -7,14 +7,17 @@ import type {
   MovieCollectionMemberDto,
   MovieDto,
   MovieFileQuality,
+  MovieLibraryDetailDto,
+  MovieLibraryItemDto,
   TvQuality,
 } from '@mediarr/shared';
 
 /**
- * Query surface the module router's library views (issues #36, #37) need:
- * the missing-movie list, the wanted/upgrade-candidate inputs and the
- * collection grouping. Kept interface-first so the routes are testable
- * without a live Postgres — same pattern as the TV calendar store (#102).
+ * Query surface the module router's library views (issues #36–#38) need:
+ * the missing-movie list, the wanted/upgrade-candidate inputs, the
+ * collection grouping and the library grid/detail surfaces. Kept
+ * interface-first so the routes are testable without a live Postgres —
+ * same pattern as the TV calendar store (#102).
  */
 
 /** A movies row in full MOVIE_DTO shape; quality stays unknown until serialized. */
@@ -35,6 +38,23 @@ export interface MovieLibraryRow {
   /** The jsonb slot: anything until it validates as MOVIE_FILE_QUALITY. */
   quality: unknown;
   createdAt: Date;
+}
+
+/**
+ * A library grid row (#38): the full movie row plus its quality-profile
+ * name join. Named "grid" to keep the display join off the base row the
+ * wanted/re-grade logic consumes.
+ */
+export interface MovieGridRow extends MovieLibraryRow {
+  /** Null when the movie falls back to the default profile. */
+  qualityProfileName: string | null;
+}
+
+/** A detail row (#38): the base row plus profile and collection joins. */
+export interface MovieDetailRow extends MovieLibraryRow {
+  qualityProfileName: string | null;
+  /** Null for stand-alone movies (no franchise membership). */
+  collectionName: string | null;
 }
 
 /**
@@ -83,6 +103,14 @@ export interface MovieLibraryStore {
    * query itself makes no quality judgement.
    */
   listMoviesWithFile(): Promise<MovieLibraryRow[]>;
+  /**
+   * Every tracked movie with its profile join — the library grid (#38).
+   * Unmonitored movies are included: the grid shows the whole library and
+   * the monitoring state renders per card.
+   */
+  listMovies(): Promise<MovieGridRow[]>;
+  /** One movie with profile + collection joins (#38); null when absent. */
+  getMovie(id: string): Promise<MovieDetailRow | null>;
   /** Every quality profile (#37); the allow-lists are validated here. */
   listQualityProfiles(): Promise<MovieQualityProfileRow[]>;
   /** Every collection ordered by name, members ordered by title under it. */
@@ -115,6 +143,31 @@ export function toMovieDto(row: MovieLibraryRow): MovieDto {
     filePath: row.filePath,
     quality: parseMovieFileQualityOrNull(row.quality),
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/** Serializes a grid row (#38) into the shared grid-item DTO shape. */
+export function toMovieGridItemDto(row: MovieGridRow): MovieLibraryItemDto {
+  return {
+    id: row.id,
+    title: row.title,
+    tmdbId: row.tmdbId,
+    year: row.year,
+    posterUrl: row.posterUrl,
+    monitored: row.monitored,
+    qualityProfileId: row.qualityProfileId,
+    qualityProfileName: row.qualityProfileName,
+    filePath: row.filePath,
+    quality: parseMovieFileQualityOrNull(row.quality),
+  };
+}
+
+/** Serializes a detail row (#38): the full movie DTO plus display joins. */
+export function toMovieDetailDto(row: MovieDetailRow): MovieLibraryDetailDto {
+  return {
+    ...toMovieDto(row),
+    qualityProfileName: row.qualityProfileName,
+    collectionName: row.collectionName,
   };
 }
 
@@ -184,6 +237,40 @@ export function createMovieLibraryStore(db: MediarrDb): MovieLibraryStore {
           and(eq(schema.movies.monitored, true), isNotNull(schema.movies.filePath)),
         )
         .orderBy(asc(schema.movies.title));
+    },
+
+    async listMovies() {
+      // Title order matches the TV series grid (#123); the web UI owns any
+      // further display ordering.
+      return db
+        .select({ ...MOVIE_COLUMNS, qualityProfileName: schema.movieQualityProfiles.name })
+        .from(schema.movies)
+        .leftJoin(
+          schema.movieQualityProfiles,
+          eq(schema.movies.qualityProfileId, schema.movieQualityProfiles.id),
+        )
+        .orderBy(asc(schema.movies.title));
+    },
+
+    async getMovie(id) {
+      const [row] = await db
+        .select({
+          ...MOVIE_COLUMNS,
+          qualityProfileName: schema.movieQualityProfiles.name,
+          collectionName: schema.movieCollections.name,
+        })
+        .from(schema.movies)
+        .leftJoin(
+          schema.movieQualityProfiles,
+          eq(schema.movies.qualityProfileId, schema.movieQualityProfiles.id),
+        )
+        .leftJoin(
+          schema.movieCollections,
+          eq(schema.movies.collectionId, schema.movieCollections.id),
+        )
+        .where(eq(schema.movies.id, id))
+        .limit(1);
+      return row ?? null;
     },
 
     async listQualityProfiles() {

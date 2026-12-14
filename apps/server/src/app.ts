@@ -35,6 +35,9 @@ import {
   movieProfileRoutes,
   movieQualityProfileRoutes,
 } from './movie-quality-profiles/routes.js';
+import { createMovieManagementStore } from './movie-management/store.js';
+import { createMovieManagementService } from './movie-management/service.js';
+import { movieManagementRoutes } from './movie-management/routes.js';
 import { createMovieNamingStore } from './movie-naming/store.js';
 import { createMovieNamingService } from './movie-naming/service.js';
 import { movieNamingRoutes } from './movie-naming/routes.js';
@@ -243,6 +246,21 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     requireAdmin,
     movieProfileRoutes({ service: movieQualityProfileService }),
+  );
+  // Movie-library management (issue #38): the monitored toggle and the
+  // manual identify flow — admin-only like the rest of the /movies config
+  // surface; the user-scoped reads live on the module router
+  // (GET /api/v1/modules/movies/library). Movies are flat: re-identifying a
+  // matched movie replaces the match directly (no replace flag, contrast
+  // the TV flow #123/#131), and the new match's metadata arrives on the
+  // next metadata refresh — no automatic job fires here.
+  app.use(
+    `${API_PREFIX}/movies`,
+    requireAuthMiddleware,
+    requireAdmin,
+    movieManagementRoutes({
+      service: createMovieManagementService({ store: createMovieManagementStore(deps.db) }),
+    }),
   );
   // Movie re-grade (issue #37): re-parses stored movie qualities across
   // the library. Admin-only with the same 202 + job-id trigger shape;

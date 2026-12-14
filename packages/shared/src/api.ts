@@ -234,6 +234,47 @@ export const TV_EPISODE_DTO = z.object({
 export type TvEpisodeDto = z.infer<typeof TV_EPISODE_DTO>;
 
 /**
+ * Quality model (issue #109). A quality is a resolution/source pair; the
+ * catalogs below are the static, code-managed vocabulary (no DB rows, no
+ * definition CRUD — Sonarr's DB catalog exists mainly for user-defined
+ * custom qualities, which Mediarr doesn't support yet). Array order is the
+ * preference order, best first — grading (#110) compares against it.
+ *
+ * Declared before the DTOs that embed it — MOVIE_DTO below and the TV
+ * calendar DTO further down — because zod schemas evaluate at module
+ * load; a forward reference would throw a TDZ ReferenceError.
+ */
+export const QUALITY_RESOLUTIONS = ['2160p', '1080p', '720p', '576p', '480p'] as const;
+export const QUALITY_SOURCES = ['bluray', 'web', 'hdtv', 'dvd'] as const;
+
+export const QUALITY = z.object({
+  resolution: z.enum(QUALITY_RESOLUTIONS),
+  source: z.enum(QUALITY_SOURCES),
+});
+export type TvQuality = z.infer<typeof QUALITY>;
+
+/** Every catalog combination, best first — the seeded "Any" profile's list. */
+export function allQualities(): TvQuality[] {
+  return QUALITY_RESOLUTIONS.flatMap((resolution) =>
+    QUALITY_SOURCES.map((source) => ({ resolution, source })),
+  );
+}
+
+/** The graded result stored in tv_episodes.quality (contract from #109). */
+export const TV_EPISODE_QUALITY = QUALITY.extend({
+  /** How the quality was determined; filename tokens for now (#110). */
+  gradedFrom: z.literal('filename'),
+});
+export type TvEpisodeQuality = z.infer<typeof TV_EPISODE_QUALITY>;
+
+/** The graded file quality stored in movies.quality (contract from #144). */
+export const MOVIE_FILE_QUALITY = QUALITY.extend({
+  /** How the quality was determined; filename tokens for now (#144). */
+  gradedFrom: z.literal('filename'),
+});
+export type MovieFileQuality = z.infer<typeof MOVIE_FILE_QUALITY>;
+
+/**
  * A tracked movie (M5, issue #35). Movies are flat: the row carries the
  * provider key (null until matched, issue #34), the monitoring flag, and
  * the file state the TV module spreads across episode rows.
@@ -254,8 +295,12 @@ export const MOVIE_DTO = z.object({
   /** Synced media-server item this movie is matched to (issue #144), if any. */
   mediaItemId: z.string().nullable(),
   filePath: z.string().nullable(),
-  /** Graded file quality (MOVIE_FILE_QUALITY); null until a file is imported (#144). */
-  quality: z.unknown().nullable(),
+  /**
+   * Graded file quality (MOVIE_FILE_QUALITY); null until a file is
+   * imported (#144). Typed since #38: the slot's shape is the #37 contract,
+   * and every producer parses it never-guessed before serializing.
+   */
+  quality: MOVIE_FILE_QUALITY.nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
 });
@@ -408,44 +453,63 @@ export const TV_METADATA_EPISODE = z.object({
 export type TvMetadataEpisode = z.infer<typeof TV_METADATA_EPISODE>;
 
 /**
- * Quality model (issue #109). A quality is a resolution/source pair; the
- * catalogs below are the static, code-managed vocabulary (no DB rows, no
- * definition CRUD — Sonarr's DB catalog exists mainly for user-defined
- * custom qualities, which Mediarr doesn't support yet). Array order is the
- * preference order, best first — grading (#110) compares against it.
- *
- * Declared before the calendar DTO below because zod schemas evaluate at
- * module load — a forward reference would throw a TDZ ReferenceError.
+ * One movie-library grid row (issue #38). Movies are flat, so the grid row
+ * is the movie itself: identity, display state and the file state the card
+ * renders. A null `tmdbId` is the needs-identify state the grid surfaces;
+ * null profile id/name means the movie falls back to the default profile.
  */
-export const QUALITY_RESOLUTIONS = ['2160p', '1080p', '720p', '576p', '480p'] as const;
-export const QUALITY_SOURCES = ['bluray', 'web', 'hdtv', 'dvd'] as const;
-
-export const QUALITY = z.object({
-  resolution: z.enum(QUALITY_RESOLUTIONS),
-  source: z.enum(QUALITY_SOURCES),
+export const MOVIE_LIBRARY_ITEM_DTO = z.object({
+  id: z.string(),
+  title: z.string(),
+  /** Null until the movie is matched with the metadata provider. */
+  tmdbId: z.number().nullable(),
+  year: z.number().nullable(),
+  posterUrl: z.string().nullable(),
+  monitored: z.boolean(),
+  /** Quality profile (issue #37); null → the default profile. */
+  qualityProfileId: z.string().nullable(),
+  /** Profile name for display; null when the movie falls back to the default. */
+  qualityProfileName: z.string().nullable(),
+  filePath: z.string().nullable(),
+  /** Graded file quality (#37); null until the movie's file is graded. */
+  quality: MOVIE_FILE_QUALITY.nullable(),
 });
-export type TvQuality = z.infer<typeof QUALITY>;
+export type MovieLibraryItemDto = z.infer<typeof MOVIE_LIBRARY_ITEM_DTO>;
 
-/** Every catalog combination, best first — the seeded "Any" profile's list. */
-export function allQualities(): TvQuality[] {
-  return QUALITY_RESOLUTIONS.flatMap((resolution) =>
-    QUALITY_SOURCES.map((source) => ({ resolution, source })),
-  );
-}
-
-/** The graded result stored in tv_episodes.quality (contract from #109). */
-export const TV_EPISODE_QUALITY = QUALITY.extend({
-  /** How the quality was determined; filename tokens for now (#110). */
-  gradedFrom: z.literal('filename'),
+/** Movie library listing: every tracked movie, ordered by title. */
+export const MOVIE_LIBRARY_LIST_RESPONSE_DTO = z.object({
+  movies: z.array(MOVIE_LIBRARY_ITEM_DTO),
 });
-export type TvEpisodeQuality = z.infer<typeof TV_EPISODE_QUALITY>;
+export type MovieLibraryListResponse = z.infer<typeof MOVIE_LIBRARY_LIST_RESPONSE_DTO>;
 
-/** The graded file quality stored in movies.quality (contract from #144). */
-export const MOVIE_FILE_QUALITY = QUALITY.extend({
-  /** How the quality was determined; filename tokens for now (#144). */
-  gradedFrom: z.literal('filename'),
+/**
+ * Movie detail (issue #38): the full tracked row (MOVIE_DTO) plus the
+ * display joins the detail page renders — the profile name for the badge
+ * and the collection (franchise) name when the movie belongs to one.
+ */
+export const MOVIE_LIBRARY_DETAIL_DTO = MOVIE_DTO.extend({
+  qualityProfileName: z.string().nullable(),
+  collectionName: z.string().nullable(),
 });
-export type MovieFileQuality = z.infer<typeof MOVIE_FILE_QUALITY>;
+export type MovieLibraryDetailDto = z.infer<typeof MOVIE_LIBRARY_DETAIL_DTO>;
+
+/** Admin movie monitored-toggle request (issue #38), mirrors SERIES_MONITORED_REQUEST. */
+export const MOVIE_MONITORED_REQUEST = z.object({
+  monitored: z.boolean(),
+});
+export type MovieMonitoredRequest = z.infer<typeof MOVIE_MONITORED_REQUEST>;
+
+/**
+ * Admin manual-identify request (issue #38): set this provider id for the
+ * movie. Movies are flat — no provider-created children to purge — so
+ * re-identifying a matched movie simply replaces the match and there is no
+ * replace flag (contrast SERIES_TMDB_ID_REQUEST); a 409 tmdb_id_conflict
+ * fires only when another movie already holds the id.
+ */
+export const MOVIE_TMDB_ID_REQUEST = z.object({
+  tmdbId: z.number().int().positive().max(2_147_483_647),
+});
+export type MovieTmdbIdRequest = z.infer<typeof MOVIE_TMDB_ID_REQUEST>;
 
 /**
  * One episode entry in a calendar window or the missing-episode list
@@ -914,16 +978,18 @@ export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
 
 /**
  * Per-media-type category mapping for indexer searches (issue #78). Values
- * follow the standard Newznab/Torznab category scheme (5000 TV, 5030 TV/SD,
- * 5040 TV/HD — the two public references agree; 5070 is not a standard
- * entry). The search service intersects these with each indexer's
+ * follow the standard Newznab/Torznab category scheme — the two public
+ * references agree: 5000 TV root + 5030 TV/SD + 5040 TV/HD for the TV
+ * module, 2000 Movies root + 2040 Movies/HD + 2050 Movies/Blu-Ray for
+ * movies (issue #38) — the root plus the categories covering the modern
+ * quality catalog. The search service intersects these with each indexer's
  * configured categories; an indexer whose configuration doesn't overlap
- * carries no such content and is skipped. Only 'tv' is mapped — the TV
- * module is the first consumer; other media types join with their module
- * (movies: M5).
+ * carries no such content and is skipped. Music/books/games join with
+ * their modules (M6+).
  */
 export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {
   tv: [5000, 5030, 5040],
+  movies: [2000, 2040, 2050],
 };
 
 export const INDEXER_SEARCH_REQUEST = z.object({

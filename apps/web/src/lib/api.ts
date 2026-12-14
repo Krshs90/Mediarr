@@ -15,6 +15,13 @@ import type {
   MediaServerRequest,
   MediaServerTestResult,
   ModuleDto,
+  MovieLibraryDetailDto,
+  MovieLibraryListResponse,
+  MovieMetadataSearchHit,
+  MovieNamingDto,
+  MovieNamingPreviewDto,
+  MovieQualityProfileDto,
+  MovieWantedResponse,
   QualityProfileRequest,
   RootFolderDto,
   RootFolderRequest,
@@ -183,6 +190,70 @@ export const api = {
       `/api/v1/tv/series/${encodeURIComponent(id)}/quality-profile`,
       { method: 'PUT', body: JSON.stringify({ profileId }) },
     ),
+  // Movie library (issue #38): the grid, detail and wanted reads on the
+  // module router — user-scoped like the TV series reads. The movie
+  // metadata search feeds the identify panel on the detail page.
+  movieLibrary: () => request<MovieLibraryListResponse>('/api/v1/modules/movies/library'),
+  movieLibraryDetail: (id: string) =>
+    request<MovieLibraryDetailDto>(`/api/v1/modules/movies/library/${encodeURIComponent(id)}`),
+  movieWanted: () => request<MovieWantedResponse>('/api/v1/modules/movies/wanted'),
+  movieMetadataSearch: (q: string) =>
+    request<MovieMetadataSearchHit[]>(
+      `/api/v1/modules/movies/metadata/search?q=${encodeURIComponent(q)}`,
+    ),
+  // Release search through the module router at mediaType 'movies' — the
+  // shared category map (#38) decides which indexer categories contribute.
+  movieReleasesSearch: (q: string, limit?: number) =>
+    request<IndexerSearchResponse>(
+      `/api/v1/modules/movies/releases/search?q=${encodeURIComponent(q)}` +
+        (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // Movie management (issue #38): admin-only mutations under /api/v1/movies.
+  // Identify replaces a wrong match directly — movies are flat, so there is
+  // no replace flag (contrast identifySeriesTmdbId); a 409 tmdb_id_conflict
+  // means another movie holds the id.
+  setMovieMonitored: (id: string, monitored: boolean) =>
+    request<{ movieId: string; monitored: boolean }>(
+      `/api/v1/movies/${encodeURIComponent(id)}/monitored`,
+      { method: 'PUT', body: JSON.stringify({ monitored }) },
+    ),
+  identifyMovieTmdbId: (id: string, tmdbId: number) =>
+    request<{ movieId: string; tmdbId: number }>(
+      `/api/v1/movies/${encodeURIComponent(id)}/tmdb-id`,
+      { method: 'PUT', body: JSON.stringify({ tmdbId }) },
+    ),
+  setMovieQualityProfile: (id: string, profileId: string | null) =>
+    request<{ movieId: string; profileId: string | null }>(
+      `/api/v1/movies/${encodeURIComponent(id)}/quality-profile`,
+      { method: 'PUT', body: JSON.stringify({ profileId }) },
+    ),
+  // Movie quality profiles (issue #37) + movie naming (issue #37): the
+  // settings sections for both land with issue #38. The movie naming
+  // preview accepts an in-progress format override like the episode one.
+  movieQualityProfiles: () => request<MovieQualityProfileDto[]>('/api/v1/movie-quality-profiles'),
+  createMovieQualityProfile: (body: QualityProfileRequest) =>
+    request<MovieQualityProfileDto>('/api/v1/movie-quality-profiles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMovieQualityProfile: (id: string, body: QualityProfileRequest) =>
+    request<MovieQualityProfileDto>(`/api/v1/movie-quality-profiles/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteMovieQualityProfile: (id: string) =>
+    request<void>(`/api/v1/movie-quality-profiles/${id}`, { method: 'DELETE' }),
+  movieNaming: () => request<MovieNamingDto>('/api/v1/movies/naming'),
+  setMovieNaming: (format: string) =>
+    request<MovieNamingDto>('/api/v1/movies/naming', {
+      method: 'PUT',
+      body: JSON.stringify({ format }),
+    }),
+  previewMovieNaming: (movieId: string, format?: string) =>
+    request<MovieNamingPreviewDto>('/api/v1/movies/naming/preview', {
+      method: 'POST',
+      body: JSON.stringify(format === undefined ? { movieId } : { movieId, format }),
+    }),
   // Quality profiles (issue #109) + episode naming (issue #111); the settings
   // UI for both lands with issue #112. The preview accepts an in-progress
   // format override so the editor can render live without storing anything.
