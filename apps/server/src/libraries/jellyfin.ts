@@ -64,6 +64,23 @@ export function jellyfinDateToMs(value: unknown): Date | null {
 }
 
 /**
+ * Canonical provider-id fingerprint fragment: sorted keys so a dict-order
+ * difference never reads as an edit. Non-string values are dropped, matching
+ * jellyfinGuid's asString semantics (12.x serves provider ids as strings).
+ */
+function canonicalProviderIds(providerIds: unknown): string | null {
+  if (typeof providerIds !== 'object' || providerIds === null) {
+    return null;
+  }
+  const record = providerIds as Record<string, unknown>;
+  const entries = Object.entries(record)
+    .map(([key, value]) => [key, asString(value)] as const)
+    .filter(([, value]) => value !== null)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return entries.length > 0 ? JSON.stringify(entries) : null;
+}
+
+/**
  * Fingerprint of the listing fields Jellyfin 12.x still serves (issue #97):
  * 12.x dropped DateModified from every surface — /Items listings, item
  * details, and the /Library/Media/Updated delta — so the only way to notice
@@ -71,6 +88,11 @@ export function jellyfinDateToMs(value: unknown): Date | null {
  * hashed fields (rename, file move, re-add, re-number) produces a new key;
  * purely cosmetic server-side edits that touch none of them stay invisible,
  * which is the accepted limitation versus 10.x's DateModified.
+ *
+ * Provider ids join the fingerprint (found during live verification of
+ * #144): a metadata refresh that adds or changes ids must rewrite the row —
+ * and the one-time key change backfills providerIds onto rows synced before
+ * the walk requested the field, then settles.
  */
 export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
   const [firstPath] = toList(record.Path).map((path) => asString(path));
@@ -89,6 +111,7 @@ export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
       ? record.DateCreated
       : null,
     typeof imageTags?.Primary === 'string' ? imageTags.Primary : null,
+    canonicalProviderIds(record.ProviderIds),
   ]);
   return createHash('sha256').update(key).digest('hex');
 }
@@ -281,9 +304,14 @@ export async function walkJellyfinItems(
     // where filePath never populated without it. DateCreated joins the request
     // for the same reason on 12.x (#97): it is requestable there, DateModified
     // is not, and added_at must not silently go null on new servers.
+    // ProviderIds is requestable-only on 12.x too (verified against 12.4
+    // during #144 verification): without it details.providerIds never
+    // populates and the import engines' provider-id attribution silently
+    // never fires.
     const path =
       `/Items?ParentId=${encodeURIComponent(parentId)}&Recursive=true` +
-      `&StartIndex=${startIndex}&Limit=${ITEM_PAGE_SIZE}&Fields=Path,DateCreated`;
+      `&StartIndex=${startIndex}&Limit=${ITEM_PAGE_SIZE}` +
+      `&Fields=Path,DateCreated,ProviderIds`;
     const body = (await jellyfinGet(baseUrl, token, path, fetchImpl)) as JellyfinItemsPageJson | null;
     const pageItems = toList(body?.Items);
     for (const raw of pageItems) {
