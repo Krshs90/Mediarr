@@ -5,6 +5,7 @@ import {
   ERROR_RESPONSE,
   MOVIE_COLLECTIONS_RESPONSE_DTO,
   MOVIE_MISSING_RESPONSE_DTO,
+  MOVIE_WANTED_RESPONSE_DTO,
 } from '@mediarr/shared';
 import { createTmdbMovieClient } from './metadata/tmdb.js';
 import {
@@ -18,6 +19,7 @@ import {
   toMovieDto,
   type MovieLibraryStore,
 } from './library/store.js';
+import { selectUpgradeCandidates } from './quality/wanted.js';
 
 export { createTmdbMovieClient } from './metadata/tmdb.js';
 export type { TmdbClientOptions, TmdbFetch, TmdbFetchResponse } from './metadata/tmdb.js';
@@ -50,6 +52,7 @@ export {
 } from './metadata/refresh-store.js';
 export {
   createMovieLibraryStore,
+  parseMovieFileQualityOrNull,
   toCollectionMemberDto,
   toMovieCollectionDto,
   toMovieDto,
@@ -57,7 +60,17 @@ export {
   type MovieCollectionRowWithMovies,
   type MovieLibraryRow,
   type MovieLibraryStore,
+  type MovieQualityProfileRow,
 } from './library/store.js';
+export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';
+export { runMovieRegrade, type MovieRegradeSummary } from './quality/regrade.js';
+export {
+  createMovieRegradeStore,
+  type MovieRegradeRow,
+  type MovieRegradeStore,
+} from './quality/regrade-store.js';
+export { selectUpgradeCandidates } from './quality/wanted.js';
+export { renderMovieFileName, type MovieNamingInput } from './naming/format.js';
 
 export interface MoviesModuleOptions {
   /**
@@ -148,6 +161,24 @@ export function createMoviesModule(options: MoviesModuleOptions = {}): MediarrMo
       router.get('/missing', async (_req: Request, res: Response) => {
         const rows = await library.listMissingMovies();
         res.json(MOVIE_MISSING_RESPONSE_DTO.parse({ movies: rows.map(toMovieDto) }));
+      });
+
+      // Wanted list (issue #37): the Radarr-parity pair — movies with no
+      // file plus movies whose stored grade ranks below their effective
+      // profile's cutoff. Pure selection over store rows; user-scoped
+      // read like the other library views.
+      router.get('/wanted', async (_req: Request, res: Response) => {
+        const [missing, withFile, profiles] = await Promise.all([
+          library.listMissingMovies(),
+          library.listMoviesWithFile(),
+          library.listQualityProfiles(),
+        ]);
+        res.json(
+          MOVIE_WANTED_RESPONSE_DTO.parse({
+            missing: missing.map(toMovieDto),
+            upgradeCandidates: selectUpgradeCandidates(withFile, profiles).map(toMovieDto),
+          }),
+        );
       });
 
       router.get('/collections', async (_req: Request, res: Response) => {

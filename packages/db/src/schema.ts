@@ -230,6 +230,26 @@ export const movieCollections = pgTable('movie_collections', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [unique().on(table.tmdbId)]);
 
+// Movie quality profiles (issue #37): mirrors tv_quality_profiles — same
+// shape, own seeded default ("Any", created at startup by the server
+// bootstrap), protected from deletion and the fallback whenever
+// qualityProfileId is null or the referenced profile is deleted. The
+// jsonb allow-list is shaped by QUALITY in @mediarr/shared; the db package
+// doesn't depend on shared, so the service layer enforces the shape (same
+// as tv_quality_profiles).
+export const movieQualityProfiles = pgTable(
+  'movie_quality_profiles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    qualities: jsonb('qualities').notNull(),
+    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.name)],
+);
+
 // Movies module library table (M5, issue #35). Movies are flat — no
 // season/episode hierarchy — so one row carries the provider key, the
 // monitoring flag, and the file state that tv_episodes spreads across its
@@ -248,6 +268,11 @@ export const movies = pgTable('movies', {
   // Movie folder on disk; assigned later from the root-folder mapping
   // (issue #22). Null until the movie has a home.
   path: text('path'),
+  // Quality profile (issue #37); null → the default profile. Deleting a
+  // profile nulls this (set null), falling the movie back to the default.
+  qualityProfileId: uuid('quality_profile_id').references(() => movieQualityProfiles.id, {
+    onDelete: 'set null',
+  }),
   // Set when the movie is matched to a synced media-server item (issue
   // #144); cleared again when the file goes away.
   mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {

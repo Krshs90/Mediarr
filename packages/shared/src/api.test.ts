@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   EPISODE_NAMING_DEFAULT_FORMAT,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
+  MOVIE_NAMING_DEFAULT_FORMAT,
+  MOVIE_NAMING_FORMAT_MAX_LENGTH,
   parseEpisodeNamingFormat,
+  parseMovieNamingFormat,
 } from './api.js';
 
 describe('parseEpisodeNamingFormat (issue #111)', () => {
@@ -67,6 +70,77 @@ describe('parseEpisodeNamingFormat (issue #111)', () => {
       ok: false,
       reason: 'unknown_placeholder',
       unknown: ['{a{series}'],
+    });
+  });
+});
+
+describe('parseMovieNamingFormat (issue #37)', () => {
+  it('accepts the default format and trims surrounding whitespace', () => {
+    expect(parseMovieNamingFormat(MOVIE_NAMING_DEFAULT_FORMAT)).toEqual({
+      ok: true,
+      format: MOVIE_NAMING_DEFAULT_FORMAT,
+    });
+    expect(parseMovieNamingFormat('  {movie}  ')).toEqual({
+      ok: true,
+      format: '{movie}',
+    });
+  });
+
+  it('accepts literal text and unpaired braces', () => {
+    expect(parseMovieNamingFormat('The Matrix {year} [1080p]')).toEqual({
+      ok: true,
+      format: 'The Matrix {year} [1080p]',
+    });
+    // Unpaired braces are literal text; a `{` … `}` span is one token.
+    expect(parseMovieNamingFormat('left { bracket')).toEqual({
+      ok: true,
+      format: 'left { bracket',
+    });
+    expect(parseMovieNamingFormat('lone } brace')).toEqual({
+      ok: true,
+      format: 'lone } brace',
+    });
+  });
+
+  it('rejects empty and non-string input', () => {
+    expect(parseMovieNamingFormat('')).toEqual({ ok: false, reason: 'empty' });
+    expect(parseMovieNamingFormat('   ')).toEqual({ ok: false, reason: 'empty' });
+    expect(parseMovieNamingFormat(undefined)).toEqual({ ok: false, reason: 'empty' });
+    expect(parseMovieNamingFormat(42)).toEqual({ ok: false, reason: 'empty' });
+  });
+
+  it('rejects formats over the length cap', () => {
+    const tooLong = '{movie}'.padEnd(MOVIE_NAMING_FORMAT_MAX_LENGTH + 1, 'x');
+    expect(parseMovieNamingFormat(tooLong)).toEqual({ ok: false, reason: 'too_long' });
+  });
+
+  it('rejects unknown placeholders and lists them, deduped', () => {
+    expect(
+      parseMovieNamingFormat('{movie} ({year}) - {production year} {production year}'),
+    ).toEqual({
+      ok: false,
+      reason: 'unknown_placeholder',
+      unknown: ['{production year}'],
+    });
+    // Case-sensitive vocabulary: {Movie} is not {movie}.
+    expect(parseMovieNamingFormat('{Movie} {year}')).toEqual({
+      ok: false,
+      reason: 'unknown_placeholder',
+      unknown: ['{Movie}'],
+    });
+  });
+
+  it('does not share the episode vocabulary (issue #111 tokens are unknown here)', () => {
+    expect(parseMovieNamingFormat('{series} - {simple title}')).toEqual({
+      ok: false,
+      reason: 'unknown_placeholder',
+      unknown: ['{series}', '{simple title}'],
+    });
+    // ...and vice versa: the movie vocabulary never leaks into episodes.
+    expect(parseEpisodeNamingFormat('{movie} ({year})')).toEqual({
+      ok: false,
+      reason: 'unknown_placeholder',
+      unknown: ['{movie}', '{year}'],
     });
   });
 });

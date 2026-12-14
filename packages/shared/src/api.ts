@@ -249,6 +249,8 @@ export const MOVIE_DTO = z.object({
   monitored: z.boolean(),
   /** Movie folder on disk; null until a root folder assigns one. */
   path: z.string().nullable(),
+  /** Quality profile (issue #37); null → the default profile. */
+  qualityProfileId: z.string().nullable(),
   /** Synced media-server item this movie is matched to (issue #144), if any. */
   mediaItemId: z.string().nullable(),
   filePath: z.string().nullable(),
@@ -341,6 +343,19 @@ export const MOVIE_MISSING_RESPONSE_DTO = z.object({
   movies: z.array(MOVIE_DTO),
 });
 export type MovieMissingResponse = z.infer<typeof MOVIE_MISSING_RESPONSE_DTO>;
+
+/**
+ * Wanted list (issue #37): the Radarr-parity pair — monitored movies with
+ * no file at all (`missing`) plus movies whose graded file quality ranks
+ * below their profile's cutoff (`upgradeCandidates`). Candidates come from
+ * the stored filename grade, never guessed: ungraded movies are absent,
+ * and the comparison is against the stored grade, not a re-verified file.
+ */
+export const MOVIE_WANTED_RESPONSE_DTO = z.object({
+  missing: z.array(MOVIE_DTO),
+  upgradeCandidates: z.array(MOVIE_DTO),
+});
+export type MovieWantedResponse = z.infer<typeof MOVIE_WANTED_RESPONSE_DTO>;
 
 /** Admin collection monitored-toggle request (issue #36), mirrors SERIES_MONITORED_REQUEST. */
 export const MOVIE_COLLECTION_MONITORED_REQUEST = z.object({
@@ -606,6 +621,28 @@ export const SERIES_PROFILE_REQUEST = z.object({
 export type SeriesProfileRequest = z.infer<typeof SERIES_PROFILE_REQUEST>;
 
 /**
+ * Movie quality profile (issue #37) — the movie counterpart of the TV
+ * profile (#109): same shape, separate table and seeded default. The
+ * request body reuses QUALITY_PROFILE_REQUEST.
+ */
+export const MOVIE_QUALITY_PROFILE_DTO = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The seeded default ("Any"); protected from deletion. */
+  isDefault: z.boolean(),
+  qualities: z.array(QUALITY),
+  upgradeAllowed: z.boolean(),
+  createdAt: z.string(),
+});
+export type MovieQualityProfileDto = z.infer<typeof MOVIE_QUALITY_PROFILE_DTO>;
+
+/** Movie→profile assignment; null resets the movie to the default profile. */
+export const MOVIE_PROFILE_REQUEST = z.object({
+  profileId: z.uuid().nullable(),
+});
+export type MovieProfileRequest = z.infer<typeof MOVIE_PROFILE_REQUEST>;
+
+/**
  * Episode naming (issue #111). One global format template renders the
  * target filename for tracked episodes; the placeholder vocabulary below
  * is the contract — the format validator rejects any `{...}` token not
@@ -625,7 +662,8 @@ export const EPISODE_NAMING_DEFAULT_FORMAT =
 
 export const EPISODE_NAMING_FORMAT_MAX_LENGTH = 200;
 
-export type EpisodeNamingFormatParse =
+/** Shared parse result for the per-module naming-format validators (#111, #37). */
+type NamingFormatParse =
   | { ok: true; format: string }
   | {
       ok: false;
@@ -636,14 +674,18 @@ export type EpisodeNamingFormatParse =
 
 /**
  * Pure format validation: non-empty, length-bounded, and every `{...}`
- * token in the placeholder vocabulary. Tokenization mirrors the TV
- * module's renderer exactly — each `{` … next `}` span is one token
+ * token in the given placeholder vocabulary. Tokenization mirrors the
+ * modules' renderers exactly — each `{` … next `}` span is one token
  * candidate, so what validates is what renders; unpaired braces are
  * literal text and allowed. The unknown list is bounded by the length
  * cap and holds only user-typed `{...}` fragments — never paths or
  * secrets.
  */
-export function parseEpisodeNamingFormat(value: unknown): EpisodeNamingFormatParse {
+function parseNamingFormat(
+  value: unknown,
+  known: readonly string[],
+  maxLength: number,
+): NamingFormatParse {
   if (typeof value !== 'string') {
     return { ok: false, reason: 'empty' };
   }
@@ -651,10 +693,9 @@ export function parseEpisodeNamingFormat(value: unknown): EpisodeNamingFormatPar
   if (format === '') {
     return { ok: false, reason: 'empty' };
   }
-  if (format.length > EPISODE_NAMING_FORMAT_MAX_LENGTH) {
+  if (format.length > maxLength) {
     return { ok: false, reason: 'too_long' };
   }
-  const known: readonly string[] = EPISODE_NAMING_PLACEHOLDERS;
   const unknown: string[] = [];
   let cursor = 0;
   for (;;) {
@@ -677,6 +718,12 @@ export function parseEpisodeNamingFormat(value: unknown): EpisodeNamingFormatPar
     return { ok: false, reason: 'unknown_placeholder', unknown };
   }
   return { ok: true, format };
+}
+
+export type EpisodeNamingFormatParse = NamingFormatParse;
+
+export function parseEpisodeNamingFormat(value: unknown): EpisodeNamingFormatParse {
+  return parseNamingFormat(value, EPISODE_NAMING_PLACEHOLDERS, EPISODE_NAMING_FORMAT_MAX_LENGTH);
 }
 
 export const EPISODE_NAMING_REQUEST = z.object({
@@ -711,6 +758,58 @@ export const EPISODE_NAMING_PREVIEW_DTO = z.object({
   path: z.string().nullable(),
 });
 export type EpisodeNamingPreviewDto = z.infer<typeof EPISODE_NAMING_PREVIEW_DTO>;
+
+/**
+ * Movie naming (issue #37). One global format template renders the target
+ * filename for tracked movies; the vocabulary mirrors the episode one with
+ * movie data. Config + preview only: actual file renaming is M10.
+ */
+export const MOVIE_NAMING_PLACEHOLDERS = ['{movie}', '{year}'] as const;
+
+/** Radarr-like default; reads fall back to it until the first PUT stores one. */
+export const MOVIE_NAMING_DEFAULT_FORMAT = '{movie} ({year})';
+
+export const MOVIE_NAMING_FORMAT_MAX_LENGTH = 200;
+
+export type MovieNamingFormatParse = NamingFormatParse;
+
+export function parseMovieNamingFormat(value: unknown): MovieNamingFormatParse {
+  return parseNamingFormat(value, MOVIE_NAMING_PLACEHOLDERS, MOVIE_NAMING_FORMAT_MAX_LENGTH);
+}
+
+export const MOVIE_NAMING_REQUEST = z.object({
+  format: z.string().trim().min(1),
+});
+export type MovieNamingRequest = z.infer<typeof MOVIE_NAMING_REQUEST>;
+
+export const MOVIE_NAMING_DTO = z.object({
+  format: z.string(),
+});
+export type MovieNamingDto = z.infer<typeof MOVIE_NAMING_DTO>;
+
+export const MOVIE_NAMING_PREVIEW_REQUEST = z.object({
+  movieId: z.uuid(),
+  /**
+   * Optional format override so the settings UI can preview an
+   * in-progress edit live (mirrors issue #112 for episodes); the service
+   * validates it exactly like a stored format. Omitted → the stored
+   * format renders.
+   */
+  format: z.string().optional(),
+});
+export type MovieNamingPreviewRequest = z.infer<typeof MOVIE_NAMING_PREVIEW_REQUEST>;
+
+/**
+ * Preview render of a tracked movie. `path` is the full target path when
+ * the movie has a folder assigned, null otherwise — an unassigned movie
+ * previews as the bare filename with no directory.
+ */
+export const MOVIE_NAMING_PREVIEW_DTO = z.object({
+  movieId: z.string(),
+  fileName: z.string(),
+  path: z.string().nullable(),
+});
+export type MovieNamingPreviewDto = z.infer<typeof MOVIE_NAMING_PREVIEW_DTO>;
 
 /**
  * Filename→series attribution opt-in (issue #98): when a media-server

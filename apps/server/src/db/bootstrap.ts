@@ -1,10 +1,11 @@
 import bcrypt from 'bcryptjs';
 import { sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import { allQualities } from '@mediarr/shared';
+import { allQualities, type TvQuality } from '@mediarr/shared';
 import type { ServerConfig } from '../config.js';
 import type { Logger } from '../lib/logger.js';
 import type { QualityProfileStore } from '../quality-profiles/store.js';
+import type { MovieQualityProfileStore } from '../movie-quality-profiles/store.js';
 
 /**
  * Creates the first admin user from ADMIN_USERNAME / ADMIN_PASSWORD when the
@@ -35,18 +36,35 @@ export async function bootstrapAdminUser(
   );
 }
 
-/** Name of the seeded default quality profile (issue #109). */
+/** Name of the seeded default quality profile (issues #109, #37). */
 export const DEFAULT_QUALITY_PROFILE_NAME = 'Any';
 
 /**
- * Seeds the default "Any" quality profile (issue #109) when no profile is
- * flagged as default. The migration cannot seed data (generated SQL is never
- * hand-edited), so — like bootstrapAdminUser — this runs at startup. The
- * default is the fallback for every series whose qualityProfileId is null
- * or points at a deleted profile, and is protected from deletion.
+ * The persistence surface the seed functions need. Both profile stores
+ * (TV #109, movies #37) satisfy it structurally — same row shape, same
+ * insert contract — so one seed implementation serves both modules.
  */
-export async function bootstrapDefaultQualityProfile(
-  store: Pick<QualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
+interface DefaultProfileSeedStore {
+  getDefault(): Promise<unknown>;
+  getByName(name: string): Promise<unknown>;
+  insert(row: {
+    name: string;
+    qualities: TvQuality[];
+    upgradeAllowed: boolean;
+    isDefault?: boolean;
+  }): Promise<unknown>;
+}
+
+/**
+ * Seeds the default "Any" quality profile (issues #109, #37) when no
+ * profile is flagged as default. The migration cannot seed data (generated
+ * SQL is never hand-edited), so — like bootstrapAdminUser — this runs at
+ * startup. The default is the fallback for every series/movie whose
+ * qualityProfileId is null or points at a deleted profile, and is
+ * protected from deletion.
+ */
+async function seedDefaultQualityProfile(
+  store: DefaultProfileSeedStore,
   logger: Logger,
 ): Promise<void> {
   if (await store.getDefault()) return;
@@ -66,4 +84,19 @@ export async function bootstrapDefaultQualityProfile(
     isDefault: true,
   });
   logger.info('Seeded the default "Any" quality profile');
+}
+
+export async function bootstrapDefaultQualityProfile(
+  store: Pick<QualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
+  logger: Logger,
+): Promise<void> {
+  await seedDefaultQualityProfile(store, logger);
+}
+
+/** Seeds the movies module's default "Any" profile (issue #37). */
+export async function bootstrapDefaultMovieQualityProfile(
+  store: Pick<MovieQualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
+  logger: Logger,
+): Promise<void> {
+  await seedDefaultQualityProfile(store, logger);
 }

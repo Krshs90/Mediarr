@@ -28,6 +28,16 @@ import {
 } from './movies-refresh/routes.js';
 import { createMovieCollectionAdminStore } from './movies-collections/store.js';
 import { moviesCollectionRoutes } from './movies-collections/routes.js';
+import { createMoviesRegradeTrigger, moviesRegradeRoutes } from './movies-regrade/routes.js';
+import { createMovieQualityProfileStore } from './movie-quality-profiles/store.js';
+import { createMovieQualityProfileService } from './movie-quality-profiles/service.js';
+import {
+  movieProfileRoutes,
+  movieQualityProfileRoutes,
+} from './movie-quality-profiles/routes.js';
+import { createMovieNamingStore } from './movie-naming/store.js';
+import { createMovieNamingService } from './movie-naming/service.js';
+import { movieNamingRoutes } from './movie-naming/routes.js';
 import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-refresh/routes.js';
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
 import { createRootFolderStore } from './root-folders/store.js';
@@ -211,6 +221,49 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     requireAdmin,
     moviesCollectionRoutes({ store: createMovieCollectionAdminStore(deps.db) }),
+  );
+  // Movie quality profiles (issue #37): admin-only, mirroring the TV
+  // profile management (#109). The seeded default ("Any") is protected
+  // from deletion; movie assignment lives under /movies with the other
+  // movie config.
+  const movieQualityProfileService = createMovieQualityProfileService({
+    store: createMovieQualityProfileStore(deps.db),
+    // Profile edits, removals and movie reassignments sweep the library
+    // (#37); same fixed dedupe id as the manual trigger.
+    triggerRegrade: createMoviesRegradeTrigger(deps.enqueueJob),
+  });
+  app.use(
+    `${API_PREFIX}/movie-quality-profiles`,
+    requireAuthMiddleware,
+    requireAdmin,
+    movieQualityProfileRoutes({ service: movieQualityProfileService }),
+  );
+  app.use(
+    `${API_PREFIX}/movies`,
+    requireAuthMiddleware,
+    requireAdmin,
+    movieProfileRoutes({ service: movieQualityProfileService }),
+  );
+  // Movie re-grade (issue #37): re-parses stored movie qualities across
+  // the library. Admin-only with the same 202 + job-id trigger shape;
+  // profile edits enqueue the same job best-effort (see the
+  // movie-quality-profiles service).
+  app.use(
+    `${API_PREFIX}/movies`,
+    requireAuthMiddleware,
+    requireAdmin,
+    moviesRegradeRoutes({ triggerRegrade: createMoviesRegradeTrigger(deps.enqueueJob) }),
+  );
+  // Movie naming (issue #37): settings-level movie configuration and its
+  // preview — admin-only like the rest of the /movies config surface.
+  // Preview renders only; actual file renaming executes in M10.
+  app.use(
+    `${API_PREFIX}/movies/naming`,
+    requireAuthMiddleware,
+    requireAdmin,
+    movieNamingRoutes({
+      service: createMovieNamingService({ store: createMovieNamingStore(deps.db) }),
+    }),
   );
   // TV metadata refresh (issue #103): a whole-library metadata operation like
   // import, so admin-only with the same 202 + job-id trigger shape. Without
