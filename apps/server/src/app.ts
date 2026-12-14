@@ -22,6 +22,12 @@ import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
+import {
+  createMoviesMetadataRefreshTrigger,
+  moviesMetadataRefreshRoutes,
+} from './movies-refresh/routes.js';
+import { createMovieCollectionAdminStore } from './movies-collections/store.js';
+import { moviesCollectionRoutes } from './movies-collections/routes.js';
 import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-refresh/routes.js';
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
 import { createRootFolderStore } from './root-folders/store.js';
@@ -185,6 +191,27 @@ export function createApp(deps: AppDeps): Express {
   // TV import — admin-only with the same 202 + job-id trigger shape and
   // fixed dedupe jobId.
   app.use(`${API_PREFIX}/movies`, requireAuthMiddleware, requireAdmin, moviesImportRoutes({ triggerImport: createMoviesImportTrigger(deps.enqueueJob) }));
+  // Movie metadata refresh (issue #36): same 202 + job-id trigger shape as
+  // the TV refresh (#103), admin-only. Without a TMDB API key the endpoint
+  // answers 503 instead of queueing a no-op.
+  app.use(
+    `${API_PREFIX}/movies`,
+    requireAuthMiddleware,
+    requireAdmin,
+    moviesMetadataRefreshRoutes({
+      triggerRefresh: createMoviesMetadataRefreshTrigger(deps.enqueueJob),
+      providerConfigured: Boolean(deps.config.tmdbApiKey),
+    }),
+  );
+  // Collection monitored toggle (issue #36): admin-only like the rest of the
+  // movie config surface; the user-scoped collection read lives on the
+  // module router (GET /api/v1/modules/movies/collections).
+  app.use(
+    `${API_PREFIX}/movies`,
+    requireAuthMiddleware,
+    requireAdmin,
+    moviesCollectionRoutes({ store: createMovieCollectionAdminStore(deps.db) }),
+  );
   // TV metadata refresh (issue #103): a whole-library metadata operation like
   // import, so admin-only with the same 202 + job-id trigger shape. Without
   // a TMDB API key the endpoint answers 503 instead of queueing a no-op.
