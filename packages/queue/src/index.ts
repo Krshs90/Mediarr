@@ -13,6 +13,7 @@ export const JOB_NAMES = {
   tvRegrade: 'tv.regrade',
   movieImport: 'movie.import',
   movieMetadataRefresh: 'movie.metadata-refresh',
+  movieRegrade: 'movie.regrade',
 } as const;
 export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 

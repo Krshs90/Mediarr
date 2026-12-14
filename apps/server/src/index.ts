@@ -11,19 +11,26 @@ import {
 } from '@mediarr/module-tv';
 import {
   createMovieImportStore,
+  createMovieRegradeStore,
   createMovieRefreshStore,
   createMoviesModule,
   createTmdbMovieClient,
   runMovieImport,
+  runMovieRegrade,
 } from '@mediarr/module-movies';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
 import { createRedisClient } from './lib/redis.js';
 import { createRedisSessionStore } from './auth/sessions.js';
-import { bootstrapAdminUser, bootstrapDefaultQualityProfile } from './db/bootstrap.js';
+import {
+  bootstrapAdminUser,
+  bootstrapDefaultMovieQualityProfile,
+  bootstrapDefaultQualityProfile,
+} from './db/bootstrap.js';
 import { createModuleRegistry } from './modules/registry.js';
 import { createQualityProfileStore } from './quality-profiles/store.js';
+import { createMovieQualityProfileStore } from './movie-quality-profiles/store.js';
 import { createFilenameAttributionStore } from './filename-attribution/store.js';
 import { createApp } from './app.js';
 import {
@@ -64,6 +71,9 @@ async function main(): Promise<void> {
 
   await bootstrapAdminUser(db, config, logger);
   await bootstrapDefaultQualityProfile(createQualityProfileStore(db), logger);
+  // Each module seeds its own default "Any" profile (#109, #37); the two
+  // tables are independent, so both run unconditionally.
+  await bootstrapDefaultMovieQualityProfile(createMovieQualityProfileStore(db), logger);
 
   const connection = connectionOptionsFromUrl(config.redisUrl);
   const queue = createQueue(connection);
@@ -131,6 +141,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.tvRegrade]: async () => {
       const summary = await runTvRegrade(createTvRegradeStore(db));
       logger.info(summary, 'TV re-grade completed');
+    },
+    [JOB_NAMES.movieRegrade]: async () => {
+      const summary = await runMovieRegrade(createMovieRegradeStore(db));
+      logger.info(summary, 'Movie re-grade completed');
     },
     [JOB_NAMES.tvMetadataRefresh]: async () => {
       const result = await runTvMetadataRefreshJob(createTvRefreshStore(db), tmdbProvider);

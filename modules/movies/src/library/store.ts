@@ -1,17 +1,20 @@
+import { z } from 'zod';
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import { MOVIE_FILE_QUALITY } from '@mediarr/shared';
+import { MOVIE_FILE_QUALITY, QUALITY } from '@mediarr/shared';
 import type {
   MovieCollectionDto,
   MovieCollectionMemberDto,
   MovieDto,
+  MovieFileQuality,
+  TvQuality,
 } from '@mediarr/shared';
 
 /**
- * Query surface the module router's library views (issue #36) need: the
- * missing-movie list and the collection grouping. Kept interface-first so
- * the routes are testable without a live Postgres — same pattern as the
- * TV calendar store (#102).
+ * Query surface the module router's library views (issues #36, #37) need:
+ * the missing-movie list, the wanted/upgrade-candidate inputs and the
+ * collection grouping. Kept interface-first so the routes are testable
+ * without a live Postgres — same pattern as the TV calendar store (#102).
  */
 
 /** A movies row in full MOVIE_DTO shape; quality stays unknown until serialized. */
@@ -25,11 +28,26 @@ export interface MovieLibraryRow {
   year: number | null;
   monitored: boolean;
   path: string | null;
+  /** Quality profile (issue #37); null → the default profile. */
+  qualityProfileId: string | null;
   mediaItemId: string | null;
   filePath: string | null;
   /** The jsonb slot: anything until it validates as MOVIE_FILE_QUALITY. */
   quality: unknown;
   createdAt: Date;
+}
+
+/**
+ * A movie quality-profile row as the module sees it for grading (#37):
+ * the jsonb allow-list is validated at the store boundary, so the grading
+ * logic downstream never sees raw jsonb.
+ */
+export interface MovieQualityProfileRow {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  qualities: TvQuality[];
+  upgradeAllowed: boolean;
 }
 
 /** A member movie inside a collection view — display plus file state. */
@@ -56,9 +74,17 @@ export interface MovieLibraryStore {
   /**
    * Monitored movies without a file — the movie counterpart of the TV
    * missing view (#102). Movies have no air dates, so no temporal
-   * predicate; quality-based upgrade candidates arrive with #37.
+   * predicate.
    */
   listMissingMovies(): Promise<MovieLibraryRow[]>;
+  /**
+   * Monitored movies WITH a file — the re-grade/upgrade-candidate input
+   * (#37). The caller grades against the movie's effective profile; this
+   * query itself makes no quality judgement.
+   */
+  listMoviesWithFile(): Promise<MovieLibraryRow[]>;
+  /** Every quality profile (#37); the allow-lists are validated here. */
+  listQualityProfiles(): Promise<MovieQualityProfileRow[]>;
   /** Every collection ordered by name, members ordered by title under it. */
   listCollections(): Promise<MovieCollectionRowWithMovies[]>;
 }
@@ -68,8 +94,12 @@ export interface MovieLibraryStore {
  * MOVIE_FILE_QUALITY is ungraded (null), never passed through as garbage —
  * the same rule the TV calendar serializer pins for its quality slot.
  */
+export function parseMovieFileQualityOrNull(value: unknown): MovieFileQuality | null {
+  const graded = MOVIE_FILE_QUALITY.safeParse(value);
+  return graded.success ? graded.data : null;
+}
+
 export function toMovieDto(row: MovieLibraryRow): MovieDto {
-  const graded = MOVIE_FILE_QUALITY.safeParse(row.quality);
   return {
     id: row.id,
     tmdbId: row.tmdbId,
@@ -80,9 +110,10 @@ export function toMovieDto(row: MovieLibraryRow): MovieDto {
     year: row.year,
     monitored: row.monitored,
     path: row.path,
+    qualityProfileId: row.qualityProfileId,
     mediaItemId: row.mediaItemId,
     filePath: row.filePath,
-    quality: graded.success ? graded.data : null,
+    quality: parseMovieFileQualityOrNull(row.quality),
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -111,6 +142,7 @@ const MOVIE_COLUMNS = {
   year: schema.movies.year,
   monitored: schema.movies.monitored,
   path: schema.movies.path,
+  qualityProfileId: schema.movies.qualityProfileId,
   mediaItemId: schema.movies.mediaItemId,
   filePath: schema.movies.filePath,
   quality: schema.movies.quality,
@@ -142,6 +174,36 @@ export function createMovieLibraryStore(db: MediarrDb): MovieLibraryStore {
           ),
         )
         .orderBy(asc(schema.movies.title));
+    },
+
+    async listMoviesWithFile() {
+      return db
+        .select(MOVIE_COLUMNS)
+        .from(schema.movies)
+        .where(
+          and(eq(schema.movies.monitored, true), isNotNull(schema.movies.filePath)),
+        )
+        .orderBy(asc(schema.movies.title));
+    },
+
+    async listQualityProfiles() {
+      const rows = await db.select().from(schema.movieQualityProfiles);
+      return rows.map((row) => {
+        // Stored rows are always written by the profile service, so a
+        // failure here means data corruption, not user error (same stance
+        // as the server-side profile service's toDto).
+        const parsed = z.array(QUALITY).safeParse(row.qualities);
+        if (!parsed.success) {
+          throw new Error(`Movie quality profile ${row.id} has invalid stored qualities`);
+        }
+        return {
+          id: row.id,
+          name: row.name,
+          isDefault: row.isDefault,
+          qualities: parsed.data,
+          upgradeAllowed: row.upgradeAllowed,
+        };
+      });
     },
 
     async listCollections() {

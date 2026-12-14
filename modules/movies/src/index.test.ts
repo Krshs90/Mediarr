@@ -10,6 +10,7 @@ import type {
   MovieCollectionRowWithMovies,
   MovieLibraryRow,
   MovieLibraryStore,
+  MovieQualityProfileRow,
 } from './library/store.js';
 import { createMoviesModule } from './index.js';
 
@@ -197,6 +198,7 @@ function movieRow(overrides: Partial<MovieLibraryRow> = {}): MovieLibraryRow {
     year: 1999,
     monitored: true,
     path: null,
+    qualityProfileId: null,
     mediaItemId: null,
     filePath: null,
     quality: null,
@@ -208,6 +210,8 @@ function movieRow(overrides: Partial<MovieLibraryRow> = {}): MovieLibraryRow {
 function fakeLibrary(overrides: Partial<MovieLibraryStore> = {}): MovieLibraryStore {
   return {
     listMissingMovies: vi.fn().mockResolvedValue([]),
+    listMoviesWithFile: vi.fn().mockResolvedValue([]),
+    listQualityProfiles: vi.fn().mockResolvedValue([]),
     listCollections: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
@@ -234,6 +238,7 @@ describe('movies library views (issue #36)', () => {
           year: 1999,
           monitored: true,
           path: null,
+          qualityProfileId: null,
           mediaItemId: null,
           filePath: null,
           quality: null,
@@ -318,5 +323,130 @@ describe('movies library views (issue #36)', () => {
     const res = await fetch(`${url}/collections`);
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ collections: [] });
+  });
+});
+
+describe('movies wanted view (issue #37)', () => {
+  const DEFAULT_PROFILE: MovieQualityProfileRow = {
+    id: 'qp-1',
+    name: 'Any',
+    isDefault: true,
+    qualities: [{ resolution: '1080p', source: 'web' }],
+    upgradeAllowed: true,
+  };
+
+  // res.json() is unknown; the wanted tests inspect the payload shape.
+  interface WantedBody {
+    missing: Array<{ id: string }>;
+    upgradeCandidates: Array<{ id: string; quality?: unknown; qualityProfileId?: unknown }>;
+  }
+
+  it('GET /wanted returns missing movies and cutoff-unverified candidates', async () => {
+    const library = fakeLibrary({
+      listMissingMovies: vi.fn().mockResolvedValue([movieRow()]),
+      listMoviesWithFile: vi.fn().mockResolvedValue([
+        movieRow({
+          id: 'movie-2',
+          title: 'The Matrix Reloaded',
+          tmdbId: 604,
+          filePath: '/movies/the.matrix.reloadied.2003.720p.WEB-DL.mkv',
+          quality: { resolution: '720p', source: 'web', gradedFrom: 'filename' },
+        }),
+      ]),
+      listQualityProfiles: vi.fn().mockResolvedValue([DEFAULT_PROFILE]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as WantedBody;
+    expect(body.missing).toHaveLength(1);
+    expect(body.missing[0]?.id).toBe('movie-1');
+    // 720p web is below the 1080p web cutoff → an upgrade candidate.
+    expect(body.upgradeCandidates).toHaveLength(1);
+    expect(body.upgradeCandidates[0]).toMatchObject({
+      id: 'movie-2',
+      quality: { resolution: '720p', source: 'web', gradedFrom: 'filename' },
+      qualityProfileId: null,
+    });
+  });
+
+  it('GET /wanted excludes at-cutoff, disallowed and ungraded movies', async () => {
+    const library = fakeLibrary({
+      listMoviesWithFile: vi.fn().mockResolvedValue([
+        // At the cutoff: not an upgrade.
+        movieRow({
+          id: 'movie-1',
+          filePath: '/movies/a.1080p.WEB-DL.mkv',
+          quality: { resolution: '1080p', source: 'web', gradedFrom: 'filename' },
+        }),
+        // Ungraded: never guessed into a candidate.
+        movieRow({ id: 'movie-2', filePath: '/movies/b.mkv', quality: null }),
+        // Corrupt stored grade: parses as ungraded, not a candidate.
+        movieRow({ id: 'movie-3', filePath: '/movies/c.mkv', quality: { bogus: true } }),
+      ]),
+      listQualityProfiles: vi.fn().mockResolvedValue([DEFAULT_PROFILE]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ missing: [], upgradeCandidates: [] });
+  });
+
+  it('GET /wanted respects upgradeAllowed and assigned profiles', async () => {
+    const noUpgrades: MovieQualityProfileRow = { ...DEFAULT_PROFILE, upgradeAllowed: false };
+    const assigned: MovieQualityProfileRow = {
+      ...DEFAULT_PROFILE,
+      id: 'qp-2',
+      isDefault: false,
+      qualities: [{ resolution: '2160p', source: 'bluray' }],
+    };
+    const library = fakeLibrary({
+      listMoviesWithFile: vi.fn().mockResolvedValue([
+        movieRow({
+          id: 'movie-1',
+          filePath: '/movies/a.720p.WEB-DL.mkv',
+          quality: { resolution: '720p', source: 'web', gradedFrom: 'filename' },
+        }),
+        movieRow({
+          id: 'movie-2',
+          qualityProfileId: 'qp-2',
+          filePath: '/movies/b.1080p.WEB-DL.mkv',
+          quality: { resolution: '1080p', source: 'web', gradedFrom: 'filename' },
+        }),
+      ]),
+      listQualityProfiles: vi.fn().mockResolvedValue([noUpgrades, assigned]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as WantedBody;
+    // movie-1: the default profile disallows upgrades → not a candidate.
+    // movie-2: the assigned profile's cutoff is 2160p bluray, and 1080p web
+    // ranks below it → a candidate even though 1080p web isn't allowed.
+    expect(body.upgradeCandidates).toHaveLength(1);
+    expect(body.upgradeCandidates[0]?.id).toBe('movie-2');
+  });
+
+  it('GET /wanted answers empty lists when nothing is wanted', async () => {
+    const library = fakeLibrary();
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ missing: [], upgradeCandidates: [] });
+  });
+
+  it('GET /wanted propagates store failures to the error handler', async () => {
+    const library = fakeLibrary({
+      listMoviesWithFile: vi.fn().mockRejectedValue(new Error('db down')),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
   });
 });
