@@ -217,6 +217,19 @@ export const tvEpisodes = pgTable(
   ],
 );
 
+// TMDB collections (franchises) group movies (M5, issue #36). Rows are
+// upserted by the movie metadata-refresh engine from TMDB movie details;
+// unlike tv_series.tmdbId a collection always has a provider id, so the
+// column is not-null-unique. The monitored flag is Radarr-parity basics:
+// it describes the collection as a whole, not its members (#36).
+export const movieCollections = pgTable('movie_collections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tmdbId: integer('tmdb_id').notNull(),
+  name: text('name').notNull(),
+  monitored: boolean('monitored').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [unique().on(table.tmdbId)]);
+
 // Movies module library table (M5, issue #35). Movies are flat — no
 // season/episode hierarchy — so one row carries the provider key, the
 // monitoring flag, and the file state that tv_episodes spreads across its
@@ -241,6 +254,11 @@ export const movies = pgTable('movies', {
     onDelete: 'set null',
   }),
   filePath: text('file_path'),
+  // Franchise this movie belongs to (issue #36); null for stand-alone
+  // movies. Deleting a collection unlinks its members (set null).
+  collectionId: uuid('collection_id').references(() => movieCollections.id, {
+    onDelete: 'set null',
+  }),
   // Quality slot (jsonb) until movie quality profiles (issue #37) define
   // its shape — same convention as tv_episodes.quality.
   quality: jsonb('quality'),
@@ -248,6 +266,7 @@ export const movies = pgTable('movies', {
 }, (table) => [
   unique().on(table.tmdbId),
   index().on(table.mediaItemId),
+  index().on(table.collectionId),
 ]);
 
 // Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search

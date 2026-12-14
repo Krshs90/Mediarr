@@ -11,7 +11,9 @@ import {
 } from '@mediarr/module-tv';
 import {
   createMovieImportStore,
+  createMovieRefreshStore,
   createMoviesModule,
+  createTmdbMovieClient,
   runMovieImport,
 } from '@mediarr/module-movies';
 import type { ModuleContext } from '@mediarr/module-api';
@@ -33,6 +35,7 @@ import {
   runIndexerHealthCheck,
 } from './jobs/indexer-health.js';
 import { LIBRARY_SYNC_INTERVAL_MS, runLibrarySync } from './jobs/library-sync.js';
+import { runMovieMetadataRefreshJob } from './jobs/movie-metadata-refresh.js';
 import {
   TV_METADATA_REFRESH_INTERVAL_MS,
   runTvMetadataRefreshJob,
@@ -77,6 +80,11 @@ async function main(): Promise<void> {
   // One provider instance for the worker's refresh job; the module builds
   // its own for the metadata routes (the client is stateless).
   const tmdbProvider = config.tmdbApiKey ? createTmdbClient({ apiKey: config.tmdbApiKey }) : null;
+  // Same posture for the movie metadata-refresh job (#36); the movies module
+  // builds its own client for its metadata routes.
+  const movieTmdbProvider = config.tmdbApiKey
+    ? createTmdbMovieClient({ apiKey: config.tmdbApiKey })
+    : null;
   const filenameAttributionStore = createFilenameAttributionStore(db);
   // One indexer store backs both the health sweep (worker) and the module
   // search capability (ModuleContext below); the admin API builds its own
@@ -111,6 +119,14 @@ async function main(): Promise<void> {
     [JOB_NAMES.movieImport]: async () => {
       const summary = await runMovieImport(createMovieImportStore(db));
       logger.info(summary, 'Movie import completed');
+    },
+    [JOB_NAMES.movieMetadataRefresh]: async () => {
+      const result = await runMovieMetadataRefreshJob(createMovieRefreshStore(db), movieTmdbProvider);
+      if (result.status === 'refreshed') {
+        logger.info(result.summary, 'Movie metadata refresh completed');
+      } else {
+        logger.warn('Movie metadata refresh skipped: provider not configured');
+      }
     },
     [JOB_NAMES.tvRegrade]: async () => {
       const summary = await runTvRegrade(createTvRegradeStore(db));

@@ -1,13 +1,23 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { MediarrModule, ModuleContext } from '@mediarr/module-api';
-import { ERROR_RESPONSE } from '@mediarr/shared';
+import {
+  ERROR_RESPONSE,
+  MOVIE_COLLECTIONS_RESPONSE_DTO,
+  MOVIE_MISSING_RESPONSE_DTO,
+} from '@mediarr/shared';
 import { createTmdbMovieClient } from './metadata/tmdb.js';
 import {
   MovieMetadataError,
   type MovieMetadataErrorReason,
   type MovieMetadataProvider,
 } from './metadata/types.js';
+import {
+  createMovieLibraryStore,
+  toMovieCollectionDto,
+  toMovieDto,
+  type MovieLibraryStore,
+} from './library/store.js';
 
 export { createTmdbMovieClient } from './metadata/tmdb.js';
 export type { TmdbClientOptions, TmdbFetch, TmdbFetchResponse } from './metadata/tmdb.js';
@@ -26,6 +36,28 @@ export {
   type MovieRow,
 } from './import/store.js';
 export { parseMovieQuality, parseMovieYear } from './import/filename.js';
+export {
+  runMovieMetadataRefresh,
+  toReleaseYear,
+  type MovieMetadataRefreshSummary,
+} from './metadata/refresh.js';
+export {
+  createMovieRefreshStore,
+  type MovieCollectionRefRow,
+  type MovieMetadataValues,
+  type MovieRefreshRow,
+  type MovieRefreshStore,
+} from './metadata/refresh-store.js';
+export {
+  createMovieLibraryStore,
+  toCollectionMemberDto,
+  toMovieCollectionDto,
+  toMovieDto,
+  type MovieCollectionMemberRow,
+  type MovieCollectionRowWithMovies,
+  type MovieLibraryRow,
+  type MovieLibraryStore,
+} from './library/store.js';
 
 export interface MoviesModuleOptions {
   /**
@@ -35,6 +67,8 @@ export interface MoviesModuleOptions {
   tmdbApiKey?: string;
   /** Test seam: use this provider instead of building the real TMDB client. */
   metadataProvider?: MovieMetadataProvider;
+  /** Test seam: use this store instead of querying ctx.db (issue #36). */
+  libraryStore?: MovieLibraryStore;
 }
 
 // Provider failures are upstream problems, not client errors — except a
@@ -101,12 +135,29 @@ export function createMoviesModule(options: MoviesModuleOptions = {}): MediarrMo
       name: 'Movies',
       version: '0.1.0',
       description:
-        'Movie library tracking — the Radarr-equivalent module. Library import and UI arrive with later M5 slices.',
+        'Movie library tracking — the Radarr-equivalent module. Import, metadata and collection views ship across M5; the library UI lands with slice F.',
     },
-    // The module context (db) is unused until the library slices (#144
-    // import, #38 UI) land; the signature keeps the MediarrModule contract.
-    createRouter(_ctx: ModuleContext): Router {
+    createRouter(ctx: ModuleContext): Router {
       const router = Router();
+      const library = options.libraryStore ?? createMovieLibraryStore(ctx.db);
+
+      // Library views (issue #36): read-only over the tracked library, so —
+      // like the TV module's calendar/missing (#102) — any signed-in user
+      // may query them. Mutations (the collection monitored toggle, the
+      // refresh trigger) are admin-only under /api/v1/movies.
+      router.get('/missing', async (_req: Request, res: Response) => {
+        const rows = await library.listMissingMovies();
+        res.json(MOVIE_MISSING_RESPONSE_DTO.parse({ movies: rows.map(toMovieDto) }));
+      });
+
+      router.get('/collections', async (_req: Request, res: Response) => {
+        const collections = await library.listCollections();
+        res.json(
+          MOVIE_COLLECTIONS_RESPONSE_DTO.parse({
+            collections: collections.map(toMovieCollectionDto),
+          }),
+        );
+      });
 
       router.get('/metadata/search', async (req: Request, res: Response) => {
         const parsed = SEARCH_QUERY_SCHEMA.safeParse(req.query.q);

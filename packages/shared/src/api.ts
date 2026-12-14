@@ -295,6 +295,59 @@ export const MOVIE_METADATA = z.object({
 });
 export type MovieMetadata = z.infer<typeof MOVIE_METADATA>;
 
+/**
+ * Collection row as the admin toggle answers it (issue #36). The read view
+ * carries the members on top of this summary (MOVIE_COLLECTION_DTO).
+ */
+export const MOVIE_COLLECTION_SUMMARY_DTO = z.object({
+  id: z.string(),
+  tmdbId: z.number(),
+  name: z.string(),
+  monitored: z.boolean(),
+});
+export type MovieCollectionSummaryDto = z.infer<typeof MOVIE_COLLECTION_SUMMARY_DTO>;
+
+/** A member movie inside a collection view (issue #36) — identity plus the display and file state the UI needs. */
+export const MOVIE_COLLECTION_MEMBER_DTO = z.object({
+  id: z.string(),
+  tmdbId: z.number().nullable(),
+  title: z.string(),
+  year: z.number().nullable(),
+  posterUrl: z.string().nullable(),
+  monitored: z.boolean(),
+  filePath: z.string().nullable(),
+});
+export type MovieCollectionMemberDto = z.infer<typeof MOVIE_COLLECTION_MEMBER_DTO>;
+
+/** A TMDB collection (franchise) with its member movies (issue #36). */
+export const MOVIE_COLLECTION_DTO = MOVIE_COLLECTION_SUMMARY_DTO.extend({
+  movies: z.array(MOVIE_COLLECTION_MEMBER_DTO),
+});
+export type MovieCollectionDto = z.infer<typeof MOVIE_COLLECTION_DTO>;
+
+/** Collection-list response: every collection, members grouped under it. */
+export const MOVIE_COLLECTIONS_RESPONSE_DTO = z.object({
+  collections: z.array(MOVIE_COLLECTION_DTO),
+});
+export type MovieCollectionsResponse = z.infer<typeof MOVIE_COLLECTIONS_RESPONSE_DTO>;
+
+/**
+ * Missing-movie list (issue #36): monitored movies without a file — the
+ * movie counterpart of the TV missing view (#102). Movies have no air
+ * dates, so "missing" needs no temporal predicate; quality-based upgrade
+ * candidates arrive with movie quality profiles (#37).
+ */
+export const MOVIE_MISSING_RESPONSE_DTO = z.object({
+  movies: z.array(MOVIE_DTO),
+});
+export type MovieMissingResponse = z.infer<typeof MOVIE_MISSING_RESPONSE_DTO>;
+
+/** Admin collection monitored-toggle request (issue #36), mirrors SERIES_MONITORED_REQUEST. */
+export const MOVIE_COLLECTION_MONITORED_REQUEST = z.object({
+  monitored: z.boolean(),
+});
+export type MovieCollectionMonitoredRequest = z.infer<typeof MOVIE_COLLECTION_MONITORED_REQUEST>;
+
 /** A series search hit from the metadata provider (issue #23). */
 export const TV_METADATA_SEARCH_HIT = z.object({
   tmdbId: z.number(),

@@ -6,6 +6,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModuleContext } from '@mediarr/module-api';
 import type { MovieMetadataProvider } from './metadata/types.js';
 import { MovieMetadataError } from './metadata/types.js';
+import type {
+  MovieCollectionRowWithMovies,
+  MovieLibraryRow,
+  MovieLibraryStore,
+} from './library/store.js';
 import { createMoviesModule } from './index.js';
 
 // The metadata routes don't touch the module context; a stub satisfies the
@@ -178,5 +183,140 @@ describe('movies metadata routes with a provider', () => {
     const res = await fetch(`${url}/metadata/search?q=x`);
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+function movieRow(overrides: Partial<MovieLibraryRow> = {}): MovieLibraryRow {
+  return {
+    id: 'movie-1',
+    tmdbId: 603,
+    title: 'The Matrix',
+    sortTitle: null,
+    overview: 'A hacker discovers reality.',
+    posterUrl: null,
+    year: 1999,
+    monitored: true,
+    path: null,
+    mediaItemId: null,
+    filePath: null,
+    quality: null,
+    createdAt: new Date('2026-12-13T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function fakeLibrary(overrides: Partial<MovieLibraryStore> = {}): MovieLibraryStore {
+  return {
+    listMissingMovies: vi.fn().mockResolvedValue([]),
+    listCollections: vi.fn().mockResolvedValue([]),
+    ...overrides,
+  };
+}
+
+describe('movies library views (issue #36)', () => {
+  it('GET /missing returns the DTO-validated missing list', async () => {
+    const library = fakeLibrary({
+      listMissingMovies: vi.fn().mockResolvedValue([movieRow()]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/missing`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      movies: [
+        {
+          id: 'movie-1',
+          tmdbId: 603,
+          title: 'The Matrix',
+          sortTitle: null,
+          overview: 'A hacker discovers reality.',
+          posterUrl: null,
+          year: 1999,
+          monitored: true,
+          path: null,
+          mediaItemId: null,
+          filePath: null,
+          quality: null,
+          createdAt: '2026-12-13T00:00:00.000Z',
+        },
+      ],
+    });
+  });
+
+  it('GET /missing answers an empty list when nothing is missing', async () => {
+    const library = fakeLibrary();
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/missing`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ movies: [] });
+  });
+
+  it('GET /missing propagates store failures to the error handler', async () => {
+    const library = fakeLibrary({
+      listMissingMovies: vi.fn().mockRejectedValue(new Error('db down')),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/missing`);
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+
+  it('GET /collections returns collections with their members grouped', async () => {
+    const collection: MovieCollectionRowWithMovies = {
+      id: 'col-1',
+      tmdbId: 2344,
+      name: 'Matrix Collection',
+      monitored: true,
+      movies: [
+        {
+          id: 'movie-2',
+          tmdbId: 603,
+          title: 'The Matrix',
+          year: 1999,
+          posterUrl: 'https://image.example/p.jpg',
+          monitored: true,
+          filePath: '/movies/the.matrix.mkv',
+        },
+      ],
+    };
+    const library = fakeLibrary({
+      listCollections: vi.fn().mockResolvedValue([collection]),
+    });
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/collections`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      collections: [
+        {
+          id: 'col-1',
+          tmdbId: 2344,
+          name: 'Matrix Collection',
+          monitored: true,
+          movies: [
+            {
+              id: 'movie-2',
+              tmdbId: 603,
+              title: 'The Matrix',
+              year: 1999,
+              posterUrl: 'https://image.example/p.jpg',
+              monitored: true,
+              filePath: '/movies/the.matrix.mkv',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('GET /collections answers an empty list before any refresh has run', async () => {
+    const library = fakeLibrary();
+    const url = await mount(createMoviesModule({ libraryStore: library }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/collections`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ collections: [] });
   });
 });
