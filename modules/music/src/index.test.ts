@@ -1,0 +1,259 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import express from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { ModuleContext } from '@mediarr/module-api';
+import type { MusicMetadataProvider } from './metadata/types.js';
+import { MusicMetadataError } from './metadata/types.js';
+import { createMusicModule } from './index.js';
+
+// The metadata routes don't touch the module context; a stub satisfies the
+// MediarrModule contract for mounting (same posture as the movies module).
+const stubCtx = {
+  db: undefined as never,
+  logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+  enqueueJob: async () => '',
+} as ModuleContext;
+
+function fakeProvider(overrides: Partial<MusicMetadataProvider> = {}): MusicMetadataProvider {
+  return {
+    searchArtists: vi.fn().mockResolvedValue([]),
+    getArtist: vi.fn().mockResolvedValue(null),
+    getAlbum: vi.fn().mockResolvedValue(null),
+    getRelease: vi.fn().mockResolvedValue(null),
+    ...overrides,
+  };
+}
+
+const ARTIST_MBID = 'b10bbbfc-cf9e-42e4-be9e-49eafdd54694';
+const GROUP_MBID = 'f705d323-0008-45e0-b631-f41f3e7189de';
+const RELEASE_MBID = '4d5b1d6f-9d3a-4d31-8d5e-31a5b8f0c2b1';
+
+const ARTIST = {
+  artistMbid: ARTIST_MBID,
+  name: 'The Beatels',
+  sortName: 'Beatels, The',
+  disambiguation: null,
+  type: 'Group',
+  country: 'GB',
+  beginDate: '1990',
+  releases: [],
+};
+
+const ALBUM = {
+  releaseGroupId: GROUP_MBID,
+  title: 'Some Album',
+  disambiguation: null,
+  firstReleaseYear: 1991,
+  coverArtUrl: 'https://archive.example/front-500.jpg',
+  releases: [],
+};
+
+const RELEASE = {
+  releaseMbid: RELEASE_MBID,
+  title: 'Some Album',
+  date: '1991-05-14',
+  country: 'GB',
+  media: [],
+};
+
+let baseUrl: string;
+const servers: Server[] = [];
+
+async function mount(router: Router): Promise<string> {
+  const app = express();
+  // The server mounts the module router as-is (under /api/v1/modules/music),
+  // so routes keep their own /metadata prefix here too.
+  app.use(router);
+  // Mirrors apps/server/src/app.ts: unhandled errors become a static 500.
+  app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(500).json({ error: 'internal_error' });
+  });
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const { port } = server.address() as AddressInfo;
+  servers.push(server);
+  return `http://127.0.0.1:${port}`;
+}
+
+beforeAll(async () => {
+  baseUrl = await mount(createMusicModule().createRouter(stubCtx));
+});
+
+afterAll(async () => {
+  await Promise.all(
+    servers.map(
+      (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+    ),
+  );
+});
+
+describe('music module wiring', () => {
+  it('exposes the music descriptor', () => {
+    const mod = createMusicModule();
+    expect(mod.descriptor.id).toBe('music');
+    expect(mod.descriptor.name).toBe('Music');
+    expect(mod.descriptor.version).toBe('0.1.0');
+  });
+
+  it('builds a provider without any configuration — MusicBrainz is anonymous', async () => {
+    // The default module has a real client; a route call that fails
+    // validation answers 400 before the provider runs, so no network is
+    // touched here (the movies module answers 503 in this spot because
+    // TMDB requires a key — music has no such path).
+    const res = await fetch(`${baseUrl}/metadata/search?q=`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+  });
+});
+
+describe('music metadata routes with a provider', () => {
+  it('passes a validated query to searchArtists and returns its hits', async () => {
+    const provider = fakeProvider({
+      searchArtists: vi.fn().mockResolvedValue([
+        { artistMbid: ARTIST_MBID, name: 'The Beatels', disambiguation: null, score: 92 },
+      ]),
+    });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/search?q=%20the%20beatels%20`);
+    expect(res.status).toBe(200);
+    expect(provider.searchArtists).toHaveBeenCalledWith('the beatels');
+    await expect(res.json()).resolves.toEqual([
+      { artistMbid: ARTIST_MBID, name: 'The Beatels', disambiguation: null, score: 92 },
+    ]);
+  });
+
+  it('rejects missing, empty and oversized queries with 400 invalid_query', async () => {
+    const provider = fakeProvider();
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    for (const q of ['', '   ', `x`.repeat(101)]) {
+      const suffix = q === '' ? '' : `?q=${encodeURIComponent(q)}`;
+      const res = await fetch(`${url}/metadata/search${suffix}`);
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+    }
+    expect(provider.searchArtists).not.toHaveBeenCalled();
+  });
+
+  it('returns artist details for a validated MBID', async () => {
+    const provider = fakeProvider({ getArtist: vi.fn().mockResolvedValue(ARTIST) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/artist/${ARTIST_MBID}`);
+    expect(res.status).toBe(200);
+    expect(provider.getArtist).toHaveBeenCalledWith(ARTIST_MBID);
+    await expect(res.json()).resolves.toEqual(ARTIST);
+  });
+
+  it('maps a missing artist to 404 not_found', async () => {
+    const provider = fakeProvider({ getArtist: vi.fn().mockResolvedValue(null) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/artist/${ARTIST_MBID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects non-uuid artist MBIDs with 400 invalid_artist_mbid', async () => {
+    const provider = fakeProvider();
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    for (const mbid of ['abc', `${ARTIST_MBID}-extra`, '']) {
+      const res = await fetch(`${url}/metadata/artist/${mbid || 'x'}`);
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_artist_mbid' });
+    }
+    expect(provider.getArtist).not.toHaveBeenCalled();
+  });
+
+  it('returns album details (with cover art) for a validated release-group MBID', async () => {
+    const provider = fakeProvider({ getAlbum: vi.fn().mockResolvedValue(ALBUM) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/album/${GROUP_MBID}`);
+    expect(res.status).toBe(200);
+    expect(provider.getAlbum).toHaveBeenCalledWith(GROUP_MBID);
+    await expect(res.json()).resolves.toEqual(ALBUM);
+  });
+
+  it('maps a missing album to 404 not_found', async () => {
+    const provider = fakeProvider({ getAlbum: vi.fn().mockResolvedValue(null) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/album/${GROUP_MBID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects malformed release-group MBIDs with 400 invalid_release_group_id', async () => {
+    const provider = fakeProvider();
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/album/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_release_group_id' });
+    expect(provider.getAlbum).not.toHaveBeenCalled();
+  });
+
+  it('returns release details for a validated release MBID', async () => {
+    const provider = fakeProvider({ getRelease: vi.fn().mockResolvedValue(RELEASE) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/release/${RELEASE_MBID}`);
+    expect(res.status).toBe(200);
+    expect(provider.getRelease).toHaveBeenCalledWith(RELEASE_MBID);
+    await expect(res.json()).resolves.toEqual(RELEASE);
+  });
+
+  it('maps a missing release to 404 not_found', async () => {
+    const provider = fakeProvider({ getRelease: vi.fn().mockResolvedValue(null) });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/release/${RELEASE_MBID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects malformed release MBIDs with 400 invalid_release_mbid', async () => {
+    const provider = fakeProvider();
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/release/12345`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_release_mbid' });
+    expect(provider.getRelease).not.toHaveBeenCalled();
+  });
+
+  it('maps provider reason codes to their HTTP statuses', async () => {
+    const cases: Array<[MusicMetadataError, number]> = [
+      [new MusicMetadataError('not_found'), 404],
+      [new MusicMetadataError('rate_limited'), 429],
+      [new MusicMetadataError('upstream'), 502],
+      [new MusicMetadataError('timeout'), 502],
+      [new MusicMetadataError('unreachable'), 502],
+      [new MusicMetadataError('invalid_response'), 502],
+    ];
+    for (const [error, status] of cases) {
+      const provider = fakeProvider({ searchArtists: vi.fn().mockRejectedValue(error) });
+      const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+      const res = await fetch(`${url}/metadata/search?q=x`);
+      expect(res.status).toBe(status);
+      await expect(res.json()).resolves.toEqual({ error: error.reason });
+    }
+  });
+
+  it('lets unknown errors fall through to the server error handler', async () => {
+    const provider = fakeProvider({
+      searchArtists: vi.fn().mockRejectedValue(new Error('boom')),
+    });
+    const url = await mount(createMusicModule({ metadataProvider: provider }).createRouter(stubCtx));
+
+    const res = await fetch(`${url}/metadata/search?q=x`);
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});

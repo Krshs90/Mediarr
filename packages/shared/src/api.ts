@@ -1074,6 +1074,116 @@ export const MUSIC_TRACK_DTO = z.object({
 });
 export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
 
+/**
+ * A MusicBrainz artist search hit (M6, issue #39). MusicBrainz search
+ * answers with a relevance score and a disambiguation comment — the UI
+ * needs both to tell same-name artists apart.
+ */
+export const MUSIC_METADATA_SEARCH_HIT = z.object({
+  artistMbid: z.string(),
+  name: z.string(),
+  /** MB disambiguation comment; null when the artist has none. */
+  disambiguation: z.string().nullable(),
+  /** MB relevance score (0–100); null when the endpoint omits it. */
+  score: z.number().int().nullable(),
+});
+export type MusicMetadataSearchHit = z.infer<typeof MUSIC_METADATA_SEARCH_HIT>;
+
+/** A release-group reference under an artist (M6, issue #39). */
+export const MUSIC_METADATA_RELEASE_REF = z.object({
+  releaseGroupId: z.string(),
+  title: z.string(),
+  disambiguation: z.string().nullable(),
+});
+export type MusicMetadataReleaseRef = z.infer<typeof MUSIC_METADATA_RELEASE_REF>;
+
+/**
+ * Full artist details from MusicBrainz (M6, issue #39). MusicBrainz stores
+ * life-span dates as free-form strings ("1992", "1992-06"); beginDate is
+ * passed through as stored, never normalized or guessed.
+ */
+export const MUSIC_METADATA = z.object({
+  artistMbid: z.string(),
+  name: z.string(),
+  sortName: z.string().nullable(),
+  disambiguation: z.string().nullable(),
+  /** MB artist type ("Person", "Group", …); free text, null when absent. */
+  type: z.string().nullable(),
+  country: z.string().nullable(),
+  /** Life-span begin date as MusicBrainz stores it; null when unknown. */
+  beginDate: z.string().nullable(),
+  /** Release groups credited to the artist. */
+  releases: z.array(MUSIC_METADATA_RELEASE_REF),
+});
+export type MusicMetadata = z.infer<typeof MUSIC_METADATA>;
+
+/** One edition (release) under a release group (M6, issue #39). */
+export const MUSIC_ALBUM_RELEASE_REF = z.object({
+  releaseMbid: z.string(),
+  title: z.string(),
+  /** Edition marker ("mono, 1st press", …); null when MB has none. */
+  disambiguation: z.string().nullable(),
+  /** Release date as MusicBrainz stores it ("1992", "1992-06-03"); null when unknown. */
+  date: z.string().nullable(),
+  country: z.string().nullable(),
+});
+export type MusicAlbumReleaseRef = z.infer<typeof MUSIC_ALBUM_RELEASE_REF>;
+
+/**
+ * Album (release-group) detail with Cover Art Archive artwork (M6, issue
+ * #39). coverArtUrl is the CASA front cover (500px preferred); null when
+ * CASA has no art for the group — cover art is best-effort, never guessed.
+ */
+export const MUSIC_ALBUM_METADATA = z.object({
+  releaseGroupId: z.string(),
+  title: z.string(),
+  disambiguation: z.string().nullable(),
+  /** Year of the group's primary release event; null when MB reports none. */
+  firstReleaseYear: z.number().int().nullable(),
+  coverArtUrl: z.string().nullable(),
+  /** Editions (releases) of this group, in MB order. */
+  releases: z.array(MUSIC_ALBUM_RELEASE_REF),
+});
+export type MusicAlbumMetadata = z.infer<typeof MUSIC_ALBUM_METADATA>;
+
+/**
+ * A track on a release (M6, issue #39) — the recording-level data #160's
+ * import uses for MusicBrainz-first attribution.
+ */
+export const MUSIC_RELEASE_TRACK = z.object({
+  /** MusicBrainz recording MBID; null when MB omits it. */
+  recordingMbid: z.string().nullable(),
+  /** Empty string when MB provides no title — never invented. */
+  title: z.string(),
+  /** Track position within its medium; null when unknown. */
+  position: z.number().int().nullable(),
+  /** Track length in milliseconds; null when MB reports none. */
+  durationMs: z.number().int().nullable(),
+  /** Credited artist names joined in MB order; null when absent. */
+  artistCredit: z.string().nullable(),
+});
+export type MusicReleaseTrack = z.infer<typeof MUSIC_RELEASE_TRACK>;
+
+/** A medium (disc) of a release with its tracks (M6, issue #39). */
+export const MUSIC_RELEASE_MEDIA = z.object({
+  /** Medium position (disc number); null when unknown. */
+  position: z.number().int().nullable(),
+  tracks: z.array(MUSIC_RELEASE_TRACK),
+});
+export type MusicReleaseMedia = z.infer<typeof MUSIC_RELEASE_MEDIA>;
+
+/** Full release detail with its track list (M6, issue #39). */
+export const MUSIC_RELEASE_METADATA = z.object({
+  releaseMbid: z.string(),
+  title: z.string(),
+  /** Release date as MusicBrainz stores it; null when unknown. */
+  date: z.string().nullable(),
+  country: z.string().nullable(),
+  /** Media (discs) with tracks, in MB order. */
+  media: z.array(MUSIC_RELEASE_MEDIA),
+});
+export type MusicReleaseMetadata = z.infer<typeof MUSIC_RELEASE_METADATA>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),

@@ -18,6 +18,7 @@ import {
   runMovieImport,
   runMovieRegrade,
 } from '@mediarr/module-movies';
+import { createMusicModule } from '@mediarr/module-music';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
@@ -207,6 +208,9 @@ async function main(): Promise<void> {
   const registry = createModuleRegistry();
   registry.register(createTvModule({ tmdbApiKey: config.tmdbApiKey }));
   registry.register(createMoviesModule({ tmdbApiKey: config.tmdbApiKey }));
+  // MusicBrainz is anonymous — no API key, so no config gating (#39); the
+  // module builds its own client for its metadata routes.
+  registry.register(createMusicModule());
 
   const moduleCtx: ModuleContext = {
     db,

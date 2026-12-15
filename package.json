@@ -19,8 +19,8 @@
     }
   },
   "scripts": {
-    "build": "npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/server -w @mediarr/web",
-    "typecheck": "npm run typecheck -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/server -w @mediarr/web && tsc -p tsconfig.tests.json",
+    "build": "npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/module-music -w @mediarr/server -w @mediarr/web",
+    "typecheck": "npm run typecheck -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/module-music -w @mediarr/server -w @mediarr/web && tsc -p tsconfig.tests.json",
     "lint": "eslint .",
     "test": "vitest run",
     "dev:server": "npm run dev -w @mediarr/server",

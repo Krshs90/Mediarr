@@ -13,6 +13,7 @@
     "@mediarr/db": "^0.1.0",
     "@mediarr/module-api": "^0.1.0",
     "@mediarr/module-movies": "^0.1.0",
+    "@mediarr/module-music": "^0.1.0",
     "@mediarr/module-tv": "^0.1.0",
     "@mediarr/queue": "^0.1.0",
     "@mediarr/shared": "^0.1.0",
