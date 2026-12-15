@@ -294,6 +294,94 @@ export const movies = pgTable('movies', {
   index().on(table.collectionId),
 ]);
 
+// Music module library tables (M6, issue #40). Lidarr-parity hierarchy:
+// artists anchor albums, albums anchor tracks. MusicBrainz MBIDs are the
+// provider keys from the metadata integration (#39) and stay null until a
+// row is matched; the unique indexes tolerate many nulls, so unmatched
+// rows coexist (same convention as tv_series.tmdbId / movies.tmdbId).
+export const musicArtists = pgTable(
+  'music_artists',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    artistMbid: text('artist_mbid'),
+    name: text('name').notNull(),
+    sortName: text('sort_name'),
+    monitored: boolean('monitored').notNull().default(true),
+    // Artist folder on disk; assigned later from the root-folder mapping
+    // (issue #22). Null until the artist has a home.
+    path: text('path'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.artistMbid)],
+);
+
+export const musicAlbums = pgTable(
+  'music_albums',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    artistId: uuid('artist_id')
+      .notNull()
+      .references(() => musicArtists.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    // MusicBrainz release MBID — the provider key (#39); null until matched.
+    releaseMbid: text('release_mbid'),
+    // MusicBrainz release-group MBID: groups the different editions
+    // (deluxe, remaster, ...) of one album. Informational until the
+    // metadata integration (#39) decides edition handling.
+    releaseGroupId: text('release_group_id'),
+    year: integer('year'),
+    monitored: boolean('monitored').notNull().default(true),
+    // Set when the album is matched to a synced media-server item
+    // (issue #160); cleared again when the item goes away.
+    mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {
+      onDelete: 'set null',
+    }),
+    // Quality slot (jsonb) until music quality profiles (issue #41)
+    // define its shape — music grades on format/bitrate, not resolution,
+    // same convention as tv_episodes.quality / movies.quality.
+    quality: jsonb('quality'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique().on(table.releaseMbid),
+    index().on(table.artistId),
+    index().on(table.releaseGroupId),
+    index().on(table.mediaItemId),
+  ],
+);
+
+export const musicTracks = pgTable(
+  'music_tracks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    albumId: uuid('album_id')
+      .notNull()
+      .references(() => musicAlbums.id, { onDelete: 'cascade' }),
+    discNumber: integer('disc_number').notNull().default(1),
+    // Null when tag parsing can't establish a position (lenient like
+    // tv_episodes.episodeNumber); the unique index tolerates the nulls.
+    trackNumber: integer('track_number'),
+    title: text('title'),
+    durationMs: integer('duration_ms'),
+    // ISRC identifies the recording (#39/#160). Not unique: reissues and
+    // dirty tag data repeat ISRCs, so dedup is the import engine's job.
+    isrc: text('isrc'),
+    // Set when the track file is matched to a synced media-server item
+    // (issue #160); cleared again when the file goes away.
+    mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {
+      onDelete: 'set null',
+    }),
+    filePath: text('file_path'),
+    // Quality slot — same convention as music_albums.quality (issue #41).
+    quality: jsonb('quality'),
+  },
+  (table) => [
+    unique().on(table.albumId, table.discNumber, table.trackNumber),
+    index().on(table.isrc),
+    index().on(table.mediaItemId),
+  ],
+);
+
 // Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
 // service (#78). The API key is AES-256-GCM ciphertext (see
 // apps/server/src/lib/crypto.ts); `categories` is a jsonb array of

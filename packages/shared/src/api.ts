@@ -1018,6 +1018,62 @@ export const INDEXER_SEARCH_RESPONSE = z.object({
 });
 export type IndexerSearchResponse = z.infer<typeof INDEXER_SEARCH_RESPONSE>;
 
+/**
+ * A tracked music artist (M6, issue #40). Artists anchor the Lidarr-parity
+ * album/track hierarchy; artistMbid is the MusicBrainz provider key (#39),
+ * null until the artist is matched.
+ */
+export const MUSIC_ARTIST_DTO = z.object({
+  id: z.string(),
+  artistMbid: z.string().nullable(),
+  name: z.string(),
+  sortName: z.string().nullable(),
+  monitored: z.boolean(),
+  /** Artist folder on disk; null until a root folder assigns one. */
+  path: z.string().nullable(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type MusicArtistDto = z.infer<typeof MUSIC_ARTIST_DTO>;
+
+/** A tracked music album (M6, issue #40); hangs off an artist. */
+export const MUSIC_ALBUM_DTO = z.object({
+  id: z.string(),
+  artistId: z.string(),
+  title: z.string(),
+  releaseMbid: z.string().nullable(),
+  /** MusicBrainz release-group MBID; groups alternate editions of one album. */
+  releaseGroupId: z.string().nullable(),
+  year: z.number().nullable(),
+  monitored: z.boolean(),
+  /** Synced media-server item this album is matched to (issue #160), if any. */
+  mediaItemId: z.string().nullable(),
+  /** Quality slot; shape lands with music quality profiles (issue #41). */
+  quality: z.unknown().nullable(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type MusicAlbumDto = z.infer<typeof MUSIC_ALBUM_DTO>;
+
+/** A tracked music track (M6, issue #40); hangs off an album. */
+export const MUSIC_TRACK_DTO = z.object({
+  id: z.string(),
+  albumId: z.string(),
+  discNumber: z.number(),
+  /** Null when tag parsing can't establish a track position. */
+  trackNumber: z.number().nullable(),
+  title: z.string().nullable(),
+  durationMs: z.number().nullable(),
+  /** ISRC identifying the recording; nullable, never guessed. */
+  isrc: z.string().nullable(),
+  /** Synced media-server item this track is matched to (issue #160), if any. */
+  mediaItemId: z.string().nullable(),
+  filePath: z.string().nullable(),
+  /** Quality slot; shape lands with music quality profiles (issue #41). */
+  quality: z.unknown().nullable(),
+});
+export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),
