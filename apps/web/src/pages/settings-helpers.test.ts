@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
   MOVIE_NAMING_FORMAT_MAX_LENGTH,
+  MUSIC_NAMING_FORMAT_MAX_LENGTH,
   parseEpisodeNamingFormat,
   parseMovieNamingFormat,
+  parseMusicNamingFormat,
+  type MusicQuality,
   type TvQuality,
 } from '@mediarr/shared';
 import {
@@ -20,6 +23,13 @@ import {
   moveQuality,
   movieNamingErrorText,
   movieNamingFormatIssueText,
+  musicAddQuality,
+  musicMoveQuality,
+  musicNamingErrorText,
+  musicNamingFormatIssueText,
+  musicQualityKey,
+  musicQualityProfileErrorText,
+  musicRemoveQuality,
   namingFormatIssueText,
   parseIndexerCategories,
   qualityKey,
@@ -395,5 +405,106 @@ describe('indexer helpers (issue #80)', () => {
   it('indexerCategoriesText summarizes the restriction', () => {
     expect(indexerCategoriesText([])).toBe('All categories');
     expect(indexerCategoriesText([5040, 5070])).toBe('Categories: 5040, 5070');
+  });
+});
+describe('musicNamingFormatIssueText (issue #42)', () => {
+  it('mirrors the shared parser through the music vocabulary', () => {
+    expect(musicNamingFormatIssueText(parseMusicNamingFormat(''))).toBe(
+      'The format cannot be empty.',
+    );
+    expect(musicNamingFormatIssueText(parseMusicNamingFormat('{artist} ({disc}'))).toContain(
+      '{disc}',
+    );
+    expect(
+      musicNamingFormatIssueText(
+        parseMusicNamingFormat('{artist} - {album} - {track:00} - {title}'),
+      ),
+    ).toBeNull();
+  });
+
+  it('does not share the movie vocabulary', () => {
+    expect(musicNamingFormatIssueText(parseMusicNamingFormat('{movie}'))).toContain('{movie}');
+    expect(musicNamingFormatIssueText(parseMusicNamingFormat('{artist}'))).toBeNull();
+  });
+});
+
+describe('musicNamingErrorText (issue #42)', () => {
+  it('maps the invalid_format reason through the music vocabulary', () => {
+    expect(
+      musicNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'empty' })),
+    ).toBe('The format cannot be empty.');
+    expect(
+      musicNamingErrorText(
+        new ApiError(400, {
+          error: 'invalid_format',
+          reason: 'unknown_placeholder',
+          unknown: ['{movie}'],
+        }),
+      ),
+    ).toContain('{artist}');
+    expect(
+      musicNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'too_long' })),
+    ).toContain(`at most ${MUSIC_NAMING_FORMAT_MAX_LENGTH} characters`);
+  });
+
+  it('maps the track-not-found and invalid-request codes', () => {
+    expect(musicNamingErrorText(apiError(404, 'track_not_found'))).toContain('no longer');
+    expect(musicNamingErrorText(apiError(400, 'invalid_request'))).toBe('Check the format.');
+  });
+
+  it('falls back for unrecognized reasons, codes and non-errors', () => {
+    expect(
+      musicNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'weird' })),
+    ).toBe('That format is not valid.');
+    expect(musicNamingErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(musicNamingErrorText('nope')).toBe('Something went wrong.');
+  });
+});
+
+describe('musicQualityProfileErrorText (issue #42)', () => {
+  it('maps the profile codes with music wording', () => {
+    expect(musicQualityProfileErrorText(apiError(400, 'duplicate_quality'))).toContain(
+      'each format can appear only once',
+    );
+    expect(musicQualityProfileErrorText(apiError(400, 'empty_qualities'))).toContain('format');
+    expect(musicQualityProfileErrorText(apiError(409, 'name_conflict'))).toContain('name');
+    expect(musicQualityProfileErrorText(apiError(409, 'default_protected'))).toContain(
+      'cannot be deleted',
+    );
+    expect(musicQualityProfileErrorText(apiError(404, 'not_found'))).toContain('no longer');
+    expect(musicQualityProfileErrorText(apiError(404, 'artist_not_found'))).toContain('artist');
+    expect(musicQualityProfileErrorText(apiError(400, 'unknown_profile'))).toContain('no longer');
+  });
+
+  it('falls back for unknown codes and non-errors', () => {
+    expect(musicQualityProfileErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(musicQualityProfileErrorText('nope')).toBe('Something went wrong.');
+  });
+});
+
+describe('music quality allow-list editing helpers (issue #42)', () => {
+  const flac: MusicQuality = { format: 'flac' };
+  const mp3: MusicQuality = { format: 'mp3' };
+
+  it('musicQualityKey identifies a catalog format', () => {
+    expect(musicQualityKey(flac)).toBe('flac');
+  });
+
+  it('musicAddQuality appends and ignores duplicates', () => {
+    expect(musicAddQuality([], flac)).toEqual([flac]);
+    expect(musicAddQuality([flac], mp3)).toEqual([flac, mp3]);
+    expect(musicAddQuality([flac], flac)).toEqual([flac]);
+  });
+
+  it('musicRemoveQuality removes by format', () => {
+    expect(musicRemoveQuality([flac, mp3], flac)).toEqual([mp3]);
+    expect(musicRemoveQuality([flac], mp3)).toEqual([flac]);
+  });
+
+  it('musicMoveQuality reorders and no-ops out of range', () => {
+    expect(musicMoveQuality([flac, mp3], 0, 1)).toEqual([mp3, flac]);
+    expect(musicMoveQuality([flac, mp3], 1, -1)).toEqual([mp3, flac]);
+    expect(musicMoveQuality([flac, mp3], 0, -1)).toEqual([flac, mp3]);
+    expect(musicMoveQuality([flac, mp3], 1, 1)).toEqual([flac, mp3]);
   });
 });

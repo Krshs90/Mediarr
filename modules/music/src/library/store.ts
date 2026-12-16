@@ -1,20 +1,22 @@
-import { eq, isNotNull } from 'drizzle-orm';
+import { asc, eq, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { schema, type MediarrDb } from '@mediarr/db';
 import {
   MUSIC_FILE_QUALITY,
   MUSIC_QUALITY,
+  type MusicAlbumDto,
+  type MusicArtistDto,
   type MusicFileQuality,
   type MusicQuality,
   type MusicTrackDto,
+  type MusicWantedTrackDto,
 } from '@mediarr/shared';
 
 /**
- * Persistence + serialization surface the music wanted list (issue #41)
- * needs — the music counterpart of the movies library store's wanted
- * reads (#37), deliberately minimal until the library UI (#42) lands and
- * grows the full artist/album/detail mappers there. `quality` and the
- * profile allow-lists are raw jsonb (@mediarr/db doesn't depend on
+ * Persistence + serialization surface the music module's reads need — the
+ * wanted list (issue #41) and the library grid/detail views (issue #42),
+ * the music counterpart of the movies library store (#36–#38). `quality`
+ * and the profile allow-lists are raw jsonb (@mediarr/db doesn't depend on
  * @mediarr/shared), so the shapes are validated here — a failure means
  * data corruption, never user error (same stance as the movies store).
  */
@@ -43,6 +45,39 @@ export interface MusicTrackCandidateRow {
   quality: unknown;
   /** The artist's assigned profile; null → the seeded default. */
   artistQualityProfileId: string | null;
+  /** Hierarchy context for the wanted rows (#42) — names, never ids. */
+  artistName: string;
+  albumTitle: string;
+}
+
+/** A track row inside an album detail (#42): no profile/artist joins. */
+export type MusicAlbumTrackRow = Omit<MusicTrackCandidateRow, 'artistQualityProfileId' | 'artistName' | 'albumTitle'>;
+
+/** An artist row in full MUSIC_ARTIST_DTO shape (#42 library views). */
+export interface MusicArtistLibraryRow {
+  id: string;
+  artistMbid: string | null;
+  name: string;
+  sortName: string | null;
+  monitored: boolean;
+  path: string | null;
+  qualityProfileId: string | null;
+  createdAt: Date;
+}
+
+/** An album row in full MUSIC_ALBUM_DTO shape (#42 library views). */
+export interface MusicAlbumLibraryRow {
+  id: string;
+  artistId: string;
+  title: string;
+  releaseMbid: string | null;
+  releaseGroupId: string | null;
+  year: number | null;
+  monitored: boolean;
+  mediaItemId: string | null;
+  /** Raw jsonb quality slot; albums carry no grade of their own (v1). */
+  quality: unknown;
+  createdAt: Date;
 }
 
 export interface MusicLibraryStore {
@@ -50,6 +85,22 @@ export interface MusicLibraryStore {
   listUpgradeCandidateTracks(): Promise<MusicTrackCandidateRow[]>;
   /** Every quality profile (#41); the allow-lists are validated here. */
   listQualityProfiles(): Promise<MusicQualityProfileRow[]>;
+  /** Every artist, name order — the library grid (#42). */
+  listArtists(): Promise<MusicArtistLibraryRow[]>;
+  /**
+   * One artist with its albums (#42 detail); null when the artist is
+   * absent. Albums year-order with unknown years last (Postgres asc
+   * default), title breaks ties.
+   */
+  getArtistWithAlbums(artistId: string): Promise<{
+    artist: MusicArtistLibraryRow;
+    albums: MusicAlbumLibraryRow[];
+  } | null>;
+  /** One album with its tracks (#42 detail); null when the album is absent. */
+  getAlbumWithTracks(albumId: string): Promise<{
+    album: MusicAlbumLibraryRow;
+    tracks: MusicAlbumTrackRow[];
+  } | null>;
 }
 
 /**
@@ -70,7 +121,7 @@ function parseStoredProfileQualities(id: string, value: unknown): MusicQuality[]
   return parsed.data;
 }
 
-export function toMusicTrackDto(row: MusicTrackCandidateRow): MusicTrackDto {
+export function toMusicTrackDto(row: MusicAlbumTrackRow): MusicTrackDto {
   return {
     id: row.id,
     albumId: row.albumId,
@@ -85,22 +136,91 @@ export function toMusicTrackDto(row: MusicTrackCandidateRow): MusicTrackDto {
   };
 }
 
+/** Wanted rows carry the hierarchy context (#42); the track fields pass through. */
+export function toMusicWantedTrackDto(row: MusicTrackCandidateRow): MusicWantedTrackDto {
+  return {
+    ...toMusicTrackDto(row),
+    artistName: row.artistName,
+    albumTitle: row.albumTitle,
+  };
+}
+
+export function toMusicArtistDto(row: MusicArtistLibraryRow): MusicArtistDto {
+  return {
+    id: row.id,
+    artistMbid: row.artistMbid,
+    name: row.name,
+    sortName: row.sortName,
+    monitored: row.monitored,
+    path: row.path,
+    qualityProfileId: row.qualityProfileId,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function toMusicAlbumDto(row: MusicAlbumLibraryRow): MusicAlbumDto {
+  return {
+    id: row.id,
+    artistId: row.artistId,
+    title: row.title,
+    releaseMbid: row.releaseMbid,
+    releaseGroupId: row.releaseGroupId,
+    year: row.year,
+    monitored: row.monitored,
+    mediaItemId: row.mediaItemId,
+    quality: parseMusicFileQualityOrNull(row.quality),
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+const ARTIST_COLUMNS = {
+  id: schema.musicArtists.id,
+  artistMbid: schema.musicArtists.artistMbid,
+  name: schema.musicArtists.name,
+  sortName: schema.musicArtists.sortName,
+  monitored: schema.musicArtists.monitored,
+  path: schema.musicArtists.path,
+  qualityProfileId: schema.musicArtists.qualityProfileId,
+  createdAt: schema.musicArtists.createdAt,
+} as const;
+
+const ALBUM_COLUMNS = {
+  id: schema.musicAlbums.id,
+  artistId: schema.musicAlbums.artistId,
+  title: schema.musicAlbums.title,
+  releaseMbid: schema.musicAlbums.releaseMbid,
+  releaseGroupId: schema.musicAlbums.releaseGroupId,
+  year: schema.musicAlbums.year,
+  monitored: schema.musicAlbums.monitored,
+  mediaItemId: schema.musicAlbums.mediaItemId,
+  quality: schema.musicAlbums.quality,
+  createdAt: schema.musicAlbums.createdAt,
+} as const;
+
+const TRACK_COLUMNS = {
+  id: schema.musicTracks.id,
+  albumId: schema.musicTracks.albumId,
+  discNumber: schema.musicTracks.discNumber,
+  trackNumber: schema.musicTracks.trackNumber,
+  title: schema.musicTracks.title,
+  durationMs: schema.musicTracks.durationMs,
+  isrc: schema.musicTracks.isrc,
+  mediaItemId: schema.musicTracks.mediaItemId,
+  filePath: schema.musicTracks.filePath,
+  quality: schema.musicTracks.quality,
+} as const;
+
 export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
   return {
     async listUpgradeCandidateTracks() {
       const rows = await db
         .select({
-          id: schema.musicTracks.id,
-          albumId: schema.musicTracks.albumId,
-          discNumber: schema.musicTracks.discNumber,
-          trackNumber: schema.musicTracks.trackNumber,
-          title: schema.musicTracks.title,
-          durationMs: schema.musicTracks.durationMs,
-          isrc: schema.musicTracks.isrc,
-          mediaItemId: schema.musicTracks.mediaItemId,
-          filePath: schema.musicTracks.filePath,
-          quality: schema.musicTracks.quality,
+          ...TRACK_COLUMNS,
           artistQualityProfileId: schema.musicArtists.qualityProfileId,
+          // Hierarchy context (#42): the wanted rows render artist/album
+          // names — track titles are nullable and meaningless alone.
+          artistName: schema.musicArtists.name,
+          albumTitle: schema.musicAlbums.title,
         })
         .from(schema.musicTracks)
         .innerJoin(
@@ -124,6 +244,50 @@ export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
         upgradeAllowed: row.upgradeAllowed,
         createdAt: row.createdAt,
       }));
+    },
+
+    async listArtists() {
+      // Name order matches the movies grid (#38); the web UI owns any
+      // further display ordering.
+      return db.select(ARTIST_COLUMNS).from(schema.musicArtists).orderBy(asc(schema.musicArtists.name));
+    },
+
+    async getArtistWithAlbums(artistId) {
+      const [artist] = await db
+        .select(ARTIST_COLUMNS)
+        .from(schema.musicArtists)
+        .where(eq(schema.musicArtists.id, artistId))
+        .limit(1);
+      if (artist === undefined) {
+        return null;
+      }
+      // Year order with unknown years last (Postgres asc default); the
+      // web UI owns any further display ordering.
+      const albums = await db
+        .select(ALBUM_COLUMNS)
+        .from(schema.musicAlbums)
+        .where(eq(schema.musicAlbums.artistId, artistId))
+        .orderBy(asc(schema.musicAlbums.year), asc(schema.musicAlbums.title));
+      return { artist, albums };
+    },
+
+    async getAlbumWithTracks(albumId) {
+      const [album] = await db
+        .select(ALBUM_COLUMNS)
+        .from(schema.musicAlbums)
+        .where(eq(schema.musicAlbums.id, albumId))
+        .limit(1);
+      if (album === undefined) {
+        return null;
+      }
+      // Track order is the physical one: disc, then position; null track
+      // numbers sort last within their disc (Postgres asc default).
+      const tracks = await db
+        .select(TRACK_COLUMNS)
+        .from(schema.musicTracks)
+        .where(eq(schema.musicTracks.albumId, albumId))
+        .orderBy(asc(schema.musicTracks.discNumber), asc(schema.musicTracks.trackNumber));
+      return { album, tracks };
     },
   };
 }
