@@ -1,4 +1,4 @@
-import { parseMusicTrackPath } from './filename.js';
+import { parseMusicQuality, parseMusicTrackPath } from './filename.js';
 import type { MusicAlbumRow, MusicArtistRow, MusicImportStore } from './store.js';
 
 /**
@@ -51,6 +51,8 @@ export interface MusicImportSummary {
   albumsMatched: number;
   /** Tracks written (upserted — re-imports refresh, never duplicate). */
   tracksWritten: number;
+  /** Written tracks whose file extension graded a quality (issue #41). */
+  tracksGraded: number;
   /** Created album rows whose year came from the path (server had none). */
   albumsYearFromPath: number;
   /** Static reason codes only — item ids, never paths or filenames. */
@@ -108,6 +110,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   let albumsCreated = 0;
   let albumsMatched = 0;
   let tracksWritten = 0;
+  let tracksGraded = 0;
   let albumsYearFromPath = 0;
   let attributed = 0;
   const unparsed: MusicImportSummary['unparsed'] = [];
@@ -238,16 +241,24 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
       albumsMatched += 1;
     }
 
+    // Quality (issue #41): the extension maps to the shared format
+    // vocabulary; an unparseable extension stays null — never guessed.
+    const quality = parseMusicQuality(filePath);
+
     await store.upsertTrack({
       albumId: album.id,
       discNumber,
       trackNumber,
       title: item.title,
       durationMs: durationFromTicks(details.runTicks),
+      quality,
       mediaItemId: item.id,
       filePath,
     });
     tracksWritten += 1;
+    if (quality !== null) {
+      tracksGraded += 1;
+    }
     attributed += 1;
   }
 
@@ -258,6 +269,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     albumsCreated,
     albumsMatched,
     tracksWritten,
+    tracksGraded,
     albumsYearFromPath,
     unparsed,
     parseSuccessRate:

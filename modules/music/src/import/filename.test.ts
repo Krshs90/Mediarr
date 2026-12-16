@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMusicTrackPath } from './filename.js';
+import { parseMusicQuality, parseMusicTrackPath } from './filename.js';
 
 describe('parseMusicTrackPath — filenames', () => {
   it('parses the Kodi-style four-token name, original case preserved', () => {
@@ -104,6 +104,44 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Discovery',
       albumYear: 2001,
       trackNumber: 1,
+    });
+  });
+});
+
+describe('parseMusicQuality — extension + explicit bitrate only (issue #41)', () => {
+  it('maps known extensions to catalog formats, case-insensitively', () => {
+    expect(parseMusicQuality('/m/album/01 - Song.FLAC')).toEqual({
+      format: 'flac',
+      bitrateKbps: null,
+      gradedFrom: 'filename',
+    });
+    expect(parseMusicQuality('/m/album/02 - Song.mp3')?.format).toBe('mp3');
+    expect(parseMusicQuality('/m/album/03 - Song.m4a')?.format).toBe('aac');
+    expect(parseMusicQuality('/m/album/04 - Song.opus')?.format).toBe('opus');
+    expect(parseMusicQuality('/m/album/05 - Song.aiff')?.format).toBe('aiff');
+    expect(parseMusicQuality('/m/album/06 - Song.aif')?.format).toBe('aiff');
+  });
+
+  it('records an explicit kbps token and nothing inferred from numbers', () => {
+    expect(parseMusicQuality('/m/album/01 - Song 320kbps.mp3')?.bitrateKbps).toBe(320);
+    expect(parseMusicQuality('/m/album/01 - Song 192 kbps.mp3')?.bitrateKbps).toBe(192);
+    // Years, track numbers and other bare numbers are never bitrates.
+    expect(parseMusicQuality('/m/album/1999 - 01 - Song (1963).mp3')?.bitrateKbps).toBeNull();
+  });
+
+  it('stays null for unknown extensions and missing extensions', () => {
+    expect(parseMusicQuality('/m/album/01 - Song.xyz')).toBeNull();
+    expect(parseMusicQuality('/m/album/01 - Song.wma')).toBeNull();
+    expect(parseMusicQuality('/m/album/renamed-file')).toBeNull();
+    // A dotfile is not an extension.
+    expect(parseMusicQuality('/m/album/.hidden')).toBeNull();
+  });
+
+  it('grades lossless files with a null bitrate when none is stated', () => {
+    expect(parseMusicQuality('/m/album/01 - Song.flac')).toEqual({
+      format: 'flac',
+      bitrateKbps: null,
+      gradedFrom: 'filename',
     });
   });
 });

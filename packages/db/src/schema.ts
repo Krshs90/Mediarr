@@ -294,6 +294,26 @@ export const movies = pgTable('movies', {
   index().on(table.collectionId),
 ]);
 
+// Music quality profiles (issue #41): mirrors movie_quality_profiles —
+// same shape, own seeded default ("Any", created at startup by the server
+// bootstrap), protected from deletion and the fallback whenever
+// qualityProfileId is null or the referenced profile is deleted. The
+// jsonb allow-list is shaped by MUSIC_QUALITY in @mediarr/shared (a
+// format vocabulary — no resolution concept); the db package doesn't
+// depend on shared, so the service layer enforces the shape.
+export const musicQualityProfiles = pgTable(
+  'music_quality_profiles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    qualities: jsonb('qualities').notNull(),
+    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.name)],
+);
+
 // Music module library tables (M6, issue #40). Lidarr-parity hierarchy:
 // artists anchor albums, albums anchor tracks. MusicBrainz MBIDs are the
 // provider keys from the metadata integration (#39) and stay null until a
@@ -310,6 +330,13 @@ export const musicArtists = pgTable(
     // Artist folder on disk; assigned later from the root-folder mapping
     // (issue #22). Null until the artist has a home.
     path: text('path'),
+    // Quality profile (issue #41); null → the default profile. Lidarr
+    // assigns profiles per artist, so the FK lives here rather than on
+    // albums or tracks. Deleting a profile nulls this (set null), falling
+    // the artist back to the default.
+    qualityProfileId: uuid('quality_profile_id').references(() => musicQualityProfiles.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [unique().on(table.artistMbid)],

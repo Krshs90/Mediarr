@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MusicFileQuality } from '@mediarr/shared';
 import { runMusicImport } from './engine.js';
 import type { MusicImportItemRow, MusicImportStore } from './store.js';
 
@@ -26,6 +27,7 @@ interface FakeState {
     trackNumber: number;
     title: string;
     durationMs: number | null;
+    quality: MusicFileQuality | null;
     mediaItemId: string;
     filePath: string;
   }>;
@@ -108,6 +110,7 @@ describe('runMusicImport — attribution', () => {
         trackNumber: 1,
         title: 'Love Me Do',
         durationMs: 14_400,
+        quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
         mediaItemId: 'mi-1',
         filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Love Me Do.mp3',
       },
@@ -119,6 +122,7 @@ describe('runMusicImport — attribution', () => {
       albumsCreated: 1,
       albumsMatched: 0,
       tracksWritten: 1,
+      tracksGraded: 1,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -369,6 +373,7 @@ describe('runMusicImport — durations and summary', () => {
       albumsCreated: 0,
       albumsMatched: 0,
       tracksWritten: 0,
+      tracksGraded: 0,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: null,
@@ -385,5 +390,52 @@ describe('runMusicImport — durations and summary', () => {
     const summary = await runMusicImport(store);
 
     expect(summary.parseSuccessRate).toBe(0.5);
+  });
+});
+
+describe('runMusicImport — quality (issue #41)', () => {
+  it('grades tracks from the file extension', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/01 - Song.flac', episodeNumber: 1 }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes[0]?.quality).toEqual({
+      format: 'flac',
+      bitrateKbps: null,
+      gradedFrom: 'filename',
+    });
+    expect(summary.tracksGraded).toBe(1);
+  });
+
+  it('records an explicit bitrate token in the grade', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/01 - Song 320kbps.mp3', episodeNumber: 1 }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.writes[0]?.quality).toEqual({
+      format: 'mp3',
+      bitrateKbps: 320,
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('never guesses quality for unknown extensions — the item is still attributed', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/01 - Song.xyz', episodeNumber: 1 }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes[0]?.quality).toBeNull();
+    expect(summary.tracksGraded).toBe(0);
+    expect(summary.tracksWritten).toBe(1);
+    expect(summary.parseSuccessRate).toBe(1);
   });
 });

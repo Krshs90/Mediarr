@@ -21,7 +21,9 @@ import {
 import {
   createMusicImportStore,
   createMusicModule,
+  createMusicRegradeStore,
   runMusicImport,
+  runMusicRegrade,
 } from '@mediarr/module-music';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
@@ -31,11 +33,13 @@ import { createRedisSessionStore } from './auth/sessions.js';
 import {
   bootstrapAdminUser,
   bootstrapDefaultMovieQualityProfile,
+  bootstrapDefaultMusicQualityProfile,
   bootstrapDefaultQualityProfile,
 } from './db/bootstrap.js';
 import { createModuleRegistry } from './modules/registry.js';
 import { createQualityProfileStore } from './quality-profiles/store.js';
 import { createMovieQualityProfileStore } from './movie-quality-profiles/store.js';
+import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
 import { createFilenameAttributionStore } from './filename-attribution/store.js';
 import { createApp } from './app.js';
 import {
@@ -76,9 +80,10 @@ async function main(): Promise<void> {
 
   await bootstrapAdminUser(db, config, logger);
   await bootstrapDefaultQualityProfile(createQualityProfileStore(db), logger);
-  // Each module seeds its own default "Any" profile (#109, #37); the two
-  // tables are independent, so both run unconditionally.
+  // Each module seeds its own default "Any" profile (#109, #37, #41); the
+  // tables are independent, so all run unconditionally.
   await bootstrapDefaultMovieQualityProfile(createMovieQualityProfileStore(db), logger);
+  await bootstrapDefaultMusicQualityProfile(createMusicQualityProfileStore(db), logger);
 
   const connection = connectionOptionsFromUrl(config.redisUrl);
   const queue = createQueue(connection);
@@ -154,6 +159,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.movieRegrade]: async () => {
       const summary = await runMovieRegrade(createMovieRegradeStore(db));
       logger.info(summary, 'Movie re-grade completed');
+    },
+    [JOB_NAMES.musicRegrade]: async () => {
+      const summary = await runMusicRegrade(createMusicRegradeStore(db));
+      logger.info(summary, 'Music re-grade completed');
     },
     [JOB_NAMES.tvMetadataRefresh]: async () => {
       const result = await runTvMetadataRefreshJob(createTvRefreshStore(db), tmdbProvider);

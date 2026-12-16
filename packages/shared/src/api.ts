@@ -275,6 +275,54 @@ export const MOVIE_FILE_QUALITY = QUALITY.extend({
 export type MovieFileQuality = z.infer<typeof MOVIE_FILE_QUALITY>;
 
 /**
+ * Music quality model (M6, issue #41) — format-based grading with NO
+ * resolution concept, the music half of the quality vocabulary. Same
+ * contract as the video catalog above (#109): static, code-managed
+ * (no DB rows, no definition CRUD), array order is the preference order
+ * best first, and grading compares against it. Lossless formats rank
+ * above lossy ones; within lossy formats v1 ranks by FORMAT only —
+ * bitrateKbps is recorded when explicitly parseable but is not a
+ * ranking input (filenames rarely carry it, and a guess is never made).
+ */
+export const MUSIC_QUALITY_FORMATS = [
+  'flac',
+  'alac',
+  'wav',
+  'aiff',
+  'mp3',
+  'aac',
+  'ogg',
+  'opus',
+] as const;
+
+/** The formats treated as lossless — a ranking/UI label, never guessed for unknowns. */
+export const MUSIC_LOSSLESS_FORMATS = ['flac', 'alac', 'wav', 'aiff'] as const;
+
+export const MUSIC_QUALITY = z.object({
+  format: z.enum(MUSIC_QUALITY_FORMATS),
+});
+export type MusicQuality = z.infer<typeof MUSIC_QUALITY>;
+
+/** Every catalog format, best first — the seeded "Any" profile's list. */
+export function allMusicQualities(): MusicQuality[] {
+  return MUSIC_QUALITY_FORMATS.map((format) => ({ format }));
+}
+
+/** True for lossless formats; unknown formats are not lossless. */
+export function isLosslessMusicFormat(format: string): boolean {
+  return (MUSIC_LOSSLESS_FORMATS as readonly string[]).includes(format);
+}
+
+/** The graded file quality stored in music_tracks.quality (contract from #41). */
+export const MUSIC_FILE_QUALITY = MUSIC_QUALITY.extend({
+  /** Explicitly parsed bitrate in kbps; null when absent — never guessed. */
+  bitrateKbps: z.number().int().positive().nullable(),
+  /** How the quality was determined; filename extension for now (#41). */
+  gradedFrom: z.literal('filename'),
+});
+export type MusicFileQuality = z.infer<typeof MUSIC_FILE_QUALITY>;
+
+/**
  * A tracked movie (M5, issue #35). Movies are flat: the row carries the
  * provider key (null until matched, issue #34), the monitoring flag, and
  * the file state the TV module spreads across episode rows.
@@ -707,6 +755,41 @@ export const MOVIE_PROFILE_REQUEST = z.object({
 export type MovieProfileRequest = z.infer<typeof MOVIE_PROFILE_REQUEST>;
 
 /**
+ * Music quality profile (M6, issue #41) — the music counterpart of the
+ * movie profile (#37) on a parallel table: a format allow-list instead
+ * of resolution/source, same preference-order and cutoff semantics.
+ */
+export const MUSIC_QUALITY_PROFILE_REQUEST = z.object({
+  name: z.string().trim().min(1).max(100),
+  /** Non-empty allow-list; duplicate formats are rejected. */
+  qualities: z.array(MUSIC_QUALITY).min(1),
+  upgradeAllowed: z.boolean(),
+});
+export type MusicQualityProfileRequest = z.infer<typeof MUSIC_QUALITY_PROFILE_REQUEST>;
+
+export const MUSIC_QUALITY_PROFILE_DTO = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The seeded default ("Any"); protected from deletion. */
+  isDefault: z.boolean(),
+  qualities: z.array(MUSIC_QUALITY),
+  upgradeAllowed: z.boolean(),
+  createdAt: z.string(),
+});
+export type MusicQualityProfileDto = z.infer<typeof MUSIC_QUALITY_PROFILE_DTO>;
+
+/**
+ * Artist→profile assignment; null resets the artist to the default
+ * profile. Lidarr assigns quality profiles per artist (an artist's whole
+ * library shares one profile), so the music assignment lives on the
+ * artist — unlike movies, where it lives on the movie.
+ */
+export const MUSIC_PROFILE_REQUEST = z.object({
+  profileId: z.uuid().nullable(),
+});
+export type MusicProfileRequest = z.infer<typeof MUSIC_PROFILE_REQUEST>;
+
+/**
  * Episode naming (issue #111). One global format template renders the
  * target filename for tracked episodes; the placeholder vocabulary below
  * is the contract — the format validator rejects any `{...}` token not
@@ -876,6 +959,67 @@ export const MOVIE_NAMING_PREVIEW_DTO = z.object({
 export type MovieNamingPreviewDto = z.infer<typeof MOVIE_NAMING_PREVIEW_DTO>;
 
 /**
+ * Music naming (M6, issue #41). One global format template renders the
+ * target track filename; the vocabulary mirrors the episode/movie ones
+ * with music data. Config + preview only: actual file renaming is M10 —
+ * and so is inserting the album-directory level a real layout needs
+ * (the preview shows the artist folder, like the other modules show the
+ * entity folder).
+ */
+export const MUSIC_NAMING_PLACEHOLDERS = [
+  '{artist}',
+  '{album}',
+  '{year}',
+  '{track:00}',
+  '{title}',
+] as const;
+
+/** Kodi-library-like default; reads fall back to it until the first PUT stores one. */
+export const MUSIC_NAMING_DEFAULT_FORMAT = '{artist} - {album} - {track:00} - {title}';
+
+export const MUSIC_NAMING_FORMAT_MAX_LENGTH = 200;
+
+export type MusicNamingFormatParse = NamingFormatParse;
+
+export function parseMusicNamingFormat(value: unknown): MusicNamingFormatParse {
+  return parseNamingFormat(value, MUSIC_NAMING_PLACEHOLDERS, MUSIC_NAMING_FORMAT_MAX_LENGTH);
+}
+
+export const MUSIC_NAMING_REQUEST = z.object({
+  format: z.string().trim().min(1),
+});
+export type MusicNamingRequest = z.infer<typeof MUSIC_NAMING_REQUEST>;
+
+export const MUSIC_NAMING_DTO = z.object({
+  format: z.string(),
+});
+export type MusicNamingDto = z.infer<typeof MUSIC_NAMING_DTO>;
+
+export const MUSIC_NAMING_PREVIEW_REQUEST = z.object({
+  trackId: z.uuid(),
+  /**
+   * Optional format override so the settings UI can preview an
+   * in-progress edit live (mirrors issues #112/#37); the service
+   * validates it exactly like a stored format. Omitted → the stored
+   * format renders.
+   */
+  format: z.string().optional(),
+});
+export type MusicNamingPreviewRequest = z.infer<typeof MUSIC_NAMING_PREVIEW_REQUEST>;
+
+/**
+ * Preview render of a tracked track. `path` is the artist folder prefix
+ * when the artist has one assigned, null otherwise — an unassigned artist
+ * previews as the bare filename with no directory.
+ */
+export const MUSIC_NAMING_PREVIEW_DTO = z.object({
+  trackId: z.string(),
+  fileName: z.string(),
+  path: z.string().nullable(),
+});
+export type MusicNamingPreviewDto = z.infer<typeof MUSIC_NAMING_PREVIEW_DTO>;
+
+/**
  * Filename→series attribution opt-in (issue #98): when a media-server
  * episode item carries no parent series, derive the series title from
  * the filename prefix before the episode token. Default off — without
@@ -1031,6 +1175,8 @@ export const MUSIC_ARTIST_DTO = z.object({
   monitored: z.boolean(),
   /** Artist folder on disk; null until a root folder assigns one. */
   path: z.string().nullable(),
+  /** Quality profile (issue #41); null → the default profile. */
+  qualityProfileId: z.string().nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
 });
@@ -1048,8 +1194,12 @@ export const MUSIC_ALBUM_DTO = z.object({
   monitored: z.boolean(),
   /** Synced media-server item this album is matched to (issue #160), if any. */
   mediaItemId: z.string().nullable(),
-  /** Quality slot; shape lands with music quality profiles (issue #41). */
-  quality: z.unknown().nullable(),
+  /**
+   * Quality slot (MUSIC_FILE_QUALITY, issue #41). Albums carry no grade
+   * of their own in v1 — tracks are the files — so this stays null and
+   * is typed for the slot's contract, never-guessed like every producer.
+   */
+  quality: MUSIC_FILE_QUALITY.nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
 });
@@ -1069,10 +1219,27 @@ export const MUSIC_TRACK_DTO = z.object({
   /** Synced media-server item this track is matched to (issue #160), if any. */
   mediaItemId: z.string().nullable(),
   filePath: z.string().nullable(),
-  /** Quality slot; shape lands with music quality profiles (issue #41). */
-  quality: z.unknown().nullable(),
+  /**
+   * Graded file quality (MUSIC_FILE_QUALITY, issue #41); null until the
+   * file is imported or re-graded. Typed since #41: every producer parses
+   * it never-guessed before serializing.
+   */
+  quality: MUSIC_FILE_QUALITY.nullable(),
 });
 export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
+
+/**
+ * Wanted list (issue #41): tracks whose stored grade ranks below their
+ * artist's EFFECTIVE profile cutoff (assigned profile, else the seeded
+ * default) and upgrades are allowed. Candidates come from the stored
+ * filename grade, never guessed — ungraded tracks are absent. The
+ * movie-shaped `missing` half (monitored albums with no file) has no
+ * music counterpart in this slice.
+ */
+export const MUSIC_WANTED_RESPONSE_DTO = z.object({
+  upgradeCandidates: z.array(MUSIC_TRACK_DTO),
+});
+export type MusicWantedResponse = z.infer<typeof MUSIC_WANTED_RESPONSE_DTO>;
 
 /**
  * A MusicBrainz artist search hit (M6, issue #39). MusicBrainz search

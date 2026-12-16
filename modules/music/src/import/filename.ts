@@ -21,6 +21,8 @@
  * ever guessed across fields.
  */
 
+import type { MusicFileQuality } from '@mediarr/shared';
+
 export interface MusicPathParse {
   artist: string | null;
   album: string | null;
@@ -28,6 +30,56 @@ export interface MusicPathParse {
   albumYear: number | null;
   /** Track position from a leading number token; null when absent. */
   trackNumber: number | null;
+}
+
+/**
+ * Quality grading (issue #41) — the music half of the filename rules:
+ * the file EXTENSION maps to the shared format vocabulary, and an
+ * explicit "NNNkbps" token records the bitrate. Anything else is null:
+ * an unknown extension is never guessed into a format, and a bitrate is
+ * never inferred from surrounding numbers (years and track positions are
+ * not bitrates).
+ */
+
+/**
+ * Extension → catalog format. `.m4a` maps to aac: the container's
+ * conventional payload (Apple's ALAC-in-m4a is rare and indistinguishable
+ * from the extension alone — mapping it would be a guess).
+ */
+const FORMAT_BY_EXTENSION: Record<string, MusicFileQuality['format']> = {
+  flac: 'flac',
+  alac: 'alac',
+  m4a: 'aac',
+  wav: 'wav',
+  aiff: 'aiff',
+  aif: 'aiff',
+  mp3: 'mp3',
+  aac: 'aac',
+  ogg: 'ogg',
+  oga: 'ogg',
+  opus: 'opus',
+};
+
+/** An explicit bitrate token ("320kbps", "192 kbps") — the only source. */
+const KBPS_TOKEN = /(\d{2,4})\s*kbps/i;
+
+export function parseMusicQuality(filePath: string): MusicFileQuality | null {
+  const segments = splitPath(filePath);
+  const fileName = segments[segments.length - 1] ?? '';
+  const dot = fileName.lastIndexOf('.');
+  if (dot <= 0) {
+    return null;
+  }
+  const extension = fileName.slice(dot + 1).toLowerCase();
+  // eslint-disable-next-line security/detect-object-injection -- FORMAT_BY_EXTENSION is a static code-managed map; an unknown extension yields undefined and is rejected
+  const format = FORMAT_BY_EXTENSION[extension];
+  if (format === undefined) {
+    return null;
+  }
+  const baseName = fileName.slice(0, dot);
+  const kbps = KBPS_TOKEN.exec(baseName);
+  const bitrateKbps = kbps !== null ? Number(kbps[1]) : null;
+  return { format, bitrateKbps, gradedFrom: 'filename' };
 }
 
 function splitPath(path: string): string[] {

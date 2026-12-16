@@ -23,6 +23,16 @@ import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
+import { createMusicRegradeTrigger, musicRegradeRoutes } from './music-regrade/routes.js';
+import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
+import { createMusicQualityProfileService } from './music-quality-profiles/service.js';
+import {
+  musicProfileRoutes,
+  musicQualityProfileRoutes,
+} from './music-quality-profiles/routes.js';
+import { createMusicNamingStore } from './music-naming/store.js';
+import { createMusicNamingService } from './music-naming/service.js';
+import { musicNamingRoutes } from './music-naming/routes.js';
 import {
   createMoviesMetadataRefreshTrigger,
   moviesMetadataRefreshRoutes,
@@ -209,6 +219,49 @@ export function createApp(deps: AppDeps): Express {
   // TV/movie imports — admin-only with the same 202 + job-id trigger shape
   // and fixed dedupe jobId.
   app.use(`${API_PREFIX}/music`, requireAuthMiddleware, requireAdmin, musicImportRoutes({ triggerImport: createMusicImportTrigger(deps.enqueueJob) }));
+  // Music quality profiles (issue #41): admin-only, mirroring the movie
+  // profile management (#37). The seeded default ("Any") is protected
+  // from deletion; artist assignment lives under /music with the other
+  // music config (Lidarr assigns profiles per artist).
+  const musicQualityProfileService = createMusicQualityProfileService({
+    store: createMusicQualityProfileStore(deps.db),
+    // Profile edits, removals and artist reassignments sweep the library
+    // (#41); same fixed dedupe id as the manual trigger.
+    triggerRegrade: createMusicRegradeTrigger(deps.enqueueJob),
+  });
+  app.use(
+    `${API_PREFIX}/music-quality-profiles`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicQualityProfileRoutes({ service: musicQualityProfileService }),
+  );
+  app.use(
+    `${API_PREFIX}/music`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicProfileRoutes({ service: musicQualityProfileService }),
+  );
+  // Music re-grade (issue #41): re-parses stored track qualities across
+  // the library. Admin-only with the same 202 + job-id trigger shape;
+  // profile edits enqueue the same job best-effort (see the
+  // music-quality-profiles service).
+  app.use(
+    `${API_PREFIX}/music`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicRegradeRoutes({ triggerRegrade: createMusicRegradeTrigger(deps.enqueueJob) }),
+  );
+  // Music naming (issue #41): settings-level music configuration and its
+  // preview — admin-only like the rest of the /music config surface.
+  // Preview renders only; actual file renaming executes in M10.
+  app.use(
+    `${API_PREFIX}/music/naming`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicNamingRoutes({
+      service: createMusicNamingService({ store: createMusicNamingStore(deps.db) }),
+    }),
+  );
   // Movie metadata refresh (issue #36): same 202 + job-id trigger shape as
   // the TV refresh (#103), admin-only. Without a TMDB API key the endpoint
   // answers 503 instead of queueing a no-op.
