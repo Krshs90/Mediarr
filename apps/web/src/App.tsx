@@ -9,6 +9,9 @@ import Tv from './pages/Tv';
 import TvSeriesDetail from './pages/TvSeriesDetail';
 import Movies from './pages/Movies';
 import MovieDetail from './pages/MovieDetail';
+import Music from './pages/Music';
+import ArtistDetail from './pages/ArtistDetail';
+import AlbumDetail from './pages/AlbumDetail';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -16,10 +19,9 @@ const queryClient = new QueryClient({
   },
 });
 
-// TV (issue #104) and Movies (issue #38) have real pages; the rest stay
-// roadmap stubs until their milestones land.
+// TV (issue #104), Movies (issue #38) and Music (issue #42) have real
+// pages; the rest stay roadmap stubs until their milestones land.
 const MODULE_ROUTES = [
-  { path: 'music', name: 'Music', milestone: 'M6' },
   { path: 'books', name: 'Books', milestone: 'M7' },
   { path: 'games', name: 'Games', milestone: 'M8' },
 ];
@@ -43,6 +45,9 @@ export default function App() {
               <Route path="tv/series/:id" element={<TvSeriesDetail />} />
               <Route path="movies" element={<Movies />} />
               <Route path="movies/:id" element={<MovieDetail />} />
+              <Route path="music" element={<Music />} />
+              <Route path="music/artists/:id" element={<ArtistDetail />} />
+              <Route path="music/albums/:id" element={<AlbumDetail />} />
               {MODULE_ROUTES.map((mod) => (
                 <Route
                   key={mod.path}

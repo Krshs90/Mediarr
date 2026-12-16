@@ -9,10 +9,15 @@ import {
   MOVIE_NAMING_DEFAULT_FORMAT,
   MOVIE_NAMING_FORMAT_MAX_LENGTH,
   MOVIE_NAMING_PLACEHOLDERS,
+  MUSIC_NAMING_DEFAULT_FORMAT,
+  MUSIC_NAMING_FORMAT_MAX_LENGTH,
+  MUSIC_NAMING_PLACEHOLDERS,
   ROOT_FOLDER_MODULE,
+  allMusicQualities,
   allQualities,
   parseEpisodeNamingFormat,
   parseMovieNamingFormat,
+  parseMusicNamingFormat,
 } from '@mediarr/shared';
 import type {
   EpisodeNamingFormatParse,
@@ -28,6 +33,11 @@ import type {
   MediaServerRequest,
   MediaServerTestResult,
   MediaServerType,
+  MusicNamingFormatParse,
+  MusicNamingPreviewDto,
+  MusicQuality,
+  MusicQualityProfileDto,
+  MusicQualityProfileRequest,
   MovieNamingFormatParse,
   MovieNamingPreviewDto,
   MovieQualityProfileDto,
@@ -38,6 +48,7 @@ import type {
   TvQuality,
   TvQualityProfileDto,
 } from '@mediarr/shared';
+import { musicFormatLabel } from './music-helpers';
 import { qualityBadgeText } from './tv-helpers';
 
 const TYPE_LABEL: Record<MediaServerType, string> = { plex: 'Plex', jellyfin: 'Jellyfin' };
@@ -401,6 +412,82 @@ export function movieNamingErrorText(error: unknown): string {
   return 'Something went wrong.';
 }
 
+/**
+ * Client-side text for a music format validation failure (issue #42) — the
+ * same shared parser over the music vocabulary ({artist}, {album}, {year},
+ * {track:00}, {title}).
+ */
+export function musicNamingFormatIssueText(issue: MusicNamingFormatParse): string | null {
+  return issue.ok
+    ? null
+    : formatIssueMessage(
+        issue.reason,
+        issue.unknown,
+        MUSIC_NAMING_FORMAT_MAX_LENGTH,
+        MUSIC_NAMING_PLACEHOLDERS,
+      );
+}
+
+/** Maps the music-naming API codes (#42); invalid_format carries the parse reason. */
+export function musicNamingErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { error?: string; reason?: string; unknown?: string[] } | null;
+    if (body?.error === 'invalid_format') {
+      const reason = body.reason;
+      if (reason === 'empty' || reason === 'too_long' || reason === 'unknown_placeholder') {
+        return formatIssueMessage(
+          reason,
+          body.unknown,
+          MUSIC_NAMING_FORMAT_MAX_LENGTH,
+          MUSIC_NAMING_PLACEHOLDERS,
+        );
+      }
+      return 'That format is not valid.';
+    }
+    switch (body?.error) {
+      case 'track_not_found':
+        return 'That track is no longer tracked.';
+      case 'invalid_request':
+        return 'Check the format.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/**
+ * Maps the music quality-profile API codes (#41/#42) — the same static
+ * codes the TV/movie profile mappers cover, with music wording: the
+ * allow-list holds FORMATS, not resolution/source pairs.
+ */
+export function musicQualityProfileErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'duplicate_quality':
+        return 'That format is already in the list — each format can appear only once.';
+      case 'empty_qualities':
+        return 'A profile needs at least one allowed format.';
+      case 'name_conflict':
+        return 'Another profile already uses that name.';
+      case 'default_protected':
+        return 'The default profile cannot be deleted.';
+      case 'not_found':
+        return 'That profile no longer exists.';
+      case 'artist_not_found':
+        return 'That artist is no longer tracked.';
+      case 'unknown_profile':
+        return 'That profile no longer exists.';
+      case 'invalid_request':
+        return 'Check the inputs — names are 1-100 characters and the format list is not empty.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
 /** Maps the filename-attribution API codes (issue #120). */
 export function filenameAttributionErrorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -434,6 +521,45 @@ export function removeQuality(list: TvQuality[], quality: TvQuality): TvQuality[
 
 /** Reorders the allow-list one slot up/down; out-of-range moves are no-ops. */
 export function moveQuality(list: TvQuality[], index: number, direction: -1 | 1): TvQuality[] {
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= list.length) {
+    return list;
+  }
+  const next = [...list];
+  const moved = next.splice(index, 1)[0];
+  if (moved === undefined) {
+    return list;
+  }
+  next.splice(target, 0, moved);
+  return next;
+}
+
+/** Catalog identity for a music format — the allow-list editor's dedupe key. */
+export function musicQualityKey(quality: MusicQuality): string {
+  return quality.format;
+}
+
+/** Appends a catalog format to the ordered allow-list; duplicates are ignored. */
+export function musicAddQuality(
+  list: MusicQuality[],
+  quality: MusicQuality,
+): MusicQuality[] {
+  return list.some((existing) => musicQualityKey(existing) === musicQualityKey(quality))
+    ? list
+    : [...list, quality];
+}
+
+/** Removes one format from the allow-list by its catalog format. */
+export function musicRemoveQuality(list: MusicQuality[], quality: MusicQuality): MusicQuality[] {
+  return list.filter((existing) => musicQualityKey(existing) !== musicQualityKey(quality));
+}
+
+/** Reorders the music allow-list one slot up/down; out-of-range moves are no-ops. */
+export function musicMoveQuality(
+  list: MusicQuality[],
+  index: number,
+  direction: -1 | 1,
+): MusicQuality[] {
   const target = index + direction;
   if (index < 0 || target < 0 || target >= list.length) {
     return list;
@@ -551,6 +677,27 @@ export default function Settings() {
           <MovieNamingManager />
         ) : (
           <p className="text-sm text-zinc-400">Only admins can configure movie naming.</p>
+        )}
+      </section>
+
+      {/* Music config (issue #42): the music counterparts of the movie
+          profile and naming sections above — parallel managers over the
+          music API surface (#41), sharing the pure naming helpers. */}
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Music quality profiles</h2>
+        {isAdmin ? (
+          <MusicQualityProfilesManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage music quality profiles.</p>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Music naming</h2>
+        {isAdmin ? (
+          <MusicNamingManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can configure music naming.</p>
         )}
       </section>
 
@@ -2920,6 +3067,487 @@ function MovieNamingManager() {
           type="button"
           className={secondaryButtonClass}
           onClick={() => updateFormat(MOVIE_NAMING_DEFAULT_FORMAT)}
+        >
+          Reset to default
+        </button>
+      </div>
+    </div>
+  );
+}
+/**
+ * Music quality-profile management (issue #42): the music counterpart of
+ * MovieQualityProfilesManager above — same allow-list editor over the
+ * music API surface (#41), with the FORMAT vocabulary instead of
+ * resolution/source pairs. The seeded default ("Any") is protected from
+ * deletion; the artist detail's picker shares the ['music-quality-profiles']
+ * cache key.
+ */
+function MusicQualityProfilesManager() {
+  const queryClient = useQueryClient();
+  const profiles = useQuery({
+    queryKey: ['music-quality-profiles'],
+    queryFn: api.musicQualityProfiles,
+  });
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<MusicQualityProfileDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMusicQualityProfile(id),
+  });
+
+  function closeForm() {
+    setShowForm(false);
+    setEditing(null);
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        A profile is an ordered allow-list of formats. Import grading
+        compares each track against the profile assigned to its artist.
+      </p>
+      {profiles.isError && (
+        <p className="text-sm text-red-400">{musicQualityProfileErrorText(profiles.error)}</p>
+      )}
+
+      <ul className="space-y-2">
+        {profiles.data?.map((profile) => (
+          <li
+            key={profile.id}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-zinc-100">{profile.name}</span>
+                {profile.isDefault && (
+                  <span className="rounded-full bg-indigo-950 px-2 py-0.5 text-xs text-indigo-300">
+                    default
+                  </span>
+                )}
+                {profile.upgradeAllowed && (
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                    upgrades allowed
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  onClick={() => {
+                    setActionError(null);
+                    setShowForm(false);
+                    setEditing(profile);
+                  }}
+                >
+                  Edit
+                </button>
+                {!profile.isDefault && (
+                  <button
+                    type="button"
+                    className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      setActionError(null);
+                      deleteMutation.mutate(profile.id, {
+                        onSuccess: () =>
+                          queryClient.invalidateQueries({
+                            queryKey: ['music-quality-profiles'],
+                          }),
+                        onError: (error) => setActionError(musicQualityProfileErrorText(error)),
+                      });
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {profile.qualities.map((quality) => (
+                <li
+                  key={musicQualityKey(quality)}
+                  className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300"
+                >
+                  {musicFormatLabel(quality.format)}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
+
+      {showForm || editing ? (
+        <MusicQualityProfileForm
+          initial={editing}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
+      ) : (
+        <button
+          type="button"
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          onClick={() => {
+            setActionError(null);
+            setShowForm(true);
+          }}
+        >
+          Add music quality profile
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MusicQualityProfileForm({
+  initial,
+  onSaved,
+  onCancel,
+}: {
+  initial: MusicQualityProfileDto | null;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(initial?.name ?? '');
+  const [qualities, setQualities] = useState<MusicQuality[]>(initial?.qualities ?? []);
+  const [upgradeAllowed, setUpgradeAllowed] = useState(initial?.upgradeAllowed ?? true);
+  const [error, setError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: (body: MusicQualityProfileRequest) =>
+      initial
+        ? api.updateMusicQualityProfile(initial.id, body)
+        : api.createMusicQualityProfile(body),
+  });
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    saveMutation.mutate(
+      { name, qualities, upgradeAllowed },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: ['music-quality-profiles'] });
+          onSaved();
+        },
+        onError: (err) => setError(musicQualityProfileErrorText(err)),
+      },
+    );
+  }
+
+  const selected = new Set(qualities.map(musicQualityKey));
+  const available = allMusicQualities().filter(
+    (quality) => !selected.has(musicQualityKey(quality)),
+  );
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+    >
+      <h3 className="text-sm font-semibold text-zinc-200">
+        {initial ? `Edit ${initial.name}` : 'Add music quality profile'}
+      </h3>
+
+      <div>
+        <label htmlFor="music-profile-name" className={labelClass}>
+          Name
+        </label>
+        <input
+          id="music-profile-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+          maxLength={100}
+          className={inputClass}
+        />
+      </div>
+
+      <div>
+        <span className={labelClass}>Allowed formats — best first</span>
+        {qualities.length === 0 ? (
+          <p className="text-sm text-amber-400">
+            Add at least one format — grading needs a non-empty allow-list.
+          </p>
+        ) : (
+          <ol className="space-y-1">
+            {qualities.map((quality, index) => {
+              const label = musicFormatLabel(quality.format);
+              return (
+                <li
+                  key={musicQualityKey(quality)}
+                  className="flex items-center justify-between gap-2 rounded-md bg-zinc-800/60 px-3 py-1.5"
+                >
+                  <span className="text-sm text-zinc-200">{label}</span>
+                  <span className="flex gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} up`}
+                      disabled={index === 0}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => musicMoveQuality(list, index, -1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} down`}
+                      disabled={index === qualities.length - 1}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => musicMoveQuality(list, index, 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${label}`}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => musicRemoveQuality(list, quality))}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {available.map((quality) => (
+            <button
+              key={musicQualityKey(quality)}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => setQualities((list) => musicAddQuality(list, quality))}
+            >
+              + {musicFormatLabel(quality.format)}
+            </button>
+          ))}
+          {available.length === 0 && (
+            <span className="text-xs text-zinc-500">Every catalog format is allowed.</span>
+          )}
+        </div>
+      </div>
+
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={upgradeAllowed}
+          onChange={(event) => setUpgradeAllowed(event.target.checked)}
+          className="size-4 accent-indigo-500"
+        />
+        Allow automatic upgrades within the list
+      </label>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+
+      <div className="flex gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={saveMutation.isPending || qualities.length === 0}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save
+        </button>
+        <button type="button" className={secondaryButtonClass} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Music-naming config + live preview (issue #42): the music counterpart of
+ * MovieNamingManager above, over the {artist}/{album}/{year}/{track:00}/
+ * {title} vocabulary (#41). The preview renders against the first tracked
+ * track — reached through the artist/album detail chain, since the grid
+ * only carries artists — and the debounce, format-override and
+ * dirty-state mechanics mirror #112 exactly.
+ */
+function MusicNamingManager() {
+  const queryClient = useQueryClient();
+  const naming = useQuery({ queryKey: ['music-naming'], queryFn: api.musicNaming });
+  // The preview needs a tracked track to render against; walk the first
+  // artist → first album → first track chain through the detail reads.
+  const library = useQuery({ queryKey: ['music', 'library'], queryFn: api.musicLibrary });
+  const firstArtistId = library.data?.artists[0]?.id ?? null;
+  const previewTrack = useQuery({
+    queryKey: ['music', 'naming-preview-track', firstArtistId],
+    queryFn: async () => {
+      if (firstArtistId === null) {
+        return null;
+      }
+      const artist = await api.musicArtistDetail(firstArtistId);
+      const album = artist.albums[0];
+      if (album === undefined) {
+        return null;
+      }
+      const albumDetail = await api.musicAlbumDetail(album.id);
+      return albumDetail.tracks[0] ?? null;
+    },
+    enabled: firstArtistId !== null,
+  });
+  const [editedFormat, setEditedFormat] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [preview, setPreview] = useState<MusicNamingPreviewDto | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const storedFormat = naming.data?.format ?? '';
+  // null until the first edit: the editor shows the stored (or default)
+  // format and diverges only when the user types.
+  const effectiveFormat = editedFormat ?? storedFormat;
+  const parsed = parseMusicNamingFormat(effectiveFormat);
+  const previewFormat = parsed.ok ? parsed.format : null;
+  const previewTrackId = previewTrack.data?.id ?? null;
+
+  const saveMutation = useMutation({ mutationFn: api.setMusicNaming });
+
+  // Live preview: a debounced server-side render of the in-progress format
+  // through the format override, so the client never re-implements the
+  // renderer. Invalid formats skip the call — the inline validation below
+  // already explains why.
+  useEffect(() => {
+    if (previewTrackId === null || previewFormat === null) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      api.previewMusicNaming(previewTrackId, previewFormat).then(
+        (result) => {
+          if (active) {
+            setPreview(result);
+            setPreviewError(null);
+          }
+        },
+        (err: unknown) => {
+          if (active) {
+            setPreview(null);
+            setPreviewError(musicNamingErrorText(err));
+          }
+        },
+      );
+    }, NAMING_PREVIEW_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [previewTrackId, previewFormat]);
+
+  function updateFormat(next: string) {
+    setEditedFormat(next);
+    setSaved(false);
+  }
+
+  function handleSave() {
+    if (!parsed.ok) {
+      return;
+    }
+    setError(null);
+    setSaved(false);
+    saveMutation.mutate(parsed.format, {
+      onSuccess: () => {
+        setSaved(true);
+        queryClient.invalidateQueries({ queryKey: ['music-naming'] });
+      },
+      onError: (err) => setError(musicNamingErrorText(err)),
+    });
+  }
+
+  const dirty = parsed.ok && parsed.format !== storedFormat;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        The filename template for tracked tracks. This configures and previews
+        only — renaming files on disk executes in M10.
+      </p>
+      {naming.isError && (
+        <p className="text-sm text-red-400">{musicNamingErrorText(naming.error)}</p>
+      )}
+
+      <div>
+        <label htmlFor="music-naming-format" className={labelClass}>
+          Format
+        </label>
+        <input
+          id="music-naming-format"
+          value={effectiveFormat}
+          onChange={(event) => updateFormat(event.target.value)}
+          maxLength={MUSIC_NAMING_FORMAT_MAX_LENGTH}
+          spellCheck={false}
+          className={`${inputClass} font-mono`}
+        />
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {MUSIC_NAMING_PLACEHOLDERS.map((token) => (
+            <button
+              key={token}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => updateFormat(`${effectiveFormat}${token}`)}
+            >
+              {token}
+            </button>
+          ))}
+        </div>
+        {editedFormat !== null && !parsed.ok && (
+          <p className="mt-1.5 text-sm text-amber-400">
+            {musicNamingFormatIssueText(parsed) ?? 'That format is not valid.'}
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+          Live preview
+        </p>
+        {previewTrackId === null ? (
+          <p className="text-sm text-zinc-500">
+            {library.isLoading || previewTrack.isPending
+              ? 'Loading a tracked track…'
+              : 'No tracked tracks yet — import the music library to see a live preview.'}
+          </p>
+        ) : preview !== null ? (
+          <div className="space-y-1">
+            <p className="break-all font-mono text-sm text-zinc-200">
+              {preview.path ?? preview.fileName}
+            </p>
+            {preview.path === null && (
+              <p className="text-xs text-zinc-500">
+                The artist has no folder assigned — it previews as the bare filename.
+              </p>
+            )}
+          </div>
+        ) : previewError !== null ? (
+          <p className="text-sm text-red-400">{previewError}</p>
+        ) : (
+          <p className="text-sm text-zinc-500">Rendering…</p>
+        )}
+      </div>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+      {saved && <p className="text-sm text-emerald-400">Format saved.</p>}
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={!dirty || saveMutation.isPending}
+          onClick={handleSave}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save format
+        </button>
+        <button
+          type="button"
+          className={secondaryButtonClass}
+          onClick={() => updateFormat(MUSIC_NAMING_DEFAULT_FORMAT)}
         >
           Reset to default
         </button>

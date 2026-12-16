@@ -19,6 +19,8 @@ function track(overrides: Partial<MusicTrackCandidateRow> = {}): MusicTrackCandi
     filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Love Me Do.mp3',
     quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
     artistQualityProfileId: null,
+    artistName: 'The Beatles',
+    albumTitle: 'Please Please Me',
     ...overrides,
   };
 }

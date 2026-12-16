@@ -7,6 +7,9 @@ import type { ModuleContext } from '@mediarr/module-api';
 import type { MusicMetadataProvider } from './metadata/types.js';
 import { MusicMetadataError } from './metadata/types.js';
 import type {
+  MusicAlbumLibraryRow,
+  MusicAlbumTrackRow,
+  MusicArtistLibraryRow,
   MusicLibraryStore,
   MusicQualityProfileRow,
   MusicTrackCandidateRow,
@@ -34,6 +37,74 @@ function fakeProvider(overrides: Partial<MusicMetadataProvider> = {}): MusicMeta
 const ARTIST_MBID = 'b10bbbfc-cf9e-42e4-be9e-49eafdd54694';
 const GROUP_MBID = 'f705d323-0008-45e0-b631-f41f3e7189de';
 const RELEASE_MBID = '4d5b1d6f-9d3a-4d31-8d5e-31a5b8f0c2b1';
+const ARTIST_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+const ALBUM_ID = 'f6e5d4c3-b2a1-4978-8675-4321fedcba98';
+
+// Full-store fake with vi.fn stubs — the library interface grew with the
+// #42 reads, so tests feed the rows they need (upgradeCandidates/profiles)
+// or override the read methods they assert on directly.
+function fakeLibraryStore(
+  options: {
+    upgradeCandidates?: MusicTrackCandidateRow[];
+    profiles?: MusicQualityProfileRow[];
+  } & Partial<MusicLibraryStore> = {},
+): MusicLibraryStore {
+  return {
+    listUpgradeCandidateTracks: vi.fn(async () => options.upgradeCandidates ?? []),
+    listQualityProfiles: vi.fn(async () => options.profiles ?? []),
+    listArtists: vi.fn(async () => [] as MusicArtistLibraryRow[]),
+    getArtistWithAlbums: vi.fn(async () => null),
+    getAlbumWithTracks: vi.fn(async () => null),
+    ...options,
+  };
+}
+
+function artistRow(overrides: Partial<MusicArtistLibraryRow> = {}): MusicArtistLibraryRow {
+  return {
+    id: ARTIST_ID,
+    artistMbid: ARTIST_MBID,
+    name: 'The Beatels',
+    sortName: 'Beatels, The',
+    monitored: true,
+    path: null,
+    qualityProfileId: null,
+    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function albumRow(overrides: Partial<MusicAlbumLibraryRow> = {}): MusicAlbumLibraryRow {
+  return {
+    id: ALBUM_ID,
+    artistId: ARTIST_ID,
+    title: 'Please Please Me',
+    releaseMbid: RELEASE_MBID,
+    releaseGroupId: GROUP_MBID,
+    year: 1963,
+    monitored: true,
+    mediaItemId: 'mi-1',
+    // Albums carry no grade of their own (v1) — the slot stays null.
+    quality: null,
+    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function trackRow(overrides: Partial<MusicAlbumTrackRow> = {}): MusicAlbumTrackRow {
+  return {
+    id: 'track-1',
+    albumId: ALBUM_ID,
+    discNumber: 1,
+    trackNumber: 1,
+    title: 'Love Me Do',
+    durationMs: 124_000,
+    isrc: null,
+    mediaItemId: 'mi-2',
+    filePath: '/data/media/music/album/01 - Love Me Do.flac',
+    quality: { format: 'flac', bitrateKbps: null, gradedFrom: 'filename' },
+    ...overrides,
+  };
+}
 
 const ARTIST = {
   artistMbid: ARTIST_MBID,
@@ -264,16 +335,9 @@ describe('music metadata routes with a provider', () => {
 });
 
 describe('GET /wanted (issue #41)', () => {
-  function fakeLibraryStore(rows: MusicTrackCandidateRow[], profiles: MusicQualityProfileRow[]): MusicLibraryStore {
-    return {
-      listUpgradeCandidateTracks: vi.fn(async () => rows),
-      listQualityProfiles: vi.fn(async () => profiles),
-    };
-  }
-
   it('answers with the selected upgrade candidates as track DTOs', async () => {
-    const store = fakeLibraryStore(
-      [
+    const store = fakeLibraryStore({
+      upgradeCandidates: [
         {
           id: 'track-1',
           albumId: 'album-1',
@@ -286,9 +350,11 @@ describe('GET /wanted (issue #41)', () => {
           filePath: '/data/media/music/album/01 - Love Me Do.mp3',
           quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
           artistQualityProfileId: null,
+          artistName: 'The Beatels',
+          albumTitle: 'Please Please Me',
         },
       ],
-      [
+      profiles: [
         {
           id: 'qp-1',
           name: 'Any',
@@ -298,7 +364,7 @@ describe('GET /wanted (issue #41)', () => {
           createdAt: new Date('2026-12-15T00:00:00.000Z'),
         },
       ],
-    );
+    });
     const url = await mount(
       createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
     );
@@ -318,6 +384,8 @@ describe('GET /wanted (issue #41)', () => {
           mediaItemId: 'mi-1',
           filePath: '/data/media/music/album/01 - Love Me Do.mp3',
           quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
+          artistName: 'The Beatels',
+          albumTitle: 'Please Please Me',
         },
       ],
     });
@@ -327,12 +395,244 @@ describe('GET /wanted (issue #41)', () => {
     const url = await mount(
       createMusicModule({
         metadataProvider: fakeProvider(),
-        libraryStore: fakeLibraryStore([], []),
+        libraryStore: fakeLibraryStore(),
       }).createRouter(stubCtx),
     );
 
     const res = await fetch(`${url}/wanted`);
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ upgradeCandidates: [] });
+  });
+});
+
+describe('GET /library (issue #42)', () => {
+  it('answers with the artist grid as DTOs', async () => {
+    const store = fakeLibraryStore({ listArtists: vi.fn(async () => [artistRow()]) });
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      artists: [
+        {
+          id: ARTIST_ID,
+          artistMbid: ARTIST_MBID,
+          name: 'The Beatels',
+          sortName: 'Beatels, The',
+          monitored: true,
+          path: null,
+          qualityProfileId: null,
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+  });
+
+  it('answers with an empty list when no artists are tracked', async () => {
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ artists: [] });
+  });
+});
+
+describe('GET /library/:artistId (issue #42)', () => {
+  it('answers with the artist and its albums', async () => {
+    const store = fakeLibraryStore({
+      getArtistWithAlbums: vi.fn(async () => ({ artist: artistRow(), albums: [albumRow()] })),
+    });
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library/${ARTIST_ID}`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      artist: {
+        id: ARTIST_ID,
+        artistMbid: ARTIST_MBID,
+        name: 'The Beatels',
+        sortName: 'Beatels, The',
+        monitored: true,
+        path: null,
+        qualityProfileId: null,
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      albums: [
+        {
+          id: ALBUM_ID,
+          artistId: ARTIST_ID,
+          title: 'Please Please Me',
+          releaseMbid: RELEASE_MBID,
+          releaseGroupId: GROUP_MBID,
+          year: 1963,
+          monitored: true,
+          mediaItemId: 'mi-1',
+          quality: null,
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+    expect(store.getArtistWithAlbums).toHaveBeenCalledWith(ARTIST_ID);
+  });
+
+  it('answers 404 not_found for an absent artist', async () => {
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/library/${ARTIST_ID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects a non-uuid artist id with 400 invalid_artist_id', async () => {
+    const store = fakeLibraryStore();
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_artist_id' });
+    expect(store.getArtistWithAlbums).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /albums/:albumId (issue #42)', () => {
+  it('answers with the album and its tracks, serializing the quality slot', async () => {
+    const store = fakeLibraryStore({
+      getAlbumWithTracks: vi.fn(async () => ({
+        album: albumRow(),
+        tracks: [trackRow(), trackRow({ id: 'track-2', trackNumber: null, quality: 'garbage' })],
+      })),
+    });
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/albums/${ALBUM_ID}`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      album: {
+        id: ALBUM_ID,
+        artistId: ARTIST_ID,
+        title: 'Please Please Me',
+        releaseMbid: RELEASE_MBID,
+        releaseGroupId: GROUP_MBID,
+        year: 1963,
+        monitored: true,
+        mediaItemId: 'mi-1',
+        quality: null,
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      tracks: [
+        {
+          id: 'track-1',
+          albumId: ALBUM_ID,
+          discNumber: 1,
+          trackNumber: 1,
+          title: 'Love Me Do',
+          durationMs: 124_000,
+          isrc: null,
+          mediaItemId: 'mi-2',
+          filePath: '/data/media/music/album/01 - Love Me Do.flac',
+          quality: { format: 'flac', bitrateKbps: null, gradedFrom: 'filename' },
+        },
+        {
+          id: 'track-2',
+          albumId: ALBUM_ID,
+          discNumber: 1,
+          trackNumber: null,
+          title: 'Love Me Do',
+          durationMs: 124_000,
+          isrc: null,
+          mediaItemId: 'mi-2',
+          filePath: '/data/media/music/album/01 - Love Me Do.flac',
+          // The unvalidatable jsonb slot renders as ungraded, never garbage.
+          quality: null,
+        },
+      ],
+    });
+    expect(store.getAlbumWithTracks).toHaveBeenCalledWith(ALBUM_ID);
+  });
+
+  it('answers 404 not_found for an absent album', async () => {
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/albums/${ALBUM_ID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects a non-uuid album id with 400 invalid_album_id', async () => {
+    const store = fakeLibraryStore();
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/albums/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_album_id' });
+    expect(store.getAlbumWithTracks).not.toHaveBeenCalled();
+  });
+});
+
+describe('music release search (issue #42)', () => {
+  function ctxWithIndexerSearch(search: { search: (query: { query: string; mediaType: string; limit?: number }) => Promise<unknown> }): ModuleContext {
+    return { ...stubCtx, indexerSearch: search } as ModuleContext;
+  }
+
+  it('answers 503 indexer_search_unavailable without the capability wired', async () => {
+    const url = await mount(createMusicModule().createRouter(stubCtx));
+
+    const res = await fetch(`${url}/releases/search?q=the beatels`);
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({ error: 'indexer_search_unavailable' });
+  });
+
+  it('routes the query at mediaType "music" and passes the response through', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createMusicModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    const res = await fetch(`${url}/releases/search?q=%20the%20beatels%20&limit=25`);
+    expect(res.status).toBe(200);
+    expect(search).toHaveBeenCalledWith({
+      query: 'the beatels',
+      mediaType: 'music',
+      limit: 25,
+    });
+    await expect(res.json()).resolves.toEqual({ results: [], errors: [] });
+  });
+
+  it('rejects missing, empty and oversized queries with 400 invalid_query', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createMusicModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    for (const q of ['', '   ', `x`.repeat(201)]) {
+      const res = await fetch(`${url}/releases/search?q=${encodeURIComponent(q)}`);
+      expect(res.status, JSON.stringify(q)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+    }
+    const missing = await fetch(`${url}/releases/search`);
+    expect(missing.status).toBe(400);
+    expect(search).not.toHaveBeenCalled();
   });
 });

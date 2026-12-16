@@ -15,6 +15,14 @@ import type {
   MediaServerRequest,
   MediaServerTestResult,
   ModuleDto,
+  MusicAlbumDetailDto,
+  MusicLibraryDetailDto,
+  MusicLibraryListResponse,
+  MusicNamingDto,
+  MusicNamingPreviewDto,
+  MusicQualityProfileDto,
+  MusicQualityProfileRequest,
+  MusicWantedResponse,
   MovieLibraryDetailDto,
   MovieLibraryListResponse,
   MovieMetadataSearchHit,
@@ -253,6 +261,73 @@ export const api = {
     request<MovieNamingPreviewDto>('/api/v1/movies/naming/preview', {
       method: 'POST',
       body: JSON.stringify(format === undefined ? { movieId } : { movieId, format }),
+    }),
+  // Music library (issue #42): the artist grid, the artist/album detail
+  // reads and the wanted list on the module router — user-scoped like the
+  // TV and movies reads. Release search goes through the module router at
+  // mediaType 'music'; the shared category map (#42) decides which indexer
+  // categories contribute. Grabbing lives with M10 (#161) — for now a
+  // release offers its download link like the other modules' panels.
+  musicLibrary: () => request<MusicLibraryListResponse>('/api/v1/modules/music/library'),
+  musicArtistDetail: (artistId: string) =>
+    request<MusicLibraryDetailDto>(
+      `/api/v1/modules/music/library/${encodeURIComponent(artistId)}`,
+    ),
+  musicAlbumDetail: (albumId: string) =>
+    request<MusicAlbumDetailDto>(`/api/v1/modules/music/albums/${encodeURIComponent(albumId)}`),
+  musicWanted: () => request<MusicWantedResponse>('/api/v1/modules/music/wanted'),
+  musicReleasesSearch: (q: string, limit?: number) =>
+    request<IndexerSearchResponse>(
+      `/api/v1/modules/music/releases/search?q=${encodeURIComponent(q)}` +
+        (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // Music management (issue #42): admin-only mutations under /api/v1/music.
+  // The monitored toggles cover artists and albums (Lidarr monitors at both
+  // levels); music has no manual-identify flow — MBID matching happens
+  // during library import (#160).
+  setArtistMonitored: (artistId: string, monitored: boolean) =>
+    request<{ artistId: string; monitored: boolean }>(
+      `/api/v1/music/artists/${encodeURIComponent(artistId)}/monitored`,
+      { method: 'PUT', body: JSON.stringify({ monitored }) },
+    ),
+  setAlbumMonitored: (albumId: string, monitored: boolean) =>
+    request<{ albumId: string; monitored: boolean }>(
+      `/api/v1/music/albums/${encodeURIComponent(albumId)}/monitored`,
+      { method: 'PUT', body: JSON.stringify({ monitored }) },
+    ),
+  // A null profileId resets the artist to the seeded default profile; the
+  // assignment re-grades the library server-side (#41).
+  setArtistQualityProfile: (artistId: string, profileId: string | null) =>
+    request<{ artistId: string; profileId: string | null }>(
+      `/api/v1/music/${encodeURIComponent(artistId)}/quality-profile`,
+      { method: 'PUT', body: JSON.stringify({ profileId }) },
+    ),
+  // Music quality profiles (issue #41) + music naming (issue #41): the
+  // settings sections for both land with issue #42. The music naming
+  // preview accepts an in-progress format override like the movie one.
+  musicQualityProfiles: () => request<MusicQualityProfileDto[]>('/api/v1/music-quality-profiles'),
+  createMusicQualityProfile: (body: MusicQualityProfileRequest) =>
+    request<MusicQualityProfileDto>('/api/v1/music-quality-profiles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMusicQualityProfile: (id: string, body: MusicQualityProfileRequest) =>
+    request<MusicQualityProfileDto>(`/api/v1/music-quality-profiles/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteMusicQualityProfile: (id: string) =>
+    request<void>(`/api/v1/music-quality-profiles/${id}`, { method: 'DELETE' }),
+  musicNaming: () => request<MusicNamingDto>('/api/v1/music/naming'),
+  setMusicNaming: (format: string) =>
+    request<MusicNamingDto>('/api/v1/music/naming', {
+      method: 'PUT',
+      body: JSON.stringify({ format }),
+    }),
+  previewMusicNaming: (trackId: string, format?: string) =>
+    request<MusicNamingPreviewDto>('/api/v1/music/naming/preview', {
+      method: 'POST',
+      body: JSON.stringify(format === undefined ? { trackId } : { trackId, format }),
     }),
   // Quality profiles (issue #109) + episode naming (issue #111); the settings
   // UI for both lands with issue #112. The preview accepts an in-progress

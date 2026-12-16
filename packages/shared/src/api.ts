@@ -790,6 +790,16 @@ export const MUSIC_PROFILE_REQUEST = z.object({
 export type MusicProfileRequest = z.infer<typeof MUSIC_PROFILE_REQUEST>;
 
 /**
+ * Admin monitored-toggle request for artists and albums (issue #42) — the
+ * music counterpart of MOVIE_MONITORED_REQUEST, one shape serving both
+ * entities (Lidarr monitors at both levels).
+ */
+export const MUSIC_MONITORED_REQUEST = z.object({
+  monitored: z.boolean(),
+});
+export type MusicMonitoredRequest = z.infer<typeof MUSIC_MONITORED_REQUEST>;
+
+/**
  * Episode naming (issue #111). One global format template renders the
  * target filename for tracked episodes; the placeholder vocabulary below
  * is the contract — the format validator rejects any `{...}` token not
@@ -1125,15 +1135,17 @@ export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
  * follow the standard Newznab/Torznab category scheme — the two public
  * references agree: 5000 TV root + 5030 TV/SD + 5040 TV/HD for the TV
  * module, 2000 Movies root + 2040 Movies/HD + 2050 Movies/Blu-Ray for
- * movies (issue #38) — the root plus the categories covering the modern
- * quality catalog. The search service intersects these with each indexer's
- * configured categories; an indexer whose configuration doesn't overlap
- * carries no such content and is skipped. Music/books/games join with
- * their modules (M6+).
+ * movies (issue #38), 3000 Audio root + 3010 Audio/MP3 + 3040
+ * Audio/Lossless for music (issue #42) — the root plus the categories
+ * covering the modern quality catalog. The search service intersects these
+ * with each indexer's configured categories; an indexer whose configuration
+ * doesn't overlap carries no such content and is skipped. Books/games join
+ * with their modules (M7+); music audiobooks (3030) stay out until M11.
  */
 export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {
   tv: [5000, 5030, 5040],
   movies: [2000, 2040, 2050],
+  music: [3000, 3010, 3040],
 };
 
 export const INDEXER_SEARCH_REQUEST = z.object({
@@ -1229,6 +1241,40 @@ export const MUSIC_TRACK_DTO = z.object({
 export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
 
 /**
+ * Library views (issue #42): the artist grid the Music page consumes and
+ * the artist/album detail reads behind it. Cover art isn't persisted yet
+ * (#160 deferred it), so the grid renders from the artist row alone.
+ */
+export const MUSIC_LIBRARY_LIST_RESPONSE_DTO = z.object({
+  artists: z.array(MUSIC_ARTIST_DTO),
+});
+export type MusicLibraryListResponse = z.infer<typeof MUSIC_LIBRARY_LIST_RESPONSE_DTO>;
+
+export const MUSIC_LIBRARY_DETAIL_DTO = z.object({
+  artist: MUSIC_ARTIST_DTO,
+  albums: z.array(MUSIC_ALBUM_DTO),
+});
+export type MusicLibraryDetailDto = z.infer<typeof MUSIC_LIBRARY_DETAIL_DTO>;
+
+export const MUSIC_ALBUM_DETAIL_DTO = z.object({
+  album: MUSIC_ALBUM_DTO,
+  tracks: z.array(MUSIC_TRACK_DTO),
+});
+export type MusicAlbumDetailDto = z.infer<typeof MUSIC_ALBUM_DETAIL_DTO>;
+
+/**
+ * A wanted-list row with its hierarchy context (issue #42): track fields
+ * plus the artist/album names. Track titles are nullable and meaningless
+ * without context, so the UI renders rows from these fields — the JSON is
+ * a superset of MUSIC_TRACK_DTO, the #41 fields unchanged.
+ */
+export const MUSIC_WANTED_TRACK_DTO = MUSIC_TRACK_DTO.extend({
+  artistName: z.string(),
+  albumTitle: z.string(),
+});
+export type MusicWantedTrackDto = z.infer<typeof MUSIC_WANTED_TRACK_DTO>;
+
+/**
  * Wanted list (issue #41): tracks whose stored grade ranks below their
  * artist's EFFECTIVE profile cutoff (assigned profile, else the seeded
  * default) and upgrades are allowed. Candidates come from the stored
@@ -1237,7 +1283,7 @@ export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
  * music counterpart in this slice.
  */
 export const MUSIC_WANTED_RESPONSE_DTO = z.object({
-  upgradeCandidates: z.array(MUSIC_TRACK_DTO),
+  upgradeCandidates: z.array(MUSIC_WANTED_TRACK_DTO),
 });
 export type MusicWantedResponse = z.infer<typeof MUSIC_WANTED_RESPONSE_DTO>;
 

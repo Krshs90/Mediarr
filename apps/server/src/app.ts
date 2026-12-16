@@ -33,6 +33,9 @@ import {
 import { createMusicNamingStore } from './music-naming/store.js';
 import { createMusicNamingService } from './music-naming/service.js';
 import { musicNamingRoutes } from './music-naming/routes.js';
+import { createMusicManagementStore } from './music-management/store.js';
+import { createMusicManagementService } from './music-management/service.js';
+import { musicManagementRoutes } from './music-management/routes.js';
 import {
   createMoviesMetadataRefreshTrigger,
   moviesMetadataRefreshRoutes,
@@ -240,6 +243,20 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     requireAdmin,
     musicProfileRoutes({ service: musicQualityProfileService }),
+  );
+  // Music-library management (issue #42): the artist and album monitored
+  // toggles — admin-only like the rest of the /music config surface; the
+  // user-scoped reads live on the module router
+  // (GET /api/v1/modules/music/library). Music has no manual-identify
+  // flow (contrast movieManagementRoutes): MBID matching happens during
+  // library import (#160).
+  app.use(
+    `${API_PREFIX}/music`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicManagementRoutes({
+      service: createMusicManagementService({ store: createMusicManagementStore(deps.db) }),
+    }),
   );
   // Music re-grade (issue #41): re-parses stored track qualities across
   // the library. Admin-only with the same 202 + job-id trigger shape;
