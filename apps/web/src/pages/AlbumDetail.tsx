@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MusicAlbumDetailDto } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { posterInitial } from '../lib/media-helpers';
+import { ArtworkImage } from '../components/ArtworkImage';
 import {
   formatTrackDuration,
   musicManagementErrorText,
@@ -119,12 +119,12 @@ function AlbumDetailBody({
               detail.album.monitored ? '' : 'opacity-60'
             }`}
           >
-            <div
-              className="flex aspect-square items-center justify-center bg-zinc-800/60 text-5xl font-bold text-zinc-600"
-              aria-hidden="true"
-            >
-              {posterInitial(detail.album.title)}
-            </div>
+            <ArtworkImage
+              src={detail.album.artworkUrl}
+              name={detail.album.title}
+              fallbackClassName="flex aspect-square items-center justify-center bg-zinc-800/60 text-5xl font-bold text-zinc-600"
+              imageClassName="aspect-square w-full object-cover"
+            />
           </div>
 
           <div className="min-w-0 flex-1 space-y-3">

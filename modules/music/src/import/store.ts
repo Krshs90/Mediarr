@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MusicFileQuality } from '@mediarr/shared';
 
@@ -16,6 +16,19 @@ export interface MusicImportItemRow {
   year: number | null;
   /** Walker details (issue #86 contract); `details` is jsonb, so unknown. */
   details: Record<string, unknown> | null;
+}
+
+/**
+ * A synced artist/album container item (issue #172). The walkers sync
+ * every item under a library, so Jellyfin's musicartist/musicalbum rows
+ * arrive here with their folder path (and their provider ids) — the
+ * engine links tracked rows to them by path prefix instead of titles.
+ */
+export interface MusicContainerItemRow {
+  id: string;
+  contentType: 'musicartist' | 'musicalbum';
+  /** Walker-reported folder path; null when the server reports none. */
+  filePath: string | null;
 }
 
 export interface MusicArtistRow {
@@ -47,6 +60,18 @@ export interface MusicTrackWrite {
 export interface MusicImportStore {
   /** Every audio item under libraries mapped to the 'music' module. */
   listMusicAudioItems(): Promise<MusicImportItemRow[]>;
+  /**
+   * Every artist/album container item under the same libraries (issue
+   * #172) — the artwork/media-item link targets the import engine reads.
+   */
+  listMusicContainerItems(): Promise<MusicContainerItemRow[]>;
+  /**
+   * Links an artist to its synced media-server item, only when unlinked
+   * (set-when-null); resolves true when THIS call wrote the link.
+   */
+  linkArtistMediaItem(artistId: string, mediaItemId: string): Promise<boolean>;
+  /** Set-when-null album link; resolves true when THIS call wrote it. */
+  linkAlbumMediaItem(albumId: string, mediaItemId: string): Promise<boolean>;
   findArtistByMbid(artistMbid: string): Promise<MusicArtistRow | null>;
   findArtistByName(name: string): Promise<MusicArtistRow | null>;
   createArtist(row: { name: string; artistMbid: string | null }): Promise<MusicArtistRow>;
@@ -90,6 +115,55 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
         year: row.year,
         details: (row.details ?? null) as Record<string, unknown> | null,
       }));
+    },
+
+    async listMusicContainerItems() {
+      const rows = await db
+        .select({
+          id: schema.mediaItems.id,
+          contentType: schema.mediaItems.contentType,
+          details: schema.mediaItems.details,
+        })
+        .from(schema.mediaItems)
+        .innerJoin(
+          schema.mediaLibraries,
+          and(
+            eq(schema.mediaItems.mediaLibraryId, schema.mediaLibraries.id),
+            eq(schema.mediaLibraries.moduleId, 'music'),
+          ),
+        )
+        // The inArray filter guarantees the value set; drizzle still types
+        // contentType as the raw column type.
+        .where(inArray(schema.mediaItems.contentType, ['musicartist', 'musicalbum']));
+      return rows.map((row) => {
+        const details = (row.details ?? null) as Record<string, unknown> | null;
+        const rawPath = details === null ? null : details.filePath;
+        return {
+          id: row.id,
+          contentType: row.contentType as 'musicartist' | 'musicalbum',
+          filePath: typeof rawPath === 'string' && rawPath.length > 0 ? rawPath : null,
+        };
+      });
+    },
+
+    async linkArtistMediaItem(artistId, mediaItemId) {
+      const updated = await db
+        .update(schema.musicArtists)
+        .set({ mediaItemId })
+        .where(
+          and(eq(schema.musicArtists.id, artistId), isNull(schema.musicArtists.mediaItemId)),
+        )
+        .returning({ id: schema.musicArtists.id });
+      return updated.length > 0;
+    },
+
+    async linkAlbumMediaItem(albumId, mediaItemId) {
+      const updated = await db
+        .update(schema.musicAlbums)
+        .set({ mediaItemId })
+        .where(and(eq(schema.musicAlbums.id, albumId), isNull(schema.musicAlbums.mediaItemId)))
+        .returning({ id: schema.musicAlbums.id });
+      return updated.length > 0;
     },
 
     async findArtistByMbid(artistMbid) {

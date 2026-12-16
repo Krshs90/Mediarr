@@ -4,6 +4,15 @@ export const API_PREFIX = '/api/v1';
 export const SESSION_COOKIE = 'mediarr_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 
+/**
+ * The authenticated media-server artwork proxy path for a synced media item
+ * (issue #172). The server registers the route; producers emit this URL on
+ * DTOs so web and server can never drift on the route shape.
+ */
+export function mediaItemArtworkPath(mediaItemId: string): string {
+  return `${API_PREFIX}/media-servers/items/${mediaItemId}/artwork`;
+}
+
 export const USER_ROLE = z.enum(['admin', 'user']);
 
 export const HEALTH_RESPONSE = z.object({
@@ -1189,6 +1198,12 @@ export const MUSIC_ARTIST_DTO = z.object({
   path: z.string().nullable(),
   /** Quality profile (issue #41); null → the default profile. */
   qualityProfileId: z.string().nullable(),
+  /**
+   * Proxied artwork URL (mediaItemArtworkPath, issue #172) — present only
+   * when the artist is linked to a synced media-server item that carries an
+   * image. Null rows render the initial tile.
+   */
+  artworkUrl: z.string().nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
 });
@@ -1206,6 +1221,12 @@ export const MUSIC_ALBUM_DTO = z.object({
   monitored: z.boolean(),
   /** Synced media-server item this album is matched to (issue #160), if any. */
   mediaItemId: z.string().nullable(),
+  /**
+   * Proxied artwork URL (mediaItemArtworkPath, issue #172) — present only
+   * when the album's linked media-server item carries an image. Null rows
+   * render the initial tile.
+   */
+  artworkUrl: z.string().nullable(),
   /**
    * Quality slot (MUSIC_FILE_QUALITY, issue #41). Albums carry no grade
    * of their own in v1 — tracks are the files — so this stays null and
@@ -1242,8 +1263,10 @@ export type MusicTrackDto = z.infer<typeof MUSIC_TRACK_DTO>;
 
 /**
  * Library views (issue #42): the artist grid the Music page consumes and
- * the artist/album detail reads behind it. Cover art isn't persisted yet
- * (#160 deferred it), so the grid renders from the artist row alone.
+ * the artist/album detail reads behind it. Artwork rides along on the
+ * artist/album DTOs (issue #172): the server computes `artworkUrl` from
+ * the row's linked media-server item, so the grid renders art without any
+ * client-side derivation.
  */
 export const MUSIC_LIBRARY_LIST_RESPONSE_DTO = z.object({
   artists: z.array(MUSIC_ARTIST_DTO),

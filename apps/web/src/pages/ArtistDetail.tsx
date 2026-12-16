@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MusicAlbumDto, MusicLibraryDetailDto } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { posterInitial } from '../lib/media-helpers';
+import { ArtworkImage } from '../components/ArtworkImage';
 import { musicManagementErrorText } from './music-helpers';
 import { ReleaseSearchPanel } from './ReleaseSearchPanel';
 
@@ -102,12 +102,12 @@ function ArtistDetailBody({
               detail.artist.monitored ? '' : 'opacity-60'
             }`}
           >
-            <div
-              className="flex aspect-square items-center justify-center bg-zinc-800/60 text-5xl font-bold text-zinc-600"
-              aria-hidden="true"
-            >
-              {posterInitial(detail.artist.name)}
-            </div>
+            <ArtworkImage
+              src={detail.artist.artworkUrl}
+              name={detail.artist.name}
+              fallbackClassName="flex aspect-square items-center justify-center bg-zinc-800/60 text-5xl font-bold text-zinc-600"
+              imageClassName="aspect-square w-full object-cover"
+            />
           </div>
 
           <div className="min-w-0 flex-1 space-y-3">
