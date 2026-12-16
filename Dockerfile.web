@@ -13,6 +13,7 @@ COPY packages/queue/package.json packages/queue/
 COPY modules/tv/package.json modules/tv/
 COPY modules/movies/package.json modules/movies/
 COPY modules/music/package.json modules/music/
+COPY modules/books/package.json modules/books/
 RUN npm ci
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared

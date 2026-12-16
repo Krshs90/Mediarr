@@ -416,6 +416,85 @@ export const musicTracks = pgTable(
   ],
 );
 
+// Books module library tables (M7, issue #44). Readarr-parity hierarchy:
+// authors anchor books, books anchor editions/files. OpenLibrary keys are
+// the provider keys from the metadata integration (#43) and stay null
+// until a row is matched; the unique indexes tolerate many nulls, so
+// unmatched rows coexist (same convention as music_artists.artistMbid).
+export const bookAuthors = pgTable(
+  'book_authors',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    // OpenLibrary author key — the bare OLID (e.g. "OL1A") without the
+    // "/authors/" URL prefix; null until matched (#43/#175).
+    authorKey: text('author_key'),
+    name: text('name').notNull(),
+    sortName: text('sort_name'),
+    monitored: boolean('monitored').notNull().default(true),
+    // Author folder on disk; assigned later from the root-folder mapping
+    // (issue #22). Null until the author has a home.
+    path: text('path'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.authorKey)],
+);
+
+export const bookBooks = pgTable(
+  'book_books',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    authorId: uuid('author_id')
+      .notNull()
+      .references(() => bookAuthors.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    // OpenLibrary work key (bare OLID ending in W); groups the editions
+    // of one book. Null until matched (#43/#175).
+    workKey: text('work_key'),
+    year: integer('year'),
+    monitored: boolean('monitored').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.workKey), index().on(table.authorId)],
+);
+
+export const bookEditions = pgTable(
+  'book_editions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => bookBooks.id, { onDelete: 'cascade' }),
+    // OpenLibrary edition key (bare OLID ending in M — the /books/
+    // endpoint). Null until matched (#43/#175).
+    editionKey: text('edition_key'),
+    // ISBNs identifying the edition. Not unique: reprints and dirty data
+    // repeat ISBNs, so dedup is the import engine's job (same rationale
+    // as music_tracks.isrc).
+    isbn10: text('isbn_10'),
+    isbn13: text('isbn_13'),
+    // File format ('epub', 'pdf', …); free text until book quality
+    // profiles (issue #45) define the graded vocabulary.
+    format: text('format'),
+    // Set when the edition file is matched to a synced media-server item
+    // (issue #175); cleared again when the item goes away.
+    mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {
+      onDelete: 'set null',
+    }),
+    filePath: text('file_path'),
+    // Quality placeholder (jsonb) until issue #45 defines its shape —
+    // books grade on format, not resolution, same convention as
+    // tv_episodes.quality / movies.quality / music_tracks.quality.
+    quality: jsonb('quality'),
+  },
+  (table) => [
+    unique().on(table.editionKey),
+    index().on(table.bookId),
+    index().on(table.isbn10),
+    index().on(table.isbn13),
+    index().on(table.mediaItemId),
+  ],
+);
+
 // Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
 // service (#78). The API key is AES-256-GCM ciphertext (see
 // apps/server/src/lib/crypto.ts); `categories` is a jsonb array of

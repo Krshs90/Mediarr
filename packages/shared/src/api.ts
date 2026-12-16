@@ -1420,6 +1420,137 @@ export const MUSIC_RELEASE_METADATA = z.object({
 });
 export type MusicReleaseMetadata = z.infer<typeof MUSIC_RELEASE_METADATA>;
 
+/**
+ * A tracked book author (M7, issue #44). Authors anchor the Readarr-parity
+ * book/edition hierarchy; authorKey is the OpenLibrary provider key (#43),
+ * null until the author is matched.
+ */
+export const BOOK_AUTHOR_DTO = z.object({
+  id: z.string(),
+  /** OpenLibrary author key (bare OLID); null until matched. */
+  authorKey: z.string().nullable(),
+  name: z.string(),
+  sortName: z.string().nullable(),
+  monitored: z.boolean(),
+  /** Author folder on disk; null until a root folder assigns one. */
+  path: z.string().nullable(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type BookAuthorDto = z.infer<typeof BOOK_AUTHOR_DTO>;
+
+/** A tracked book (M7, issue #44); hangs off an author. */
+export const BOOK_DTO = z.object({
+  id: z.string(),
+  authorId: z.string(),
+  title: z.string(),
+  /** OpenLibrary work key; groups the editions of one book. */
+  workKey: z.string().nullable(),
+  year: z.number().nullable(),
+  monitored: z.boolean(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type BookDto = z.infer<typeof BOOK_DTO>;
+
+/** A tracked book edition/file (M7, issue #44); hangs off a book. */
+export const BOOK_EDITION_DTO = z.object({
+  id: z.string(),
+  bookId: z.string(),
+  /** OpenLibrary edition key; null until matched. */
+  editionKey: z.string().nullable(),
+  isbn10: z.string().nullable(),
+  isbn13: z.string().nullable(),
+  /** File format ('epub', 'pdf', …); free text until issue #45. */
+  format: z.string().nullable(),
+  /** Synced media-server item this file is matched to (issue #175), if any. */
+  mediaItemId: z.string().nullable(),
+  filePath: z.string().nullable(),
+  /** Quality slot; shape lands with book quality profiles (issue #45). */
+  quality: z.unknown().nullable(),
+});
+export type BookEditionDto = z.infer<typeof BOOK_EDITION_DTO>;
+
+/**
+ * A book search hit from OpenLibrary (M7, issue #43). Search answers with
+ * works and editions alike; exactly one of workKey/editionKey is set per
+ * hit (bare OLIDs, same convention as the library tables). Author names
+ * and the first-publish year come from the search index; coverImageUrl is
+ * built from the hit's cover id and null when OpenLibrary has no art.
+ */
+export const BOOK_METADATA_SEARCH_HIT = z.object({
+  workKey: z.string().nullable(),
+  editionKey: z.string().nullable(),
+  title: z.string(),
+  /** Empty when the index carries no author names — never invented. */
+  authorNames: z.array(z.string()),
+  firstPublishYear: z.number().int().nullable(),
+  coverImageUrl: z.string().nullable(),
+});
+export type BookMetadataSearchHit = z.infer<typeof BOOK_METADATA_SEARCH_HIT>;
+
+/** One work under an author's bibliography (M7, issue #43). */
+export const BOOK_AUTHOR_WORK_REF = z.object({
+  workKey: z.string(),
+  title: z.string(),
+  coverImageUrl: z.string().nullable(),
+});
+export type BookAuthorWorkRef = z.infer<typeof BOOK_AUTHOR_WORK_REF>;
+
+/**
+ * Full author details from OpenLibrary (M7, issue #43). Birth/death dates
+ * are passed through as OpenLibrary stores them ("3 January 1892") —
+ * free-form strings, never normalized or guessed, same posture as
+ * MusicMetadata.beginDate. `works` is the first page of the bibliography
+ * (the provider caps it; pagination is a later slice's concern).
+ */
+export const BOOK_AUTHOR_METADATA = z.object({
+  authorKey: z.string(),
+  name: z.string(),
+  personalName: z.string().nullable(),
+  alternateNames: z.array(z.string()),
+  birthDate: z.string().nullable(),
+  deathDate: z.string().nullable(),
+  works: z.array(BOOK_AUTHOR_WORK_REF),
+});
+export type BookAuthorMetadata = z.infer<typeof BOOK_AUTHOR_METADATA>;
+
+/**
+ * Work-level details from OpenLibrary (M7, issue #43). A work groups the
+ * editions of one book; author references are keys only (the work record
+ * carries no author names — resolving them would cost one call per author,
+ * same posture as MusicMetadataReleaseRef).
+ */
+export const BOOK_WORK_METADATA = z.object({
+  workKey: z.string(),
+  title: z.string(),
+  /** Parsed from OpenLibrary's free-form first-publish date; null when absent. */
+  firstPublishYear: z.number().int().nullable(),
+  coverImageUrl: z.string().nullable(),
+  authors: z.array(z.object({ authorKey: z.string() })),
+});
+export type BookWorkMetadata = z.infer<typeof BOOK_WORK_METADATA>;
+
+/**
+ * Edition-level details from OpenLibrary (M7, issue #43). An edition is
+ * one physical/publishing record (an ISBN); ISBN lists are passed through
+ * as stored. publishDate is the free-form string OpenLibrary stores
+ * ("2012", "1964"), never normalized.
+ */
+export const BOOK_EDITION_METADATA = z.object({
+  editionKey: z.string(),
+  title: z.string(),
+  publishDate: z.string().nullable(),
+  publishers: z.array(z.string()),
+  isbn10: z.array(z.string()),
+  isbn13: z.array(z.string()),
+  coverImageUrl: z.string().nullable(),
+  /** The work this edition belongs to; null when the record omits it. */
+  workKey: z.string().nullable(),
+  authors: z.array(z.object({ authorKey: z.string() })),
+});
+export type BookEditionMetadata = z.infer<typeof BOOK_EDITION_METADATA>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),

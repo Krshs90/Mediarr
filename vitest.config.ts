@@ -11,6 +11,7 @@ const alias = {
   '@mediarr/module-tv': src('./modules/tv/src/index.ts'),
   '@mediarr/module-movies': src('./modules/movies/src/index.ts'),
   '@mediarr/module-music': src('./modules/music/src/index.ts'),
+  '@mediarr/module-books': src('./modules/books/src/index.ts'),
 };
 
 export default defineConfig({
