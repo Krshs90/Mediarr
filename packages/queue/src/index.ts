@@ -14,6 +14,7 @@ export const JOB_NAMES = {
   movieImport: 'movie.import',
   movieMetadataRefresh: 'movie.metadata-refresh',
   movieRegrade: 'movie.regrade',
+  musicImport: 'music.import',
 } as const;
 export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 

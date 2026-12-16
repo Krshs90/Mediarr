@@ -1,0 +1,389 @@
+import { describe, expect, it, vi } from 'vitest';
+import { runMusicImport } from './engine.js';
+import type { MusicImportItemRow, MusicImportStore } from './store.js';
+
+interface FakeArtist {
+  id: string;
+  name: string;
+  artistMbid: string | null;
+}
+
+interface FakeAlbum {
+  id: string;
+  artistId: string;
+  title: string;
+  year: number | null;
+  releaseGroupId: string | null;
+}
+
+interface FakeState {
+  items: MusicImportItemRow[];
+  artists: FakeArtist[];
+  albums: FakeAlbum[];
+  writes: Array<{
+    albumId: string;
+    discNumber: number;
+    trackNumber: number;
+    title: string;
+    durationMs: number | null;
+    mediaItemId: string;
+    filePath: string;
+  }>;
+}
+
+function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: FakeState } {
+  const full: FakeState = { items: [], artists: [], albums: [], writes: [], ...state };
+  let nextArtistId = 1;
+  let nextAlbumId = 1;
+  const store: MusicImportStore & { state: FakeState } = {
+    state: full,
+    listMusicAudioItems: vi.fn(async () => full.items),
+    findArtistByMbid: vi.fn(async (artistMbid: string) => {
+      const match = full.artists.find((artist) => artist.artistMbid === artistMbid) ?? null;
+      return match ? { id: match.id, name: match.name } : null;
+    }),
+    findArtistByName: vi.fn(async (name: string) => {
+      const match = full.artists.find((artist) => artist.name === name) ?? null;
+      return match ? { id: match.id, name: match.name } : null;
+    }),
+    createArtist: vi.fn(async (row: { name: string; artistMbid: string | null }) => {
+      const created = { id: `artist-${nextArtistId++}`, ...row };
+      full.artists.push(created);
+      return { id: created.id, name: created.name };
+    }),
+    findAlbumByReleaseGroupId: vi.fn(async (releaseGroupId: string) => {
+      const match = full.albums.find((album) => album.releaseGroupId === releaseGroupId) ?? null;
+      return match ? { id: match.id, artistId: match.artistId, title: match.title, year: match.year } : null;
+    }),
+    findAlbumsByTitle: vi.fn(async (artistId: string, title: string) =>
+      full.albums
+        .filter((album) => album.artistId === artistId && album.title === title)
+        .map((album) => ({ id: album.id, artistId: album.artistId, title: album.title, year: album.year })),
+    ),
+    createAlbum: vi.fn(
+      async (row: { artistId: string; title: string; year: number | null; releaseGroupId: string | null }) => {
+        const created = { id: `album-${nextAlbumId++}`, ...row };
+        full.albums.push(created);
+        return { id: created.id, artistId: created.artistId, title: created.title, year: created.year };
+      },
+    ),
+    upsertTrack: vi.fn(async (write: FakeState['writes'][number]) => {
+      full.writes.push(write);
+    }),
+  };
+  return store;
+}
+
+function item(
+  id: string,
+  details: Record<string, unknown> | null,
+  overrides: Partial<MusicImportItemRow> = {},
+): MusicImportItemRow {
+  return { id, title: 'Song', year: null, details, ...overrides };
+}
+
+describe('runMusicImport — attribution', () => {
+  it('imports a fully-reported Kodi-style audio item', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Love Me Do.mp3',
+          episodeNumber: 1,
+          runTicks: 144_000_000,
+        }, { title: 'Love Me Do' }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.artists).toEqual([
+      { id: 'artist-1', name: 'The Beatles', artistMbid: null },
+    ]);
+    expect(store.state.albums).toEqual([
+      { id: 'album-1', artistId: 'artist-1', title: 'Please Please Me', year: null, releaseGroupId: null },
+    ]);
+    expect(store.state.writes).toEqual([
+      {
+        albumId: 'album-1',
+        discNumber: 1,
+        trackNumber: 1,
+        title: 'Love Me Do',
+        durationMs: 14_400,
+        mediaItemId: 'mi-1',
+        filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Love Me Do.mp3',
+      },
+    ]);
+    expect(summary).toEqual({
+      itemsScanned: 1,
+      artistsCreated: 1,
+      artistsMatched: 0,
+      albumsCreated: 1,
+      albumsMatched: 0,
+      tracksWritten: 1,
+      albumsYearFromPath: 0,
+      unparsed: [],
+      parseSuccessRate: 1,
+    });
+  });
+
+  it('attributes from the directory layout and backfills the year from the album directory', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/Daft Punk/Discovery (2001)/01 - One More Time.mp3',
+          episodeNumber: 1,
+        }, { title: 'One More Time' }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.albums[0]).toMatchObject({ title: 'Discovery', year: 2001 });
+    expect(store.state.artists[0]?.name).toBe('Daft Punk');
+    expect(summary.albumsYearFromPath).toBe(1);
+  });
+
+  it('lets the server year win over the parsed directory year', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Daft Punk/Discovery (2001)/01 - One More Time.mp3' }, { year: 1999 }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.albums[0]?.year).toBe(1999);
+    expect(summary.albumsYearFromPath).toBe(0);
+  });
+
+  it('lets server-reported numbering win over the filename (disc = ParentIndexNumber)', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/Artist/Album (2001)/05 - Track.mp3',
+          episodeNumber: 7,
+          seasonNumber: 2,
+        }, { title: 'Track' }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.writes[0]).toMatchObject({ discNumber: 2, trackNumber: 7 });
+  });
+
+  it('matches an artist by provider MBID without consulting the name', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/Whatever - Album - 01 - Song.mp3',
+          providerIds: { MusicBrainzAlbumArtistId: 'mbid-artist-1' },
+        }, { title: 'Song' }),
+      ],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'The Beatles', artistMbid: 'mbid-artist-1' });
+    const summary = await runMusicImport(store);
+
+    expect(summary.artistsMatched).toBe(1);
+    expect(summary.artistsCreated).toBe(0);
+    expect(store.state.writes[0]?.albumId).toBeDefined();
+    expect(store.state.albums[0]?.artistId).toBe('artist-9');
+  });
+
+  it('prefers the release-group MBID over the album MBID key order', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/Whatever - Album - 01 - Song.mp3',
+          providerIds: {
+            MusicBrainzAlbumId: 'mbid-album-x',
+            MusicBrainzReleaseGroupId: 'mbid-rg-x',
+          },
+        }, { title: 'Song' }),
+      ],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Artist', artistMbid: null });
+    store.state.albums.push({
+      id: 'album-rg',
+      artistId: 'artist-9',
+      title: 'Different Edition Title',
+      year: 2001,
+      releaseGroupId: 'mbid-rg-x',
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsMatched).toBe(1);
+    expect(summary.albumsCreated).toBe(0);
+    expect(store.state.writes[0]?.albumId).toBe('album-rg');
+  });
+
+  it('matches an artist by exact name when no provider id is reported', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/media/music/Some Artist/Album/01 - Song.mp3' }, { title: 'Song' })],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Some Artist', artistMbid: null });
+    const summary = await runMusicImport(store);
+
+    expect(summary.artistsMatched).toBe(1);
+    expect(store.state.artists).toHaveLength(1);
+    expect(store.state.albums[0]?.artistId).toBe('artist-9');
+  });
+
+  it('matches a second item to the artist/album created for the same identity in one run', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album (2001)/01 - A.mp3', episodeNumber: 1 }),
+        item('mi-2', { filePath: '/data/media/music/Artist/Album (2001)/02 - B.mp3', episodeNumber: 2 }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.artistsCreated).toBe(1);
+    expect(summary.artistsMatched).toBe(1);
+    expect(summary.albumsCreated).toBe(1);
+    expect(summary.albumsMatched).toBe(1);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual(['album-1', 'album-1']);
+  });
+
+  it('breaks an edition tie with the server year', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Same Title/01 - Song.mp3' }, { title: 'Song', year: 2009 }),
+      ],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Artist', artistMbid: null });
+    store.state.albums.push(
+      { id: 'album-1963', artistId: 'artist-9', title: 'Same Title', year: 1963, releaseGroupId: null },
+      { id: 'album-2009', artistId: 'artist-9', title: 'Same Title', year: 2009, releaseGroupId: null },
+    );
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes[0]?.albumId).toBe('album-2009');
+    expect(summary.unparsed).toEqual([]);
+  });
+
+  it('breaks an edition tie with the parsed album-directory year when the server has none', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/media/music/Artist/Same Title (1963)/01 - Song.mp3' }, { title: 'Song' })],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Artist', artistMbid: null });
+    store.state.albums.push(
+      { id: 'album-1963', artistId: 'artist-9', title: 'Same Title', year: 1963, releaseGroupId: null },
+      { id: 'album-2009', artistId: 'artist-9', title: 'Same Title', year: 2009, releaseGroupId: null },
+    );
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes[0]?.albumId).toBe('album-1963');
+    expect(summary.unparsed).toEqual([]);
+  });
+
+  it('reports an unresolved title tie instead of guessing between editions', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/media/music/Artist/Same Title/01 - Song.mp3' }, { title: 'Song' })],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Artist', artistMbid: null });
+    store.state.albums.push(
+      { id: 'album-1963', artistId: 'artist-9', title: 'Same Title', year: 1963, releaseGroupId: null },
+      { id: 'album-2009', artistId: 'artist-9', title: 'Same Title', year: 2009, releaseGroupId: null },
+    );
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'ambiguous_title' }]);
+    expect(store.state.writes).toEqual([]);
+    expect(summary.parseSuccessRate).toBe(0);
+  });
+});
+
+describe('runMusicImport — reason codes', () => {
+  it('reports items without a file path as no_file', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', null), item('mi-2', { episodeNumber: 1 })],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([
+      { itemId: 'mi-1', reason: 'no_file' },
+      { itemId: 'mi-2', reason: 'no_file' },
+    ]);
+    expect(store.state.artists).toEqual([]);
+    expect(store.state.albums).toEqual([]);
+    expect(store.state.writes).toEqual([]);
+  });
+
+  it('reports an item with no recoverable track number as no_track_number', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/media/music/Artist/Album (2001)/Song.mp3' }, { title: 'Song' })],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'no_track_number' }]);
+    expect(store.state.artists).toEqual([]);
+    expect(store.state.writes).toEqual([]);
+  });
+
+  it('reports an item with no recoverable artist as no_artist', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/library/01 - Song.mp3' }, { title: 'Song' })],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'no_artist' }]);
+    expect(store.state.artists).toEqual([]);
+  });
+
+  it('reports an item with a resolved artist but no recoverable album as no_album', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/library/01 - Song.mp3',
+          providerIds: { MusicBrainzAlbumArtistId: 'mbid-artist-1' },
+        }, { title: 'Song' }),
+      ],
+    });
+    store.state.artists.push({ id: 'artist-9', name: 'Artist', artistMbid: 'mbid-artist-1' });
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'no_album' }]);
+    expect(store.state.albums).toEqual([]);
+    expect(store.state.writes).toEqual([]);
+  });
+});
+
+describe('runMusicImport — durations and summary', () => {
+  it('maps runTicks to milliseconds and stays null on anything else', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/01 - A.mp3', runTicks: 203_000_000 }),
+        item('mi-2', { filePath: '/data/media/music/Artist/Album/02 - B.mp3', runTicks: -5 }),
+        item('mi-3', { filePath: '/data/media/music/Artist/Album/03 - C.mp3' }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.writes.map((write) => write.durationMs)).toEqual([20_300, null, null]);
+  });
+
+  it('reports a null success rate when nothing was scanned', async () => {
+    const summary = await runMusicImport(fakeStore());
+
+    expect(summary).toEqual({
+      itemsScanned: 0,
+      artistsCreated: 0,
+      artistsMatched: 0,
+      albumsCreated: 0,
+      albumsMatched: 0,
+      tracksWritten: 0,
+      albumsYearFromPath: 0,
+      unparsed: [],
+      parseSuccessRate: null,
+    });
+  });
+
+  it('rounds the parse success rate', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/01 - A.mp3', episodeNumber: 1 }),
+        item('mi-2', null),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.parseSuccessRate).toBe(0.5);
+  });
+});

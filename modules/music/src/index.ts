@@ -17,6 +17,20 @@ export type {
 } from './metadata/musicbrainz.js';
 export { MusicMetadataError } from './metadata/types.js';
 export type { MusicMetadataProvider } from './metadata/types.js';
+export {
+  runMusicImport,
+  type MusicImportSummary,
+  type MusicUnparsedReason,
+} from './import/engine.js';
+export {
+  createMusicImportStore,
+  type MusicAlbumRow,
+  type MusicArtistRow,
+  type MusicImportItemRow,
+  type MusicImportStore,
+  type MusicTrackWrite,
+} from './import/store.js';
+export { parseMusicTrackPath, type MusicPathParse } from './import/filename.js';
 
 export interface MusicModuleOptions {
   /** Test seam: use this provider instead of building the real MusicBrainz client. */
