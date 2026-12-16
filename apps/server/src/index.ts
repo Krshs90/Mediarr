@@ -25,7 +25,11 @@ import {
   runMusicImport,
   runMusicRegrade,
 } from '@mediarr/module-music';
-import { createBooksModule } from '@mediarr/module-books';
+import {
+  createBooksImportStore,
+  createBooksModule,
+  runBooksImport,
+} from '@mediarr/module-books';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
@@ -144,6 +148,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.musicImport]: async () => {
       const summary = await runMusicImport(createMusicImportStore(db));
       logger.info(summary, 'Music import completed');
+    },
+    [JOB_NAMES.booksImport]: async () => {
+      const summary = await runBooksImport(createBooksImportStore(db));
+      logger.info(summary, 'Books import completed');
     },
     [JOB_NAMES.movieMetadataRefresh]: async () => {
       const result = await runMovieMetadataRefreshJob(createMovieRefreshStore(db), movieTmdbProvider);
