@@ -6,6 +6,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModuleContext } from '@mediarr/module-api';
 import type { MusicMetadataProvider } from './metadata/types.js';
 import { MusicMetadataError } from './metadata/types.js';
+import type {
+  MusicLibraryStore,
+  MusicQualityProfileRow,
+  MusicTrackCandidateRow,
+} from './library/store.js';
 import { createMusicModule } from './index.js';
 
 // The metadata routes don't touch the module context; a stub satisfies the
@@ -255,5 +260,79 @@ describe('music metadata routes with a provider', () => {
     const res = await fetch(`${url}/metadata/search?q=x`);
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+describe('GET /wanted (issue #41)', () => {
+  function fakeLibraryStore(rows: MusicTrackCandidateRow[], profiles: MusicQualityProfileRow[]): MusicLibraryStore {
+    return {
+      listUpgradeCandidateTracks: vi.fn(async () => rows),
+      listQualityProfiles: vi.fn(async () => profiles),
+    };
+  }
+
+  it('answers with the selected upgrade candidates as track DTOs', async () => {
+    const store = fakeLibraryStore(
+      [
+        {
+          id: 'track-1',
+          albumId: 'album-1',
+          discNumber: 1,
+          trackNumber: 1,
+          title: 'Love Me Do',
+          durationMs: null,
+          isrc: null,
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/music/album/01 - Love Me Do.mp3',
+          quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
+          artistQualityProfileId: null,
+        },
+      ],
+      [
+        {
+          id: 'qp-1',
+          name: 'Any',
+          isDefault: true,
+          qualities: [{ format: 'flac' }],
+          upgradeAllowed: true,
+          createdAt: new Date('2026-12-15T00:00:00.000Z'),
+        },
+      ],
+    );
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      upgradeCandidates: [
+        {
+          id: 'track-1',
+          albumId: 'album-1',
+          discNumber: 1,
+          trackNumber: 1,
+          title: 'Love Me Do',
+          durationMs: null,
+          isrc: null,
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/music/album/01 - Love Me Do.mp3',
+          quality: { format: 'mp3', bitrateKbps: null, gradedFrom: 'filename' },
+        },
+      ],
+    });
+  });
+
+  it('answers with an empty list when nothing is below the cutoff', async () => {
+    const url = await mount(
+      createMusicModule({
+        metadataProvider: fakeProvider(),
+        libraryStore: fakeLibraryStore([], []),
+      }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ upgradeCandidates: [] });
   });
 });

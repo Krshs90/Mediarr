@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
+import type { MusicFileQuality } from '@mediarr/shared';
 
 /**
  * Minimal persistence surface the music import engine (issue #160) needs,
@@ -37,6 +38,8 @@ export interface MusicTrackWrite {
   title: string;
   /** Milliseconds from the walker's runTicks; null when absent. */
   durationMs: number | null;
+  /** Graded file quality (issue #41); null when the extension doesn't parse. */
+  quality: MusicFileQuality | null;
   mediaItemId: string;
   filePath: string;
 }
@@ -174,6 +177,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           trackNumber: write.trackNumber,
           title: write.title,
           durationMs: write.durationMs,
+          quality: write.quality,
           mediaItemId: write.mediaItemId,
           filePath: write.filePath,
         })
@@ -188,6 +192,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           set: {
             title: write.title,
             durationMs: write.durationMs,
+            quality: write.quality,
             mediaItemId: write.mediaItemId,
             filePath: write.filePath,
           },
