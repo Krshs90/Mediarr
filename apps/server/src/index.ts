@@ -25,6 +25,7 @@ import {
   runMusicImport,
   runMusicRegrade,
 } from '@mediarr/module-music';
+import { createBooksModule } from '@mediarr/module-books';
 import type { ModuleContext } from '@mediarr/module-api';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
@@ -228,6 +229,9 @@ async function main(): Promise<void> {
   // MusicBrainz is anonymous — no API key, so no config gating (#39); the
   // module builds its own client for its metadata routes.
   registry.register(createMusicModule());
+  // OpenLibrary is anonymous — no API key, so no config gating (#43); the
+  // module builds its own client for its metadata routes.
+  registry.register(createBooksModule());
 
   const moduleCtx: ModuleContext = {
     db,
