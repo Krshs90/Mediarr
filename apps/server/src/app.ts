@@ -23,6 +23,7 @@ import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
+import { createBooksImportTrigger, booksImportRoutes } from './books-import/routes.js';
 import { createMusicRegradeTrigger, musicRegradeRoutes } from './music-regrade/routes.js';
 import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
 import { createMusicQualityProfileService } from './music-quality-profiles/service.js';
@@ -222,6 +223,10 @@ export function createApp(deps: AppDeps): Express {
   // TV/movie imports — admin-only with the same 202 + job-id trigger shape
   // and fixed dedupe jobId.
   app.use(`${API_PREFIX}/music`, requireAuthMiddleware, requireAdmin, musicImportRoutes({ triggerImport: createMusicImportTrigger(deps.enqueueJob) }));
+  // Books library import (issue #175): a whole-library operation like the
+  // TV/movie/music imports — admin-only with the same 202 + job-id trigger
+  // shape and fixed dedupe jobId.
+  app.use(`${API_PREFIX}/books`, requireAuthMiddleware, requireAdmin, booksImportRoutes({ triggerImport: createBooksImportTrigger(deps.enqueueJob) }));
   // Music quality profiles (issue #41): admin-only, mirroring the movie
   // profile management (#37). The seeded default ("Any") is protected
   // from deletion; artist assignment lives under /music with the other

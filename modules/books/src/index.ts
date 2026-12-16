@@ -17,6 +17,21 @@ export type {
 } from './metadata/openlibrary.js';
 export { BooksMetadataError } from './metadata/types.js';
 export type { BooksMetadataProvider } from './metadata/types.js';
+export {
+  runBooksImport,
+  type BooksImportSummary,
+  type BooksUnparsedReason,
+} from './import/engine.js';
+export {
+  createBooksImportStore,
+  type BookAuthorRow,
+  type BookEditionWrite,
+  type BookRefByIsbn,
+  type BookRow,
+  type BooksImportItemRow,
+  type BooksImportStore,
+} from './import/store.js';
+export { parseBookFormat, parseBookPath, type BookPathParse } from './import/filename.js';
 
 export interface BooksModuleOptions {
   /** Test seam: use this provider instead of building the real OpenLibrary client. */
