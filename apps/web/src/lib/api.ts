@@ -299,7 +299,7 @@ export const api = {
   // assignment re-grades the library server-side (#41).
   setArtistQualityProfile: (artistId: string, profileId: string | null) =>
     request<{ artistId: string; profileId: string | null }>(
-      `/api/v1/music/artists/${encodeURIComponent(artistId)}/quality-profile`,
+      `/api/v1/music/${encodeURIComponent(artistId)}/quality-profile`,
       { method: 'PUT', body: JSON.stringify({ profileId }) },
     ),
   // Music quality profiles (issue #41) + music naming (issue #41): the
