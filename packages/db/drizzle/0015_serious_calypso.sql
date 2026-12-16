@@ -1,0 +1,3 @@
+ALTER TABLE "music_artists" ADD COLUMN "media_item_id" uuid;--> statement-breakpoint
+ALTER TABLE "music_artists" ADD CONSTRAINT "music_artists_media_item_id_media_items_id_fk" FOREIGN KEY ("media_item_id") REFERENCES "public"."media_items"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "music_artists_media_item_id_index" ON "music_artists" USING btree ("media_item_id");

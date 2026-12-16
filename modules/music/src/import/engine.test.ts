@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MusicFileQuality } from '@mediarr/shared';
-import { runMusicImport } from './engine.js';
-import type { MusicImportItemRow, MusicImportStore } from './store.js';
+import { longestPathContainer, runMusicImport } from './engine.js';
+import type {
+  MusicContainerItemRow,
+  MusicImportItemRow,
+  MusicImportStore,
+} from './store.js';
 
 interface FakeArtist {
   id: string;
@@ -21,6 +25,11 @@ interface FakeState {
   items: MusicImportItemRow[];
   artists: FakeArtist[];
   albums: FakeAlbum[];
+  /** Synced container items the engine may link rows to (issue #172). */
+  containers: MusicContainerItemRow[];
+  /** Recorded links, mirroring the real store's set-when-null contract. */
+  artistLinks: Array<{ artistId: string; mediaItemId: string }>;
+  albumLinks: Array<{ albumId: string; mediaItemId: string }>;
   writes: Array<{
     albumId: string;
     discNumber: number;
@@ -34,12 +43,36 @@ interface FakeState {
 }
 
 function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: FakeState } {
-  const full: FakeState = { items: [], artists: [], albums: [], writes: [], ...state };
+  const full: FakeState = {
+    items: [],
+    artists: [],
+    albums: [],
+    containers: [],
+    artistLinks: [],
+    albumLinks: [],
+    writes: [],
+    ...state,
+  };
   let nextArtistId = 1;
   let nextAlbumId = 1;
   const store: MusicImportStore & { state: FakeState } = {
     state: full,
     listMusicAudioItems: vi.fn(async () => full.items),
+    listMusicContainerItems: vi.fn(async () => full.containers),
+    linkArtistMediaItem: vi.fn(async (artistId: string, mediaItemId: string) => {
+      if (full.artistLinks.some((link) => link.artistId === artistId)) {
+        return false;
+      }
+      full.artistLinks.push({ artistId, mediaItemId });
+      return true;
+    }),
+    linkAlbumMediaItem: vi.fn(async (albumId: string, mediaItemId: string) => {
+      if (full.albumLinks.some((link) => link.albumId === albumId)) {
+        return false;
+      }
+      full.albumLinks.push({ albumId, mediaItemId });
+      return true;
+    }),
     findArtistByMbid: vi.fn(async (artistMbid: string) => {
       const match = full.artists.find((artist) => artist.artistMbid === artistMbid) ?? null;
       return match ? { id: match.id, name: match.name } : null;
@@ -121,6 +154,8 @@ describe('runMusicImport — attribution', () => {
       artistsMatched: 0,
       albumsCreated: 1,
       albumsMatched: 0,
+      artistsLinked: 0,
+      albumsLinked: 0,
       tracksWritten: 1,
       tracksGraded: 1,
       albumsYearFromPath: 0,
@@ -372,6 +407,8 @@ describe('runMusicImport — durations and summary', () => {
       artistsMatched: 0,
       albumsCreated: 0,
       albumsMatched: 0,
+      artistsLinked: 0,
+      albumsLinked: 0,
       tracksWritten: 0,
       tracksGraded: 0,
       albumsYearFromPath: 0,
@@ -437,5 +474,127 @@ describe('runMusicImport — quality (issue #41)', () => {
     expect(summary.tracksGraded).toBe(0);
     expect(summary.tracksWritten).toBe(1);
     expect(summary.parseSuccessRate).toBe(1);
+  });
+});
+
+describe('longestPathContainer (issue #172)', () => {
+  const containers = [
+    { id: 'c-artist', filePath: '/music/AFI' },
+    { id: 'c-album', filePath: '/music/AFI/The Blood Album (2017)' },
+  ];
+
+  it('picks the deepest folder prefix, never a shallower one', () => {
+    const track = '/music/AFI/The Blood Album (2017)/01 - Song.flac';
+    expect(longestPathContainer(track, containers)?.id).toBe('c-album');
+    expect(longestPathContainer('/music/AFI/extra/01.mp3', containers)?.id).toBe('c-artist');
+  });
+
+  it('requires a separator at the boundary — a sibling folder never claims a track', () => {
+    expect(
+      longestPathContainer('/music/AFI Discography/01 - Song.mp3', [
+        { id: 'c-artist', filePath: '/music/AFI' },
+      ]),
+    ).toBeNull();
+  });
+
+  it('treats backslash as a separator and skips pathless containers', () => {
+    expect(
+      longestPathContainer('C:\\music\\AFI\\Album\\01.mp3', [
+        { id: 'c-none', filePath: null },
+        { id: 'c-album', filePath: 'C:\\music\\AFI\\Album' },
+      ])?.id,
+    ).toBe('c-album');
+  });
+
+  it('breaks equal-length path ties by the smallest id — deterministic, never a coin flip', () => {
+    const tie = [
+      { id: 'b-second', filePath: '/music/shared' },
+      { id: 'a-first', filePath: '/music/shared' },
+    ];
+    expect(longestPathContainer('/music/shared/01.mp3', tie)?.id).toBe('a-first');
+  });
+});
+
+describe('runMusicImport — container linking (issue #172)', () => {
+  function containerRow(
+    id: string,
+    contentType: 'musicartist' | 'musicalbum',
+    filePath: string | null,
+  ): MusicContainerItemRow {
+    return { id, contentType, filePath };
+  }
+
+  it('links artists and albums to the deepest folder-prefix container', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/AFI (The Blood Album) (2017)/01 - Dark Snow.flac',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI'),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/AFI (The Blood Album) (2017)'),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.artistLinks).toEqual([{ artistId: 'artist-1', mediaItemId: 'ci-artist' }]);
+    expect(store.state.albumLinks).toEqual([
+      { albumId: 'album-1', mediaItemId: 'ci-album' },
+    ]);
+    expect(summary.artistsLinked).toBe(1);
+    expect(summary.albumsLinked).toBe(1);
+  });
+
+  it('links the artist even when no album container exists for the folder', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/AFI/Singles/01 - Song.mp3', episodeNumber: 1 }),
+      ],
+      containers: [containerRow('ci-artist', 'musicartist', '/data/media/music/AFI')],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.artistLinks).toEqual([{ artistId: 'artist-1', mediaItemId: 'ci-artist' }]);
+    expect(store.state.albumLinks).toEqual([]);
+    expect(summary.albumsLinked).toBe(0);
+  });
+
+  it('attempts each row link once per run and counts only links this run wrote', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/AFI/Album (2017)/01 - A.mp3', episodeNumber: 1 }),
+        item('mi-2', { filePath: '/data/media/music/AFI/Album (2017)/02 - B.mp3', episodeNumber: 2 }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI'),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/Album (2017)'),
+      ],
+    });
+    const first = await runMusicImport(store);
+    expect(first.artistsLinked).toBe(1);
+    expect(first.albumsLinked).toBe(1);
+    expect(store.linkAlbumMediaItem).toHaveBeenCalledTimes(1);
+
+    // A re-import against the same state: the set-when-null store refuses,
+    // so the counters stay zero.
+    const second = await runMusicImport(store);
+    expect(second.artistsLinked).toBe(0);
+    expect(second.albumsLinked).toBe(0);
+    expect(store.state.artistLinks).toHaveLength(1);
+    expect(store.state.albumLinks).toHaveLength(1);
+  });
+
+  it('never calls the link methods when no containers are synced', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/media/music/AFI/Album/01 - A.mp3', episodeNumber: 1 })],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.linkArtistMediaItem).not.toHaveBeenCalled();
+    expect(store.linkAlbumMediaItem).not.toHaveBeenCalled();
+    expect(summary.artistsLinked).toBe(0);
+    expect(summary.albumsLinked).toBe(0);
   });
 });

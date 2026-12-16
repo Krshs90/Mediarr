@@ -337,9 +337,16 @@ export const musicArtists = pgTable(
     qualityProfileId: uuid('quality_profile_id').references(() => musicQualityProfiles.id, {
       onDelete: 'set null',
     }),
+    // Set when the artist is matched to a synced media-server item (issue
+    // #172 — the musicartist container row the import engine links by path
+    // prefix); cleared again when the item goes away, same convention as
+    // music_albums.media_item_id (#160).
+    mediaItemId: uuid('media_item_id').references(() => mediaItems.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique().on(table.artistMbid)],
+  (table) => [unique().on(table.artistMbid), index().on(table.mediaItemId)],
 );
 
 export const musicAlbums = pgTable(

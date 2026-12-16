@@ -3,16 +3,17 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import type { MusicArtistDto, MusicWantedTrackDto } from '@mediarr/shared';
 import { api } from '../lib/api';
-import { posterInitial } from '../lib/media-helpers';
+import { ArtworkImage } from '../components/ArtworkImage';
 import { musicQualityBadgeText, wantedTrackLabel } from './music-helpers';
 
 /**
  * Music page (issue #42): the tracked artist library renders as the same
  * Seerr-style grid the TV and movies pages use (#124/#38), and the wanted
  * view (#41) — upgrade candidates below their artist's profile cutoff —
- * stays reachable behind the toggle. Cover art isn't persisted yet (#160
- * deferred it), so cards carry an initial tile like every art-less row.
- * Cards link to the /music/artists/:id detail route.
+ * stays reachable behind the toggle. Artist cards show media-server
+ * artwork when the row is linked to an item that carries one (#172) and
+ * the initial tile otherwise. Cards link to the /music/artists/:id
+ * detail route.
  */
 
 type MusicView = 'library' | 'wanted';
@@ -87,9 +88,10 @@ function MusicLibrary() {
 }
 
 /**
- * One library card: an initial tile (no cover art exists yet), the artist
- * name and the monitored dot. Unmonitored artists dim — the monitoring
- * state renders per card like the movie grid (#38).
+ * One library card: media-server artwork when the DTO carries an artwork
+ * URL (#172), the initial tile otherwise; plus the artist name and the
+ * monitored dot. Unmonitored artists dim — the monitoring state renders
+ * per card like the movie grid (#38).
  */
 function ArtistCard({ artist }: { artist: MusicArtistDto }) {
   return (
@@ -102,12 +104,11 @@ function ArtistCard({ artist }: { artist: MusicArtistDto }) {
           artist.monitored ? '' : 'opacity-60'
         }`}
       >
-        <div
-          className="flex h-full w-full items-center justify-center bg-zinc-800/60 text-4xl font-bold text-zinc-600"
-          aria-hidden="true"
-        >
-          {posterInitial(artist.name)}
-        </div>
+        <ArtworkImage
+          src={artist.artworkUrl}
+          name={artist.name}
+          fallbackClassName="flex h-full w-full items-center justify-center bg-zinc-800/60 text-4xl font-bold text-zinc-600"
+        />
       </div>
       <div className="mt-2 space-y-1.5">
         <p className="truncate text-sm font-medium text-zinc-200" title={artist.name}>

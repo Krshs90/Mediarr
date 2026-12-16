@@ -4,6 +4,7 @@ import { schema, type MediarrDb } from '@mediarr/db';
 import {
   MUSIC_FILE_QUALITY,
   MUSIC_QUALITY,
+  mediaItemArtworkPath,
   type MusicAlbumDto,
   type MusicArtistDto,
   type MusicFileQuality,
@@ -62,6 +63,13 @@ export interface MusicArtistLibraryRow {
   monitored: boolean;
   path: string | null;
   qualityProfileId: string | null;
+  /** Synced media-server item this artist is linked to (issue #172). */
+  mediaItemId: string | null;
+  /**
+   * The linked item's Jellyfin/Plex primary-image tag, joined for the
+   * artwork decision (#172): a link WITHOUT a thumb emits no artworkUrl.
+   */
+  mediaItemThumbKey: string | null;
   createdAt: Date;
 }
 
@@ -75,6 +83,8 @@ export interface MusicAlbumLibraryRow {
   year: number | null;
   monitored: boolean;
   mediaItemId: string | null;
+  /** The linked item's primary-image tag; see MusicArtistLibraryRow (#172). */
+  mediaItemThumbKey: string | null;
   /** Raw jsonb quality slot; albums carry no grade of their own (v1). */
   quality: unknown;
   createdAt: Date;
@@ -145,6 +155,18 @@ export function toMusicWantedTrackDto(row: MusicTrackCandidateRow): MusicWantedT
   };
 }
 
+/**
+ * The artwork decision (issue #172), server-computed like every other
+ * derived display field (#112): a URL only when the row is linked to a
+ * synced item AND that item carries a primary image — a link without a
+ * thumb must not produce a URL the proxy would 404.
+ */
+function artworkUrlFor(mediaItemId: string | null, thumbKey: string | null): string | null {
+  return mediaItemId !== null && thumbKey !== null
+    ? mediaItemArtworkPath(mediaItemId)
+    : null;
+}
+
 export function toMusicArtistDto(row: MusicArtistLibraryRow): MusicArtistDto {
   return {
     id: row.id,
@@ -154,6 +176,7 @@ export function toMusicArtistDto(row: MusicArtistLibraryRow): MusicArtistDto {
     monitored: row.monitored,
     path: row.path,
     qualityProfileId: row.qualityProfileId,
+    artworkUrl: artworkUrlFor(row.mediaItemId, row.mediaItemThumbKey),
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -168,6 +191,7 @@ export function toMusicAlbumDto(row: MusicAlbumLibraryRow): MusicAlbumDto {
     year: row.year,
     monitored: row.monitored,
     mediaItemId: row.mediaItemId,
+    artworkUrl: artworkUrlFor(row.mediaItemId, row.mediaItemThumbKey),
     quality: parseMusicFileQualityOrNull(row.quality),
     createdAt: row.createdAt.toISOString(),
   };
@@ -181,6 +205,7 @@ const ARTIST_COLUMNS = {
   monitored: schema.musicArtists.monitored,
   path: schema.musicArtists.path,
   qualityProfileId: schema.musicArtists.qualityProfileId,
+  mediaItemId: schema.musicArtists.mediaItemId,
   createdAt: schema.musicArtists.createdAt,
 } as const;
 
@@ -248,14 +273,20 @@ export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
 
     async listArtists() {
       // Name order matches the movies grid (#38); the web UI owns any
-      // further display ordering.
-      return db.select(ARTIST_COLUMNS).from(schema.musicArtists).orderBy(asc(schema.musicArtists.name));
+      // further display ordering. The left join feeds the artwork decision
+      // (#172) — an unlinked artist simply joins to nothing.
+      return db
+        .select({ ...ARTIST_COLUMNS, mediaItemThumbKey: schema.mediaItems.thumbKey })
+        .from(schema.musicArtists)
+        .leftJoin(schema.mediaItems, eq(schema.musicArtists.mediaItemId, schema.mediaItems.id))
+        .orderBy(asc(schema.musicArtists.name));
     },
 
     async getArtistWithAlbums(artistId) {
       const [artist] = await db
-        .select(ARTIST_COLUMNS)
+        .select({ ...ARTIST_COLUMNS, mediaItemThumbKey: schema.mediaItems.thumbKey })
         .from(schema.musicArtists)
+        .leftJoin(schema.mediaItems, eq(schema.musicArtists.mediaItemId, schema.mediaItems.id))
         .where(eq(schema.musicArtists.id, artistId))
         .limit(1);
       if (artist === undefined) {
@@ -264,8 +295,9 @@ export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
       // Year order with unknown years last (Postgres asc default); the
       // web UI owns any further display ordering.
       const albums = await db
-        .select(ALBUM_COLUMNS)
+        .select({ ...ALBUM_COLUMNS, mediaItemThumbKey: schema.mediaItems.thumbKey })
         .from(schema.musicAlbums)
+        .leftJoin(schema.mediaItems, eq(schema.musicAlbums.mediaItemId, schema.mediaItems.id))
         .where(eq(schema.musicAlbums.artistId, artistId))
         .orderBy(asc(schema.musicAlbums.year), asc(schema.musicAlbums.title));
       return { artist, albums };
@@ -273,8 +305,9 @@ export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
 
     async getAlbumWithTracks(albumId) {
       const [album] = await db
-        .select(ALBUM_COLUMNS)
+        .select({ ...ALBUM_COLUMNS, mediaItemThumbKey: schema.mediaItems.thumbKey })
         .from(schema.musicAlbums)
+        .leftJoin(schema.mediaItems, eq(schema.musicAlbums.mediaItemId, schema.mediaItems.id))
         .where(eq(schema.musicAlbums.id, albumId))
         .limit(1);
       if (album === undefined) {

@@ -26,14 +26,23 @@ import type { MusicAlbumRow, MusicArtistRow, MusicImportStore } from './store.js
  * comes from runTicks (100ns → ms). Items that can't be attributed are
  * reported with a static reason code, never silently dropped.
  *
- * Scope decisions (documented on #160): audio items drive the import —
- * musicalbum/musicartist container items carry no file paths and no
- * parent links the walker captures, so v1 attributes from audio items
- * alone. Album media-item links and provider MBIDs populate when servers
- * report them; true audio-tag (ID3/vorbis) reading is not part of this
- * slice — path/filename parsing covers the tracked libraries, matching
- * the TV (#87) and movies (#144) filename-only precedent. Quality stays
- * null until #41 defines the music quality shape.
+ * Scope decisions (documented on #160): audio items drive the attribution —
+ * musicalbum/musicartist container items carry no parent links the walker
+ * captures, so v1 attributes from audio items alone. True audio-tag
+ * (ID3/vorbis) reading is not part of this slice — path/filename parsing
+ * covers the tracked libraries, matching the TV (#87) and movies (#144)
+ * filename-only precedent. Quality stays null until #41 defines the music
+ * quality shape.
+ *
+ * Container linking (issue #172): a second pass over the SAME sync's
+ * musicartist/musicalbum rows — which do carry folder paths (verified
+ * against a live Jellyfin 12.4) — links each tracked artist/album to its
+ * container by longest path-prefix: the container whose folder is the
+ * track file's deepest directory prefix IS the track's album (and its
+ * parent artist's folder), so the link never depends on titles, which
+ * diverge from container names on real libraries ("Crash Love" vs
+ * "Crash Love (Japanese Edition)", case variants). Links are
+ * set-when-null; the FK's set-null clears them when items go away.
  */
 
 export type MusicUnparsedReason =
@@ -49,6 +58,10 @@ export interface MusicImportSummary {
   artistsMatched: number;
   albumsCreated: number;
   albumsMatched: number;
+  /** Artists newly linked to their synced container item (issue #172). */
+  artistsLinked: number;
+  /** Albums newly linked to their synced container item (issue #172). */
+  albumsLinked: number;
   /** Tracks written (upserted — re-imports refresh, never duplicate). */
   tracksWritten: number;
   /** Written tracks whose file extension graded a quality (issue #41). */
@@ -62,13 +75,50 @@ export interface MusicImportSummary {
 }
 
 /**
- * Jellyfin's MusicBrainz provider-id keys. The tracked test libraries
- * currently sync with empty providerIds — the filename/directory fallbacks
- * do the attribution there — but provider-first matching must lead
- * whenever ids ARE present.
+ * Jellyfin's MusicBrainz provider-id keys. Audio items in the tracked test
+ * libraries sync with empty providerIds — the filename/directory fallbacks
+ * do the attribution there — but provider-first matching must lead whenever
+ * ids ARE present. (The container items DO carry them; #173 backfills the
+ * tracked rows' MBIDs from those.)
  */
 const ARTIST_MBID_KEYS = ['MusicBrainzAlbumArtistId'] as const;
 const ALBUM_MBID_KEYS = ['MusicBrainzReleaseGroupId', 'MusicBrainzAlbumId'] as const;
+
+/**
+ * The container whose folder path is the track file's deepest directory
+ * prefix (issue #172). The boundary character must be a separator, so
+ * "/music/AFI" never claims "/music/AFI Discography/…". Ties on path
+ * length resolve to the lexically smallest id — deterministic, never a
+ * coin flip.
+ */
+export function longestPathContainer<T extends { id: string; filePath: string | null }>(
+  filePath: string,
+  containers: readonly T[],
+): T | null {
+  let best: T | null = null;
+  for (const container of containers) {
+    const path = container.filePath;
+    if (path === null || !filePath.startsWith(path)) {
+      continue;
+    }
+    const boundary = filePath.charAt(path.length);
+    if (boundary !== '/' && boundary !== '\\') {
+      continue;
+    }
+    if (best === null) {
+      best = container;
+      continue;
+    }
+    const bestPath = best.filePath ?? '';
+    if (
+      path.length > bestPath.length ||
+      (path.length === bestPath.length && container.id < best.id)
+    ) {
+      best = container;
+    }
+  }
+  return best;
+}
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
@@ -104,16 +154,28 @@ function durationFromTicks(value: unknown): number | null {
 
 export async function runMusicImport(store: MusicImportStore): Promise<MusicImportSummary> {
   const items = await store.listMusicAudioItems();
+  // Issue #172: the sync's container rows are the artwork/media-item link
+  // targets. Rows without a reported path can't participate — the prefix
+  // match skips them.
+  const containers = await store.listMusicContainerItems();
+  const artistContainers = containers.filter((c) => c.contentType === 'musicartist');
+  const albumContainers = containers.filter((c) => c.contentType === 'musicalbum');
 
   let artistsCreated = 0;
   let artistsMatched = 0;
   let albumsCreated = 0;
   let albumsMatched = 0;
+  let artistsLinked = 0;
+  let albumsLinked = 0;
   let tracksWritten = 0;
   let tracksGraded = 0;
   let albumsYearFromPath = 0;
   let attributed = 0;
   const unparsed: MusicImportSummary['unparsed'] = [];
+  // One link attempt per row per run: the set-when-null store turns repeat
+  // imports into no-ops, and the counters only count links THIS run wrote.
+  const artistLinkAttempted = new Set<string>();
+  const albumLinkAttempted = new Set<string>();
 
   // Lookahead caches keep re-imports of the same artist/album to one query;
   // they are updated after a create so later items with the same identity
@@ -245,6 +307,25 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // vocabulary; an unparseable extension stays null — never guessed.
     const quality = parseMusicQuality(filePath);
 
+    // Container linking (issue #172): the deepest folder prefix of the
+    // track file IS its album container; the same path also prefixes the
+    // artist's container. Linked regardless of the item having an image —
+    // the artwork DTO only emits URLs for items that carry one.
+    const albumContainer = longestPathContainer(filePath, albumContainers);
+    if (albumContainer !== null && !albumLinkAttempted.has(album.id)) {
+      albumLinkAttempted.add(album.id);
+      if (await store.linkAlbumMediaItem(album.id, albumContainer.id)) {
+        albumsLinked += 1;
+      }
+    }
+    const artistContainer = longestPathContainer(filePath, artistContainers);
+    if (artistContainer !== null && !artistLinkAttempted.has(artist.id)) {
+      artistLinkAttempted.add(artist.id);
+      if (await store.linkArtistMediaItem(artist.id, artistContainer.id)) {
+        artistsLinked += 1;
+      }
+    }
+
     await store.upsertTrack({
       albumId: album.id,
       discNumber,
@@ -268,6 +349,8 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     artistsMatched,
     albumsCreated,
     albumsMatched,
+    artistsLinked,
+    albumsLinked,
     tracksWritten,
     tracksGraded,
     albumsYearFromPath,
