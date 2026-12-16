@@ -29,6 +29,7 @@ function artistDto(overrides: Partial<MusicArtistDto> = {}): MusicArtistDto {
     monitored: true,
     path: null,
     qualityProfileId: null,
+    artworkUrl: null,
     createdAt: '2026-12-15T00:00:00.000Z',
     ...overrides,
   };
@@ -103,9 +104,25 @@ describe('music artist grid (issue #42)', () => {
 
     expect(await screen.findByText('The Beatels')).toBeInTheDocument();
     expect(screen.getByText('Akon')).toBeInTheDocument();
-    // No cover art exists yet — every card is an initial tile.
+    // No artwork linked — every card is an initial tile (#172 fallback).
     expect(screen.getByText('T')).toBeInTheDocument();
     expect(screen.getByText('A')).toBeInTheDocument();
+  });
+
+  it('renders media-server artwork when the artist row carries an artworkUrl (#172)', async () => {
+    vi.mocked(api.musicLibrary).mockResolvedValue({
+      artists: [artistDto({ artworkUrl: '/api/v1/media-servers/items/mi-9/artwork' })],
+    });
+    renderMusic();
+
+    await screen.findByText('The Beatels');
+    // The image is decorative (alt=""), so it carries no accessible role —
+    // query the DOM directly.
+    const image = document.querySelector('img');
+    expect(image).not.toBeNull();
+    expect(image).toHaveAttribute('src', '/api/v1/media-servers/items/mi-9/artwork');
+    // The image replaces the initial tile, it doesn't stack on it.
+    expect(screen.queryByText('T')).not.toBeInTheDocument();
   });
 
   it('links every card to its artist detail route', async () => {

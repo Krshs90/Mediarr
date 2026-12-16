@@ -13,6 +13,11 @@ import { healthRoutes } from './routes/health.js';
 import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
 import { mediaServerRoutes } from './media-servers/routes.js';
+import {
+  createMediaItemArtworkService,
+  createMediaItemArtworkStore,
+  mediaItemArtworkRoutes,
+} from './media-servers/artwork.js';
 import { createLibraryStore } from './libraries/store.js';
 import { createLibraryService } from './libraries/service.js';
 import { libraryRoutes } from './libraries/routes.js';
@@ -165,6 +170,21 @@ export function createApp(deps: AppDeps): Express {
   app.get(`${API_PREFIX}/modules`, requireAuthMiddleware, (_req, res) => {
     res.json(deps.registry.list());
   });
+  // The artwork proxy (issue #172) is the ONE user-scoped route on the
+  // media-servers prefix — the music UI shows artist/album art to every
+  // signed-in user. It must mount BEFORE the admin-only router below: its
+  // single route answers, and every other path falls through to the admin
+  // mount (which re-applies requireAuth + requireAdmin).
+  app.use(
+    `${API_PREFIX}/media-servers`,
+    requireAuthMiddleware,
+    mediaItemArtworkRoutes({
+      service: createMediaItemArtworkService({
+        store: createMediaItemArtworkStore(deps.db),
+        credentialKey: deps.config.credentialKey,
+      }),
+    }),
+  );
   // Media-server management is admin-only: credentials and library topology
   // are infrastructure configuration, not user content.
   const mediaServerStore = createMediaServerStore(deps.db);

@@ -68,6 +68,9 @@ function artistRow(overrides: Partial<MusicArtistLibraryRow> = {}): MusicArtistL
     monitored: true,
     path: null,
     qualityProfileId: null,
+    // Artwork decision inputs (issue #172): no link by default.
+    mediaItemId: null,
+    mediaItemThumbKey: null,
     createdAt: new Date('2026-12-15T00:00:00.000Z'),
     ...overrides,
   };
@@ -83,6 +86,8 @@ function albumRow(overrides: Partial<MusicAlbumLibraryRow> = {}): MusicAlbumLibr
     year: 1963,
     monitored: true,
     mediaItemId: 'mi-1',
+    // Linked but imageless by default — the link alone emits no artworkUrl.
+    mediaItemThumbKey: null,
     // Albums carry no grade of their own (v1) — the slot stays null.
     quality: null,
     createdAt: new Date('2026-12-15T00:00:00.000Z'),
@@ -424,10 +429,40 @@ describe('GET /library (issue #42)', () => {
           monitored: true,
           path: null,
           qualityProfileId: null,
+          artworkUrl: null,
           createdAt: '2026-12-15T00:00:00.000Z',
         },
       ],
     });
+  });
+
+  it('emits artworkUrl only for rows linked to an item that carries an image (#172)', async () => {
+    const store = fakeLibraryStore({
+      getArtistWithAlbums: vi.fn(async () => ({
+        artist: artistRow({ mediaItemId: 'mi-9', mediaItemThumbKey: 'tag-artist' }),
+        albums: [
+          albumRow({ mediaItemThumbKey: 'tag-album' }),
+          albumRow({ id: 'album-2', mediaItemId: null, mediaItemThumbKey: null }),
+        ],
+      })),
+    });
+    const url = await mount(
+      createMusicModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/library/${ARTIST_ID}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      artist: { artworkUrl: string | null };
+      albums: Array<{ artworkUrl: string | null }>;
+    };
+    expect(body.artist.artworkUrl).toBe('/api/v1/media-servers/items/mi-9/artwork');
+    // Linked WITH a thumb: the album's own link emits its URL…
+    expect(body.albums[0]?.artworkUrl).toBe('/api/v1/media-servers/items/mi-1/artwork');
+    // …and an unlinked row emits none, even inside the same response.
+    expect(body.albums[1]?.artworkUrl).toBeNull();
   });
 
   it('answers with an empty list when no artists are tracked', async () => {
@@ -463,6 +498,7 @@ describe('GET /library/:artistId (issue #42)', () => {
         monitored: true,
         path: null,
         qualityProfileId: null,
+        artworkUrl: null,
         createdAt: '2026-12-15T00:00:00.000Z',
       },
       albums: [
@@ -475,6 +511,8 @@ describe('GET /library/:artistId (issue #42)', () => {
           year: 1963,
           monitored: true,
           mediaItemId: 'mi-1',
+          // Linked but imageless: no URL, the web tile falls back.
+          artworkUrl: null,
           quality: null,
           createdAt: '2026-12-15T00:00:00.000Z',
         },
@@ -532,6 +570,7 @@ describe('GET /albums/:albumId (issue #42)', () => {
         year: 1963,
         monitored: true,
         mediaItemId: 'mi-1',
+        artworkUrl: null,
         quality: null,
         createdAt: '2026-12-15T00:00:00.000Z',
       },
