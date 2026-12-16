@@ -22,6 +22,7 @@ import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
+import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
 import {
   createMoviesMetadataRefreshTrigger,
   moviesMetadataRefreshRoutes,
@@ -204,6 +205,10 @@ export function createApp(deps: AppDeps): Express {
   // TV import — admin-only with the same 202 + job-id trigger shape and
   // fixed dedupe jobId.
   app.use(`${API_PREFIX}/movies`, requireAuthMiddleware, requireAdmin, moviesImportRoutes({ triggerImport: createMoviesImportTrigger(deps.enqueueJob) }));
+  // Music library import (issue #160): a whole-library operation like the
+  // TV/movie imports — admin-only with the same 202 + job-id trigger shape
+  // and fixed dedupe jobId.
+  app.use(`${API_PREFIX}/music`, requireAuthMiddleware, requireAdmin, musicImportRoutes({ triggerImport: createMusicImportTrigger(deps.enqueueJob) }));
   // Movie metadata refresh (issue #36): same 202 + job-id trigger shape as
   // the TV refresh (#103), admin-only. Without a TMDB API key the endpoint
   // answers 503 instead of queueing a no-op.
