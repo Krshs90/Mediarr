@@ -1397,6 +1397,57 @@ export const MUSIC_RELEASE_METADATA = z.object({
 });
 export type MusicReleaseMetadata = z.infer<typeof MUSIC_RELEASE_METADATA>;
 
+/**
+ * A tracked book author (M7, issue #44). Authors anchor the Readarr-parity
+ * book/edition hierarchy; authorKey is the OpenLibrary provider key (#43),
+ * null until the author is matched.
+ */
+export const BOOK_AUTHOR_DTO = z.object({
+  id: z.string(),
+  /** OpenLibrary author key (bare OLID); null until matched. */
+  authorKey: z.string().nullable(),
+  name: z.string(),
+  sortName: z.string().nullable(),
+  monitored: z.boolean(),
+  /** Author folder on disk; null until a root folder assigns one. */
+  path: z.string().nullable(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type BookAuthorDto = z.infer<typeof BOOK_AUTHOR_DTO>;
+
+/** A tracked book (M7, issue #44); hangs off an author. */
+export const BOOK_DTO = z.object({
+  id: z.string(),
+  authorId: z.string(),
+  title: z.string(),
+  /** OpenLibrary work key; groups the editions of one book. */
+  workKey: z.string().nullable(),
+  year: z.number().nullable(),
+  monitored: z.boolean(),
+  /** Full ISO-8601 timestamp. */
+  createdAt: z.string(),
+});
+export type BookDto = z.infer<typeof BOOK_DTO>;
+
+/** A tracked book edition/file (M7, issue #44); hangs off a book. */
+export const BOOK_EDITION_DTO = z.object({
+  id: z.string(),
+  bookId: z.string(),
+  /** OpenLibrary edition key; null until matched. */
+  editionKey: z.string().nullable(),
+  isbn10: z.string().nullable(),
+  isbn13: z.string().nullable(),
+  /** File format ('epub', 'pdf', …); free text until issue #45. */
+  format: z.string().nullable(),
+  /** Synced media-server item this file is matched to (issue #175), if any. */
+  mediaItemId: z.string().nullable(),
+  filePath: z.string().nullable(),
+  /** Quality slot; shape lands with book quality profiles (issue #45). */
+  quality: z.unknown().nullable(),
+});
+export type BookEditionDto = z.infer<typeof BOOK_EDITION_DTO>;
+
 export const ERROR_RESPONSE = z.object({
   error: z.string(),
   message: z.string().optional(),
