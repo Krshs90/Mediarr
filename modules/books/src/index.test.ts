@@ -11,6 +11,11 @@ import type {
 } from '@mediarr/shared';
 import type { BooksMetadataProvider } from './metadata/types.js';
 import { BooksMetadataError } from './metadata/types.js';
+import type {
+  BookEditionCandidateRow,
+  BookQualityProfileRow,
+  BooksLibraryStore,
+} from './library/store.js';
 import { createBooksModule } from './index.js';
 
 // The metadata routes don't touch the module context; a stub satisfies the
@@ -28,6 +33,24 @@ function fakeProvider(overrides: Partial<BooksMetadataProvider> = {}): BooksMeta
     getWork: vi.fn().mockResolvedValue(null),
     getEdition: vi.fn().mockResolvedValue(null),
     ...overrides,
+  };
+}
+
+/**
+ * Library-store fake for the wanted route (#45) — the books counterpart of
+ * the music module's fake: tests feed the rows they need
+ * (upgradeCandidates/profiles) or override the reads they assert on.
+ */
+function fakeLibraryStore(
+  options: {
+    upgradeCandidates?: BookEditionCandidateRow[];
+    profiles?: BookQualityProfileRow[];
+  } & Partial<BooksLibraryStore> = {},
+): BooksLibraryStore {
+  return {
+    listUpgradeCandidateEditions: vi.fn(async () => options.upgradeCandidates ?? []),
+    listQualityProfiles: vi.fn(async () => options.profiles ?? []),
+    ...options,
   };
 }
 
@@ -283,5 +306,73 @@ describe('books metadata routes with a provider', () => {
     const res = await fetch(`${url}/metadata/work/${WORK_KEY}`);
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+describe('GET /wanted (issue #45)', () => {
+  it('answers with the selected upgrade candidates as edition DTOs', async () => {
+    const store = fakeLibraryStore({
+      upgradeCandidates: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          editionKey: null,
+          isbn10: null,
+          isbn13: null,
+          format: 'mobi',
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/books/Andy Weir/Andy Weir - The Martian.mobi',
+          quality: { format: 'mobi', gradedFrom: 'filename' },
+          authorQualityProfileId: null,
+        },
+      ],
+      profiles: [
+        {
+          id: 'qp-1',
+          name: 'Any',
+          isDefault: true,
+          qualities: [{ format: 'epub' }],
+          upgradeAllowed: true,
+          createdAt: new Date('2026-12-15T00:00:00.000Z'),
+        },
+      ],
+    });
+    const url = await mount(
+      createBooksModule({
+        metadataProvider: fakeProvider(),
+        libraryStore: store,
+      }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      upgradeCandidates: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          editionKey: null,
+          isbn10: null,
+          isbn13: null,
+          format: 'mobi',
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/books/Andy Weir/Andy Weir - The Martian.mobi',
+          quality: { format: 'mobi', gradedFrom: 'filename' },
+        },
+      ],
+    });
+  });
+
+  it('answers with an empty list when nothing is below the cutoff', async () => {
+    const url = await mount(
+      createBooksModule({
+        metadataProvider: fakeProvider(),
+        libraryStore: fakeLibraryStore(),
+      }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/wanted`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ upgradeCandidates: [] });
   });
 });

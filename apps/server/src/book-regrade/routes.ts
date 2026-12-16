@@ -1,0 +1,46 @@
+import { Router } from 'express';
+import { JOB_NAMES, type JobName } from '@mediarr/queue';
+import { SYNC_JOB_DTO } from '@mediarr/shared';
+
+/**
+ * Book re-grade trigger (issue #45). Same shape as the music re-grade
+ * trigger (#41): admin-only mount, answers 202 with the job id that will
+ * run. The fixed dedupe id collapses concurrent triggers into one job
+ * (BullMQ jobIds); completed jobs are removed, freeing the id again.
+ * Profile edits also enqueue this job best-effort (book-quality-profiles
+ * service), so the manual trigger is the recovery path when that enqueue
+ * failed.
+ */
+const BOOK_REGRADE_JOB_ID = 'books-regrade';
+
+export type BookRegradeEnqueue = (
+  jobName: JobName,
+  data: unknown,
+  opts?: { jobId?: string; removeOnComplete?: boolean; removeOnFail?: boolean },
+) => Promise<string>;
+
+export function createBookRegradeTrigger(enqueueJob: BookRegradeEnqueue): () => Promise<string> {
+  return () =>
+    enqueueJob(JOB_NAMES.booksRegrade, {}, {
+      jobId: BOOK_REGRADE_JOB_ID,
+      removeOnComplete: true,
+      removeOnFail: true,
+    });
+}
+
+export interface BookRegradeRouteDeps {
+  triggerRegrade: () => Promise<string>;
+}
+
+export function bookRegradeRoutes(deps: BookRegradeRouteDeps): Router {
+  const router = Router();
+  router.post('/regrade', async (_req, res, next) => {
+    try {
+      const jobId = await deps.triggerRegrade();
+      res.status(202).json(SYNC_JOB_DTO.parse({ jobId }));
+    } catch (error) {
+      next(error);
+    }
+  });
+  return router;
+}

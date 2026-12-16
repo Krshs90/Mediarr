@@ -1,13 +1,19 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { MediarrModule, ModuleContext } from '@mediarr/module-api';
-import { ERROR_RESPONSE } from '@mediarr/shared';
+import { BOOK_WANTED_RESPONSE_DTO, ERROR_RESPONSE } from '@mediarr/shared';
 import { createOpenLibraryClient } from './metadata/openlibrary.js';
 import {
   BooksMetadataError,
   type BooksMetadataErrorReason,
   type BooksMetadataProvider,
 } from './metadata/types.js';
+import {
+  createBooksLibraryStore,
+  toBookEditionDto,
+  type BooksLibraryStore,
+} from './library/store.js';
+import { selectBookUpgradeCandidates } from './quality/wanted.js';
 
 export { createOpenLibraryClient } from './metadata/openlibrary.js';
 export type {
@@ -31,11 +37,35 @@ export {
   type BooksImportItemRow,
   type BooksImportStore,
 } from './import/store.js';
-export { parseBookFormat, parseBookPath, type BookPathParse } from './import/filename.js';
+export {
+  parseBookFormat,
+  parseBookPath,
+  parseBookQuality,
+  type BookPathParse,
+} from './import/filename.js';
+export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';
+export { runBookRegrade, type BookRegradeSummary } from './quality/regrade.js';
+export {
+  createBookRegradeStore,
+  type BookRegradeRow,
+  type BookRegradeStore,
+} from './quality/regrade-store.js';
+export { selectBookUpgradeCandidates } from './quality/wanted.js';
+export {
+  createBooksLibraryStore,
+  parseBookFileQualityOrNull,
+  toBookEditionDto,
+  type BookEditionCandidateRow,
+  type BookQualityProfileRow,
+  type BooksLibraryStore,
+} from './library/store.js';
+export { renderBookEditionFileName, type BookNamingInput } from './naming/format.js';
 
 export interface BooksModuleOptions {
   /** Test seam: use this provider instead of building the real OpenLibrary client. */
   metadataProvider?: BooksMetadataProvider;
+  /** Test seam: use this store instead of querying ctx.db (issue #45). */
+  libraryStore?: BooksLibraryStore;
 }
 
 // Provider failures are upstream problems, not client errors — except a
@@ -62,11 +92,12 @@ const EDITION_KEY_SCHEMA = z.string().regex(/^OL\d+M$/);
 /**
  * Creates the Books module (M7). Slice B (issue #43) lands the metadata
  * routes — book search (title/ISBN), author/work/edition lookups and
- * OpenLibrary cover art. OpenLibrary is anonymous, so the provider is
+ * OpenLibrary cover art; slice D (issue #45) lands the quality grading
+ * and the wanted list. OpenLibrary is anonymous, so the provider is
  * always built and there is no provider_not_configured path; passing
  * `metadataProvider` lets tests inject a fake without touching the network
- * — same seam as the TV, movies and music modules. Library, quality and UI
- * views follow across the milestone (#175, #45, #46).
+ * — same seam as the TV, movies and music modules. UI views follow with
+ * #46.
  */
 export function createBooksModule(options: BooksModuleOptions = {}): MediarrModule {
   const provider: BooksMetadataProvider =
@@ -103,8 +134,31 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
       description:
         'Books library tracking — the Readarr-equivalent module. OpenLibrary metadata lands in M7 (#43); library, quality and UI views follow across the milestone.',
     },
-    createRouter(_ctx: ModuleContext): Router {
+    createRouter(ctx: ModuleContext): Router {
       const router = Router();
+      // The library read surface (#45): the wanted list grades against
+      // author-level profiles. Tests inject a fake store through options;
+      // production builds one over the request's db (the module context).
+      const library = options.libraryStore ?? createBooksLibraryStore(ctx.db);
+
+      // Wanted list (issue #45): editions whose stored grade ranks below
+      // their author's effective profile cutoff. Pure selection over store
+      // rows; the rows carry no hierarchy context yet — author/book names
+      // land with the UI slice (#46), mirroring the music wanted route's
+      // flat track DTO (#41).
+      router.get('/wanted', async (_req: Request, res: Response) => {
+        const [editions, profiles] = await Promise.all([
+          library.listUpgradeCandidateEditions(),
+          library.listQualityProfiles(),
+        ]);
+        res.json(
+          BOOK_WANTED_RESPONSE_DTO.parse({
+            upgradeCandidates: selectBookUpgradeCandidates(editions, profiles).map(
+              toBookEditionDto,
+            ),
+          }),
+        );
+      });
 
       // Book search — the library's entry point (issue #43). Any signed-in
       // user may query it, mirroring the movies and music search routes.

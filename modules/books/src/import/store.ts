@@ -1,5 +1,6 @@
 import { and, eq, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
+import type { BookFileQuality } from '@mediarr/shared';
 
 /**
  * Minimal persistence surface the books import engine (issue #175) needs,
@@ -42,6 +43,8 @@ export interface BookEditionWrite {
   filePath: string;
   /** Extension-derived format token; null when the extension doesn't parse. */
   format: string | null;
+  /** Graded quality from the file extension (#45); null when unparseable. */
+  quality: BookFileQuality | null;
   isbn10: string | null;
   isbn13: string | null;
 }
@@ -185,6 +188,12 @@ export function createBooksImportStore(db: MediarrDb): BooksImportStore {
             // refresh (an ISBN correction re-links the edition to its book).
             bookId: write.bookId,
             filePath: write.filePath,
+            // The grade follows the file's current extension (#45) — like
+            // the music upsert (#41) it always refreshes: an unparseable
+            // extension re-imports as ungraded rather than keeping a stale
+            // grade. The grade is derived from the path, so it mirrors the
+            // path exactly; the server facts below keep fill-never-wipe.
+            quality: write.quality,
             // Server facts refresh when present; holes fill, never wipe —
             // a re-sync without providerIds keeps the tracked ISBN/format.
             ...(write.format !== null ? { format: write.format } : {}),
@@ -201,10 +210,10 @@ export function createBooksImportStore(db: MediarrDb): BooksImportStore {
         format: write.format,
         isbn10: write.isbn10,
         isbn13: write.isbn13,
-        // Quality stays null until #45 defines the graded shape — the
-        // import records the format, it never grades (the regrade job
-        // grades, like music's #41).
-        quality: null,
+        // Quality (#45): the extension grades at import — an unparseable
+        // extension stays null, never guessed (the regrade job re-grades
+        // existing rows, like music's #41).
+        quality: write.quality,
       });
     },
   };

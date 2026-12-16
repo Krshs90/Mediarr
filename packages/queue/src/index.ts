@@ -17,6 +17,7 @@ export const JOB_NAMES = {
   musicImport: 'music.import',
   musicRegrade: 'music.regrade',
   booksImport: 'books.import',
+  booksRegrade: 'books.regrade',
 } as const;
 export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 
