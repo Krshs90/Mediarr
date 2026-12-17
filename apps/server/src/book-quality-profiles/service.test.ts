@@ -240,19 +240,19 @@ describe('createBookQualityProfileService', () => {
   });
 });
 
-describe('assignAuthorProfile', () => {
+describe('setAuthorProfile', () => {
   it('round-trips an assignment and a null reset', async () => {
     const store = createFakeStore([profile('bup-1')]);
     store.authors.set('author-1', null);
     const service = createBookQualityProfileService({ store });
 
-    expect(await service.assignAuthorProfile('author-1', 'bup-1')).toEqual({
+    expect(await service.setAuthorProfile('author-1', 'bup-1')).toEqual({
       authorId: 'author-1',
       profileId: 'bup-1',
     });
     expect(store.authors.get('author-1')).toBe('bup-1');
 
-    expect(await service.assignAuthorProfile('author-1', null)).toEqual({
+    expect(await service.setAuthorProfile('author-1', null)).toEqual({
       authorId: 'author-1',
       profileId: null,
     });
@@ -263,15 +263,15 @@ describe('assignAuthorProfile', () => {
     const service = createBookQualityProfileService({
       store: createFakeStore([profile('bup-1')]),
     });
-    await expectError(service.assignAuthorProfile('author-9', 'bup-1'), 404, 'author_not_found');
-    await expectError(service.assignAuthorProfile('author-9', null), 404, 'author_not_found');
+    await expectError(service.setAuthorProfile('author-9', 'bup-1'), 404, 'author_not_found');
+    await expectError(service.setAuthorProfile('author-9', null), 404, 'author_not_found');
   });
 
   it('rejects an unknown profile with 400 unknown_profile', async () => {
     const store = createFakeStore();
     store.authors.set('author-1', null);
     const service = createBookQualityProfileService({ store });
-    await expectError(service.assignAuthorProfile('author-1', 'bup-9'), 400, 'unknown_profile');
+    await expectError(service.setAuthorProfile('author-1', 'bup-9'), 400, 'unknown_profile');
     expect(store.authors.get('author-1')).toBeNull();
   });
 });
@@ -295,7 +295,7 @@ describe('re-grade trigger hook (issue #45)', () => {
     });
     expect(triggerRegrade).toHaveBeenCalledTimes(1);
 
-    await service.assignAuthorProfile('author-1', 'bup-1');
+    await service.setAuthorProfile('author-1', 'bup-1');
     expect(triggerRegrade).toHaveBeenCalledTimes(2);
 
     await service.remove('bup-1');
