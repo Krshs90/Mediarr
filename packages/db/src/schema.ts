@@ -416,6 +416,26 @@ export const musicTracks = pgTable(
   ],
 );
 
+// Book quality profiles (issue #45): mirrors music_quality_profiles —
+// same shape, own seeded default ("Any", created at startup by the server
+// bootstrap), protected from deletion and the fallback whenever
+// qualityProfileId is null or the referenced profile is deleted. The
+// jsonb allow-list is shaped by BOOK_QUALITY in @mediarr/shared (a format
+// vocabulary — no resolution concept); the db package doesn't depend on
+// shared, so the service layer enforces the shape.
+export const bookQualityProfiles = pgTable(
+  'book_quality_profiles',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    qualities: jsonb('qualities').notNull(),
+    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.name)],
+);
+
 // Books module library tables (M7, issue #44). Readarr-parity hierarchy:
 // authors anchor books, books anchor editions/files. OpenLibrary keys are
 // the provider keys from the metadata integration (#43) and stay null
@@ -434,6 +454,13 @@ export const bookAuthors = pgTable(
     // Author folder on disk; assigned later from the root-folder mapping
     // (issue #22). Null until the author has a home.
     path: text('path'),
+    // Quality profile (issue #45); null → the default profile. Readarr
+    // assigns profiles per author, so the FK lives here rather than on
+    // books or editions. Deleting a profile nulls this (set null), falling
+    // the author back to the default.
+    qualityProfileId: uuid('quality_profile_id').references(() => bookQualityProfiles.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [unique().on(table.authorKey)],

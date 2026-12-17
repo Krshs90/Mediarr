@@ -27,6 +27,8 @@
  * not tracked in v1 — the schema has no series slot (#44).
  */
 
+import type { BookFileQuality } from '@mediarr/shared';
+
 export interface BookPathParse {
   author: string | null;
   /** Year from the book directory's trailing "(YYYY)"; null when absent. */
@@ -34,10 +36,11 @@ export interface BookPathParse {
 }
 
 /**
- * Extension → format token recorded on book_editions.format. Free text
- * until book quality profiles (#45) define the graded vocabulary — the
- * import records what the file IS, never grades it. An unknown extension
- * stays null: it is never guessed into a format.
+ * Extension → format token recorded on book_editions.format — free text
+ * recording what the file IS, including tokens outside the graded
+ * vocabulary (fb2, azw). The graded slot is separate (#45):
+ * parseBookQuality below maps the extension onto the catalog vocabulary.
+ * An unknown extension stays null on both — it is never guessed.
  */
 const FORMAT_BY_EXTENSION: Record<string, string> = {
   epub: 'epub',
@@ -59,6 +62,45 @@ export function parseBookFormat(filePath: string): string | null {
   // eslint-disable-next-line security/detect-object-injection -- FORMAT_BY_EXTENSION is a static code-managed map; an unknown extension yields undefined and is rejected
   const format = FORMAT_BY_EXTENSION[extension];
   return format === undefined ? null : format;
+}
+
+/**
+ * Extension → graded quality (issue #45). The graded vocabulary is the
+ * user-approved portability-first ranking EPUB > PDF > AZW3 > MOBI
+ * (2026-12-16, #45): the open reflowable standard first, the universal
+ * fixed-layout PDF second, the modern Kindle AZW3 third, the legacy MOBI
+ * last. The `.azw` alias maps to azw3 — Kindle's legacy container is the
+ * same generation as azw3, and one graded slot avoids a distinction the
+ * catalog can't act on (the music module's aif→aiff precedent, #41).
+ * Formats outside the graded vocabulary stay null — never guessed: fb2
+ * is a free-text format token the import records but profiles can't rank,
+ * and audiobook formats (m4b, …) grade with the audiobook work (M11).
+ */
+const QUALITY_BY_EXTENSION: Record<string, BookFileQuality> = {
+  epub: { format: 'epub', gradedFrom: 'filename' },
+  pdf: { format: 'pdf', gradedFrom: 'filename' },
+  azw: { format: 'azw3', gradedFrom: 'filename' },
+  azw3: { format: 'azw3', gradedFrom: 'filename' },
+  mobi: { format: 'mobi', gradedFrom: 'filename' },
+};
+
+/**
+ * The graded quality of a file path (issue #45) — the last segment's
+ * extension, lowercase, mapped onto the catalog vocabulary; null when the
+ * extension doesn't parse. Never guessed: an unknown extension is
+ * ungraded, and the import never invents a format.
+ */
+export function parseBookQuality(filePath: string): BookFileQuality | null {
+  const segments = splitPath(filePath);
+  const fileName = segments[segments.length - 1] ?? '';
+  const dot = fileName.lastIndexOf('.');
+  if (dot <= 0) {
+    return null;
+  }
+  const extension = fileName.slice(dot + 1).toLowerCase();
+  // eslint-disable-next-line security/detect-object-injection -- QUALITY_BY_EXTENSION is a static code-managed map; an unknown extension yields undefined and is rejected
+  const quality = QUALITY_BY_EXTENSION[extension];
+  return quality === undefined ? null : quality;
 }
 
 function splitPath(path: string): string[] {

@@ -1421,6 +1421,132 @@ export const MUSIC_RELEASE_METADATA = z.object({
 export type MusicReleaseMetadata = z.infer<typeof MUSIC_RELEASE_METADATA>;
 
 /**
+ * Book quality model (M7, issue #45) — format-based grading with NO
+ * resolution concept, the books half of the quality vocabulary. Same
+ * contract as the video catalog (#109) and music (#41): static,
+ * code-managed (no DB rows, no definition CRUD), array order is the
+ * preference order best first, and grading compares against it.
+ *
+ * Unlike audio, book formats have no objective quality hierarchy — the
+ * ranking is a documented product decision (user-approved 2026-12-16):
+ * portability first. EPUB (the open reflowable standard) ranks above
+ * PDF (universal fixed-layout), which ranks above the Kindle formats —
+ * AZW3 (the modern one) above MOBI (the legacy one; Amazon ended MOBI
+ * support for Send-to-Kindle). Audiobook formats (m4b, …) belong to
+ * M11's vocabulary and grade null here — never guessed (mirrors the
+ * music-audiobooks deferral).
+ */
+export const BOOK_QUALITY_FORMATS = ['epub', 'pdf', 'azw3', 'mobi'] as const;
+
+export const BOOK_QUALITY = z.object({
+  format: z.enum(BOOK_QUALITY_FORMATS),
+});
+export type BookQuality = z.infer<typeof BOOK_QUALITY>;
+
+/** Every catalog format, best first — the seeded "Any" profile's list. */
+export function allBookQualities(): BookQuality[] {
+  return BOOK_QUALITY_FORMATS.map((format) => ({ format }));
+}
+
+/** The graded file quality stored in book_editions.quality (contract from #45). */
+export const BOOK_FILE_QUALITY = BOOK_QUALITY.extend({
+  /** How the quality was determined; filename extension for now (#45). */
+  gradedFrom: z.literal('filename'),
+});
+export type BookFileQuality = z.infer<typeof BOOK_FILE_QUALITY>;
+
+/**
+ * Book quality profile (M7, issue #45) — the books counterpart of the
+ * music profile (#41) on a parallel table: a format allow-list instead
+ * of resolution/source, same preference-order and cutoff semantics.
+ */
+export const BOOK_QUALITY_PROFILE_REQUEST = z.object({
+  name: z.string().trim().min(1).max(100),
+  /** Non-empty allow-list; duplicate formats are rejected. */
+  qualities: z.array(BOOK_QUALITY).min(1),
+  upgradeAllowed: z.boolean(),
+});
+export type BookQualityProfileRequest = z.infer<typeof BOOK_QUALITY_PROFILE_REQUEST>;
+
+export const BOOK_QUALITY_PROFILE_DTO = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The seeded default ("Any"); protected from deletion. */
+  isDefault: z.boolean(),
+  qualities: z.array(BOOK_QUALITY),
+  upgradeAllowed: z.boolean(),
+  createdAt: z.string(),
+});
+export type BookQualityProfileDto = z.infer<typeof BOOK_QUALITY_PROFILE_DTO>;
+
+/**
+ * Author→profile assignment; null resets the author to the default
+ * profile. Readarr assigns quality profiles per author (an author's whole
+ * library shares one profile), so the books assignment lives on the
+ * author — like music (#41), unlike movies (#37) where it lives on the
+ * movie.
+ */
+export const BOOK_PROFILE_REQUEST = z.object({
+  profileId: z.uuid().nullable(),
+});
+export type BookProfileRequest = z.infer<typeof BOOK_PROFILE_REQUEST>;
+
+/**
+ * Book naming (M7, issue #45). One global format template renders the
+ * target edition filename; the vocabulary mirrors the episode/movie/
+ * music ones with book data. Config + preview only: actual file renaming
+ * is M10 — and so is the per-book directory level a real layout needs
+ * (the preview shows the author folder, like the other modules show the
+ * entity folder).
+ */
+export const BOOK_NAMING_PLACEHOLDERS = ['{author}', '{title}', '{year}'] as const;
+
+/** Readarr-like default; reads fall back to it until the first PUT stores one. */
+export const BOOK_NAMING_DEFAULT_FORMAT = '{author} - {title}';
+
+export const BOOK_NAMING_FORMAT_MAX_LENGTH = 200;
+
+export type BookNamingFormatParse = NamingFormatParse;
+
+export function parseBookNamingFormat(value: unknown): BookNamingFormatParse {
+  return parseNamingFormat(value, BOOK_NAMING_PLACEHOLDERS, BOOK_NAMING_FORMAT_MAX_LENGTH);
+}
+
+export const BOOK_NAMING_REQUEST = z.object({
+  format: z.string().trim().min(1),
+});
+export type BookNamingRequest = z.infer<typeof BOOK_NAMING_REQUEST>;
+
+export const BOOK_NAMING_DTO = z.object({
+  format: z.string(),
+});
+export type BookNamingDto = z.infer<typeof BOOK_NAMING_DTO>;
+
+export const BOOK_NAMING_PREVIEW_REQUEST = z.object({
+  editionId: z.uuid(),
+  /**
+   * Optional format override so the settings UI can preview an
+   * in-progress edit live (mirrors issues #112/#37/#41); the service
+   * validates it exactly like a stored format. Omitted → the stored
+   * format renders.
+   */
+  format: z.string().optional(),
+});
+export type BookNamingPreviewRequest = z.infer<typeof BOOK_NAMING_PREVIEW_REQUEST>;
+
+/**
+ * Preview render of a tracked edition. `path` is the author folder prefix
+ * when the author has one assigned, null otherwise — an unassigned author
+ * previews as the bare filename with no directory.
+ */
+export const BOOK_NAMING_PREVIEW_DTO = z.object({
+  editionId: z.string(),
+  fileName: z.string(),
+  path: z.string().nullable(),
+});
+export type BookNamingPreviewDto = z.infer<typeof BOOK_NAMING_PREVIEW_DTO>;
+
+/**
  * A tracked book author (M7, issue #44). Authors anchor the Readarr-parity
  * book/edition hierarchy; authorKey is the OpenLibrary provider key (#43),
  * null until the author is matched.
@@ -1434,6 +1560,8 @@ export const BOOK_AUTHOR_DTO = z.object({
   monitored: z.boolean(),
   /** Author folder on disk; null until a root folder assigns one. */
   path: z.string().nullable(),
+  /** Quality profile (issue #45); null → the default profile. */
+  qualityProfileId: z.string().nullable(),
   /** Full ISO-8601 timestamp. */
   createdAt: z.string(),
 });
@@ -1461,13 +1589,22 @@ export const BOOK_EDITION_DTO = z.object({
   editionKey: z.string().nullable(),
   isbn10: z.string().nullable(),
   isbn13: z.string().nullable(),
-  /** File format ('epub', 'pdf', …); free text until issue #45. */
+  /**
+   * Extension-derived format token (#175). Free text by design: it records
+   * what the file IS — including formats outside the graded vocabulary
+   * (#45: 'azw', 'fb2', …) — while `quality` grades only catalog formats,
+   * never-guessed.
+   */
   format: z.string().nullable(),
   /** Synced media-server item this file is matched to (issue #175), if any. */
   mediaItemId: z.string().nullable(),
   filePath: z.string().nullable(),
-  /** Quality slot; shape lands with book quality profiles (issue #45). */
-  quality: z.unknown().nullable(),
+  /**
+   * Graded file quality (BOOK_FILE_QUALITY); null until a file is imported
+   * or re-graded (#45/#175). Typed since #45: the slot's shape is the #45
+   * contract, and every producer parses it never-guessed before serializing.
+   */
+  quality: BOOK_FILE_QUALITY.nullable(),
 });
 export type BookEditionDto = z.infer<typeof BOOK_EDITION_DTO>;
 
@@ -1556,3 +1693,17 @@ export const ERROR_RESPONSE = z.object({
   message: z.string().optional(),
 });
 export type ErrorResponse = z.infer<typeof ERROR_RESPONSE>;
+
+/**
+ * Wanted-list response (M7, issue #45): editions whose stored grade ranks
+ * below their author's effective profile cutoff — the books counterpart of
+ * the music wanted response (#41). Like music, the movie-shaped `missing`
+ * half (monitored books without a file) has no counterpart in this slice,
+ * and the rows carry no hierarchy context yet — author/book names land
+ * with the UI slice (#46) on the same additive path as
+ * MUSIC_WANTED_TRACK_DTO.
+ */
+export const BOOK_WANTED_RESPONSE_DTO = z.object({
+  upgradeCandidates: z.array(BOOK_EDITION_DTO),
+});
+export type BookWantedResponse = z.infer<typeof BOOK_WANTED_RESPONSE_DTO>;

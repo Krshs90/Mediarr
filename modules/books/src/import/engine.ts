@@ -1,4 +1,4 @@
-import { parseBookFormat, parseBookPath } from './filename.js';
+import { parseBookFormat, parseBookPath, parseBookQuality } from './filename.js';
 import type { BookAuthorRow, BookRefByIsbn, BookRow, BooksImportStore } from './store.js';
 
 /**
@@ -43,8 +43,10 @@ import type { BookAuthorRow, BookRefByIsbn, BookRow, BooksImportStore } from './
  * part of this slice") and follows the TV (#87), movies (#144) and music
  * (#160) filename-only precedent.
  *
- * Quality stays null until #45 defines the graded book shape — the import
- * records the format (extension-derived), it never grades it.
+ * Quality (#45): editions grade from the file extension at import — the
+ * format token records what the file IS (free text), the graded quality
+ * maps it onto the shared catalog vocabulary. An unparseable extension
+ * stays null on both: never guessed.
  */
 
 export type BooksUnparsedReason = 'no_file' | 'no_author' | 'ambiguous_title';
@@ -57,6 +59,8 @@ export interface BooksImportSummary {
   booksMatched: number;
   /** Editions written (upserted — re-imports refresh, never duplicate). */
   editionsWritten: number;
+  /** Written editions whose file extension graded a quality (issue #45). */
+  editionsGraded: number;
   /** Created book rows whose year came from the path (server had none). */
   booksYearFromPath: number;
   /** Static reason codes only — item ids, never paths or filenames. */
@@ -124,6 +128,7 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
   let booksCreated = 0;
   let booksMatched = 0;
   let editionsWritten = 0;
+  let editionsGraded = 0;
   let booksYearFromPath = 0;
   let attributed = 0;
   const unparsed: BooksImportSummary['unparsed'] = [];
@@ -245,18 +250,25 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
       }
     }
 
-    // Quality stays null until #45 defines the graded book shape — the
-    // format token records what the file IS, it never grades it.
+    // Format + quality (#45/#175): the extension records what the file IS
+    // (free-text format token) and grades it onto the shared catalog
+    // vocabulary; an unparseable extension stays null on both — never
+    // guessed.
     const format = parseBookFormat(filePath);
+    const quality = parseBookQuality(filePath);
     await store.upsertEdition({
       bookId: book.bookId,
       mediaItemId: item.id,
       filePath,
       format,
+      quality,
       isbn10: isbn.isbn10,
       isbn13: isbn.isbn13,
     });
     editionsWritten += 1;
+    if (quality !== null) {
+      editionsGraded += 1;
+    }
     attributed += 1;
   }
 
@@ -267,6 +279,7 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
     booksCreated,
     booksMatched,
     editionsWritten,
+    editionsGraded,
     booksYearFromPath,
     unparsed,
     parseSuccessRate:

@@ -21,10 +21,12 @@ packages/module-api  The MediarrModule contract every media module implements
 modules/tv         TV module (Sonarr parity; complete in M3)
 modules/movies     Movies module (Radarr parity; M5 in flight)
 modules/music      Music module (Lidarr parity; M6 in flight)
+modules/books      Books module (Readarr parity; M7 in flight)
 ```
 
 Build order matters: `shared` → `db` → `module-api` → `queue` → `module-tv` →
-`module-movies` → `module-music` → `server` → `web` (root `npm run build` encodes this).
+`module-movies` → `module-music` → `module-books` → `server` → `web` (root
+`npm run build` encodes this).
 
 ## Key design decisions
 

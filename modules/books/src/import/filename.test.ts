@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseBookFormat, parseBookPath } from './filename.js';
+import { parseBookFormat, parseBookPath, parseBookQuality } from './filename.js';
 
 describe('parseBookPath', () => {
   it('splits a two-token "<author> - <title>" filename, keeping the first split canonical', () => {
@@ -95,5 +95,49 @@ describe('parseBookFormat', () => {
     expect(parseBookFormat('/books/a/file.docx')).toBeNull();
     expect(parseBookFormat('/books/a/file')).toBeNull();
     expect(parseBookFormat('/books/a/.epub')).toBeNull();
+  });
+});
+
+describe('parseBookQuality', () => {
+  it('maps known extensions onto the graded catalog vocabulary (#45)', () => {
+    expect(parseBookQuality('/books/a/file.epub')).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookQuality('/books/a/file.pdf')).toEqual({
+      format: 'pdf',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookQuality('/books/a/file.azw3')).toEqual({
+      format: 'azw3',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookQuality('/books/a/file.mobi')).toEqual({
+      format: 'mobi',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('maps the legacy .azw alias to azw3 — one graded Kindle generation', () => {
+    expect(parseBookQuality('/books/a/file.azw')).toEqual({
+      format: 'azw3',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('lowercases the extension before mapping', () => {
+    expect(parseBookQuality('/books/a/file.EPUB')).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('never guesses: out-of-vocabulary, unknown and missing extensions stay null', () => {
+    // fb2 records a format token at import but sits outside the graded
+    // vocabulary — profiles can't rank it, so it never grades (#45).
+    expect(parseBookQuality('/books/a/file.fb2')).toBeNull();
+    expect(parseBookQuality('/books/a/file.docx')).toBeNull();
+    expect(parseBookQuality('/books/a/file')).toBeNull();
+    expect(parseBookQuality('/books/a/.epub')).toBeNull();
   });
 });

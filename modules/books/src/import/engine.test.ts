@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { BookFileQuality } from '@mediarr/shared';
 import { runBooksImport } from './engine.js';
 import type {
   BookEditionWrite,
@@ -24,6 +25,8 @@ interface FakeEdition {
   mediaItemId: string | null;
   filePath: string;
   format: string | null;
+  /** Graded quality (#45); null when the file's extension doesn't parse. */
+  quality: BookFileQuality | null;
   isbn10: string | null;
   isbn13: string | null;
 }
@@ -115,6 +118,9 @@ function fakeStore(state: Partial<FakeState> = {}): BooksImportStore & { state: 
       if (existing !== undefined) {
         existing.bookId = write.bookId;
         existing.filePath = write.filePath;
+        // The grade follows the file's current extension (#45) — always
+        // refreshed, mirroring the real store and the music upsert (#41).
+        existing.quality = write.quality;
         if (write.format !== null) {
           existing.format = write.format;
         }
@@ -132,6 +138,7 @@ function fakeStore(state: Partial<FakeState> = {}): BooksImportStore & { state: 
         mediaItemId: write.mediaItemId,
         filePath: write.filePath,
         format: write.format,
+        quality: write.quality,
         isbn10: write.isbn10,
         isbn13: write.isbn13,
       });
@@ -174,6 +181,7 @@ describe('runBooksImport — attribution', () => {
         mediaItemId: 'mi-1',
         filePath: RIORDAN_PATH,
         format: 'epub',
+        quality: { format: 'epub', gradedFrom: 'filename' },
         isbn10: null,
         isbn13: '9780241538210',
       },
@@ -185,6 +193,7 @@ describe('runBooksImport — attribution', () => {
       booksCreated: 1,
       booksMatched: 0,
       editionsWritten: 1,
+      editionsGraded: 1,
       booksYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -285,6 +294,7 @@ describe('runBooksImport — attribution', () => {
       booksCreated: 0,
       booksMatched: 0,
       editionsWritten: 0,
+      editionsGraded: 0,
       booksYearFromPath: 0,
       unparsed: [{ itemId: 'mi-1', reason: 'ambiguous_title' }],
       parseSuccessRate: 0,
@@ -408,6 +418,7 @@ describe('runBooksImport — attribution', () => {
       booksCreated: 0,
       booksMatched: 0,
       editionsWritten: 0,
+      editionsGraded: 0,
       booksYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: null,
@@ -440,6 +451,9 @@ describe('runBooksImport — provider ISBN', () => {
           mediaItemId: 'mi-old',
           filePath: '/books/Rick Riordan/The Lost Hero/Rick Riordan - The Lost Hero.epub',
           format: 'epub',
+          // Tracked before #45 graded imports — null until a re-import or
+          // regrade refreshes it.
+          quality: null,
           isbn10: null,
           isbn13: '9780439655484',
         },
@@ -457,6 +471,7 @@ describe('runBooksImport — provider ISBN', () => {
         mediaItemId: 'mi-2',
         filePath: '/books/Rick Riordan/The Lost Hero (reissue)/Rick Riordan - The Lost Hero.epub',
         format: 'epub',
+        quality: { format: 'epub', gradedFrom: 'filename' },
         isbn10: null,
         isbn13: '9780439655484',
       },
@@ -562,6 +577,7 @@ describe('runBooksImport — provider ISBN', () => {
           mediaItemId: 'mi-x',
           filePath: '/x',
           format: null,
+          quality: null,
           isbn10: null,
           isbn13: '9781423160922',
         },
@@ -571,6 +587,7 @@ describe('runBooksImport — provider ISBN', () => {
           mediaItemId: 'mi-y',
           filePath: '/y',
           format: null,
+          quality: null,
           isbn10: null,
           isbn13: '9781423160922',
         },
@@ -669,6 +686,7 @@ describe('runBooksImport — re-import idempotency', () => {
       booksCreated: 3,
       booksMatched: 0,
       editionsWritten: 3,
+      editionsGraded: 3,
       booksYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -685,6 +703,7 @@ describe('runBooksImport — re-import idempotency', () => {
       // 2 via ISBN + 1 via exact title.
       booksMatched: 3,
       editionsWritten: 3,
+      editionsGraded: 3,
       booksYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -720,5 +739,93 @@ describe('runBooksImport — re-import idempotency', () => {
     expect(store.state.editions).toHaveLength(1);
     expect(store.state.editions[0]?.isbn13).toBe('9780439655484');
     expect(store.state.books).toHaveLength(1);
+  });
+});
+
+describe('runBooksImport — quality grading (#45)', () => {
+  it('grades written editions from their file extensions', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/books/Andy Weir/The Martian/Andy Weir - The Martian.epub' }),
+        item('mi-2', { filePath: '/books/Andy Weir/The Martian/Andy Weir - The Martian.mobi' }),
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.editionsWritten).toBe(2);
+    expect(summary.editionsGraded).toBe(2);
+    expect(store.state.writes.map((write) => write.quality)).toEqual([
+      { format: 'epub', gradedFrom: 'filename' },
+      { format: 'mobi', gradedFrom: 'filename' },
+    ]);
+    expect(store.state.editions.map((edition) => edition.quality)).toEqual([
+      { format: 'epub', gradedFrom: 'filename' },
+      { format: 'mobi', gradedFrom: 'filename' },
+    ]);
+  });
+
+  it('maps the .azw alias to azw3 while recording the azw format token', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/books/Some Author/A Book/Some Author - A Book.azw' })],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(store.state.writes[0]?.format).toBe('azw');
+    expect(store.state.writes[0]?.quality).toEqual({ format: 'azw3', gradedFrom: 'filename' });
+    expect(summary.editionsGraded).toBe(1);
+  });
+
+  it('records the fb2 format token but never grades it — outside the vocabulary', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/books/Some Author/A Book/Some Author - A Book.fb2' })],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(store.state.writes[0]?.format).toBe('fb2');
+    expect(store.state.writes[0]?.quality).toBeNull();
+    expect(summary.editionsWritten).toBe(1);
+    expect(summary.editionsGraded).toBe(0);
+  });
+
+  it('never guesses: an unparseable extension still attributes the item', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/books/Rick Riordan/A Book/Rick Riordan - A Book.docx' })],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(store.state.writes).toHaveLength(1);
+    expect(store.state.writes[0]?.format).toBeNull();
+    expect(store.state.writes[0]?.quality).toBeNull();
+    expect(store.state.editions[0]?.quality).toBeNull();
+    expect(summary.unparsed).toEqual([]);
+    expect(summary.editionsGraded).toBe(0);
+  });
+
+  it('refreshes a stale grade with the path even when the new extension is unparseable', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/books/Some Author/A Book/Some Author - A Book.xyz' })],
+      authors: [{ id: 'author-1', name: 'Some Author' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'A Title', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: 'mi-1',
+          filePath: '/books/Some Author/A Book/Some Author - A Book.xyz',
+          // Stale from a previous .mobi import; the grade mirrors the
+          // current path, the fill-never-wipe format token stays.
+          format: 'mobi',
+          quality: { format: 'mobi', gradedFrom: 'filename' },
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(store.state.editions).toHaveLength(1);
+    expect(store.state.editions[0]?.quality).toBeNull();
+    expect(store.state.editions[0]?.format).toBe('mobi');
+    expect(summary.editionsGraded).toBe(0);
   });
 });

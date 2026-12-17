@@ -29,6 +29,16 @@ import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
 import { createBooksImportTrigger, booksImportRoutes } from './books-import/routes.js';
+import { createBookRegradeTrigger, bookRegradeRoutes } from './book-regrade/routes.js';
+import { createBookQualityProfileStore } from './book-quality-profiles/store.js';
+import { createBookQualityProfileService } from './book-quality-profiles/service.js';
+import {
+  bookProfileRoutes,
+  bookQualityProfileRoutes,
+} from './book-quality-profiles/routes.js';
+import { createBookNamingStore } from './book-naming/store.js';
+import { createBookNamingService } from './book-naming/service.js';
+import { bookNamingRoutes } from './book-naming/routes.js';
 import { createMusicRegradeTrigger, musicRegradeRoutes } from './music-regrade/routes.js';
 import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
 import { createMusicQualityProfileService } from './music-quality-profiles/service.js';
@@ -247,6 +257,49 @@ export function createApp(deps: AppDeps): Express {
   // TV/movie/music imports — admin-only with the same 202 + job-id trigger
   // shape and fixed dedupe jobId.
   app.use(`${API_PREFIX}/books`, requireAuthMiddleware, requireAdmin, booksImportRoutes({ triggerImport: createBooksImportTrigger(deps.enqueueJob) }));
+  // Book quality profiles (issue #45): admin-only, mirroring the music
+  // profile management (#41). The seeded default ("Any") is protected
+  // from deletion; author assignment lives under /books with the other
+  // books config (Readarr assigns profiles per author).
+  const bookQualityProfileService = createBookQualityProfileService({
+    store: createBookQualityProfileStore(deps.db),
+    // Profile edits, removals and author reassignments sweep the library
+    // (#45); same fixed dedupe id as the manual trigger.
+    triggerRegrade: createBookRegradeTrigger(deps.enqueueJob),
+  });
+  app.use(
+    `${API_PREFIX}/books-quality-profiles`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookQualityProfileRoutes({ service: bookQualityProfileService }),
+  );
+  app.use(
+    `${API_PREFIX}/books`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookProfileRoutes({ service: bookQualityProfileService }),
+  );
+  // Book re-grade (issue #45): re-parses stored edition qualities across
+  // the library. Admin-only with the same 202 + job-id trigger shape;
+  // profile edits enqueue the same job best-effort (see the
+  // book-quality-profiles service).
+  app.use(
+    `${API_PREFIX}/books`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookRegradeRoutes({ triggerRegrade: createBookRegradeTrigger(deps.enqueueJob) }),
+  );
+  // Book naming (issue #45): settings-level books configuration and its
+  // preview — admin-only like the rest of the /books config surface.
+  // Preview renders only; actual file renaming executes in M10.
+  app.use(
+    `${API_PREFIX}/books/naming`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookNamingRoutes({
+      service: createBookNamingService({ store: createBookNamingStore(deps.db) }),
+    }),
+  );
   // Music quality profiles (issue #41): admin-only, mirroring the movie
   // profile management (#37). The seeded default ("Any") is protected
   // from deletion; artist assignment lives under /music with the other
