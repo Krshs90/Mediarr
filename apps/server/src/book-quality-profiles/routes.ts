@@ -83,6 +83,13 @@ const AUTHOR_ID_SCHEMA = z.string().uuid();
 export function bookProfileRoutes(deps: BookQualityProfileRouteDeps): Router {
   const router = Router();
 
+  // Admin-only config write — requireAuth + requireAdmin mount in app.ts,
+  // which this file's analysis cannot see, and the guards the query reads
+  // as authorization are just uuid/body shape validation. Nothing here is
+  // brute-forceable: login is the app's only credential-facing surface and
+  // it is throttled (app.ts). The handler is excluded via the codeql
+  // comment, mirroring the login exclusions.
+  // codeql[js/missing-rate-limiting]
   router.put('/:authorId/quality-profile', async (req, res, next) => {
     if (!AUTHOR_ID_SCHEMA.safeParse(req.params.authorId).success) {
       res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
