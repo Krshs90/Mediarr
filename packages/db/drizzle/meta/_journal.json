@@ -134,6 +134,13 @@
       "when": 1797627860339,
       "tag": "0018_lowly_the_renegades",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797636173137,
+      "tag": "0019_cold_angel",
+      "breakpoints": true
     }
   ]
 }

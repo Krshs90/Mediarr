@@ -1,0 +1,326 @@
+import type {
+  DownloadClientDto,
+  DownloadClientHealth,
+  DownloadClientRequest,
+  DownloadClientTestResult,
+  DownloadClientType,
+  TorrentAddRequest,
+  TorrentAddResult,
+  TorrentDto,
+} from '@mediarr/shared';
+import { DOWNLOAD_CLIENT_HEALTH } from '@mediarr/shared';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import type { HttpFetch } from '../media-servers/clients.js';
+import {
+  createTransmissionClient,
+  DownloadClientRpcError,
+  type DownloadClient,
+  type DownloadClientOptions,
+} from './clients.js';
+import type { DownloadClientRow, DownloadClientStore } from './store.js';
+
+/** Static error codes only — never derived from user input or upstream bodies. */
+export class DownloadClientError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = 'DownloadClientError';
+  }
+}
+
+export interface DownloadClientServiceDeps {
+  store: DownloadClientStore;
+  /** From CREDENTIAL_KEY; absent means credential operations are refused. */
+  credentialKey?: string;
+  /** Injectable for tests; defaults to the global fetch. */
+  fetchImpl?: HttpFetch;
+}
+
+export interface DownloadClientService {
+  list(): Promise<DownloadClientDto[]>;
+  create(request: DownloadClientRequest): Promise<DownloadClientDto>;
+  update(id: string, request: DownloadClientRequest): Promise<DownloadClientDto>;
+  remove(id: string): Promise<void>;
+  test(id: string): Promise<DownloadClientTestResult>;
+  testRequest(request: DownloadClientRequest): Promise<DownloadClientTestResult>;
+  listTorrents(clientId: string): Promise<TorrentDto[]>;
+  addTorrent(clientId: string, request: TorrentAddRequest): Promise<TorrentAddResult>;
+  pauseTorrent(clientId: string, torrentId: string): Promise<void>;
+  resumeTorrent(clientId: string, torrentId: string): Promise<void>;
+  removeTorrent(clientId: string, torrentId: string): Promise<void>;
+}
+
+/**
+ * Per-type client factories. The Record is keyed by DOWNLOAD_CLIENT_TYPE so
+ * adding qBittorrent (#31) is a compile error until its factory exists.
+ */
+const CLIENT_FACTORIES: Record<DownloadClientType, (options: DownloadClientOptions) => DownloadClient> = {
+  transmission: createTransmissionClient,
+};
+
+function toDto(row: DownloadClientRow): DownloadClientDto {
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    url: row.url,
+    username: row.username,
+    createdAt: row.createdAt.toISOString(),
+    health: parseHealth(row.health),
+  };
+}
+
+/** jsonb is untyped at the DB boundary — expose only well-shaped outcomes. */
+function parseHealth(value: unknown): DownloadClientHealth | null {
+  const parsed = DOWNLOAD_CLIENT_HEALTH.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Accepts only plain http(s) origins, rejecting embedded userinfo, queries
+ * and fragments so a stored URL can't smuggle credentials or redirect the
+ * probe elsewhere. Trailing slash is normalized away. Mirrors the
+ * media-server URL rules (normalizeServerUrl) with this service's error type.
+ */
+export function normalizeClientUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+/**
+ * Validates the add-torrent link: a magnet URI, or an http(s) URL without
+ * userinfo (the client fetches the URL itself; a path on its host is not
+ * meaningful from here). Query and fragment are legitimate torrent-URL
+ * parts (tracker announce params) and stay allowed.
+ */
+export function validateTorrentLink(link: string): void {
+  if (link.startsWith('magnet:')) {
+    if (link.length <= 'magnet:'.length) {
+      throw new DownloadClientError(400, 'invalid_request');
+    }
+    return;
+  }
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  if (url.username || url.password) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+}
+
+/**
+ * Torrent identifiers are info hashes — 40 hex characters on every client
+ * implemented so far (Transmission hashString, qBittorrent hash). Validating
+ * the shape here turns a typo into a 400 instead of a silent no-op upstream.
+ */
+const TORRENT_ID = /^[0-9a-fA-F]{40}$/;
+
+function validateTorrentId(torrentId: string): void {
+  if (!TORRENT_ID.test(torrentId)) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+}
+
+/** The credential pair rule: both fields or neither, never one alone. */
+function resolveCredentialPair(
+  request: DownloadClientRequest,
+): { username: string; password: string } | null {
+  const { username, password } = request;
+  if ((username === undefined) !== (password === undefined)) {
+    throw new DownloadClientError(400, 'credential_required');
+  }
+  if (username === undefined || password === undefined) {
+    return null;
+  }
+  return { username, password };
+}
+
+export function createDownloadClientService(deps: DownloadClientServiceDeps): DownloadClientService {
+  const fetchImpl: HttpFetch = deps.fetchImpl ?? globalThis.fetch;
+
+  function requireCredentialKey(): string {
+    if (!deps.credentialKey) {
+      throw new DownloadClientError(503, 'credential_key_required');
+    }
+    return deps.credentialKey;
+  }
+
+  function clientFor(row: DownloadClientRow): DownloadClient {
+    // A stored password can only be opened with the credential key; an
+    // unauthenticated client needs no key.
+    const password =
+      row.password === null ? null : decryptSecret(requireCredentialKey(), row.password);
+    const factory = CLIENT_FACTORIES[row.type];
+    return factory({
+      url: row.url,
+      username: row.username,
+      password,
+      fetchImpl,
+    });
+  }
+
+  /** Runs one operation against a stored client, mapping RPC failures to 502. */
+  async function withClient<T>(clientId: string, run: (client: DownloadClient) => Promise<T>): Promise<T> {
+    const row = await deps.store.getById(clientId);
+    if (!row) {
+      throw new DownloadClientError(404, 'not_found');
+    }
+    const client = clientFor(row);
+    try {
+      return await run(client);
+    } catch (error) {
+      if (error instanceof DownloadClientRpcError) {
+        throw new DownloadClientError(502, error.code);
+      }
+      throw error;
+    }
+  }
+
+  async function probeOutcome(client: DownloadClient): Promise<DownloadClientTestResult> {
+    const outcome = await client.probe();
+    if (!outcome.ok) {
+      return { ok: false, message: outcome.message };
+    }
+    return { ok: true, version: outcome.version };
+  }
+
+  return {
+    async list() {
+      const rows = await deps.store.list();
+      return rows.map(toDto);
+    },
+
+    async create(request) {
+      const url = normalizeClientUrl(request.url);
+      const pair = resolveCredentialPair(request);
+      let username: string | null = null;
+      let password: string | null = null;
+      if (pair !== null) {
+        username = pair.username;
+        password = encryptSecret(requireCredentialKey(), pair.password);
+      }
+      const row = await deps.store.insert({
+        name: request.name.trim(),
+        type: request.type,
+        url,
+        username,
+        password,
+      });
+      return toDto(row);
+    },
+
+    async update(id, request) {
+      const existing = await deps.store.getById(id);
+      if (!existing) {
+        throw new DownloadClientError(404, 'not_found');
+      }
+      const url = normalizeClientUrl(request.url);
+      const typeChanged = existing.type !== request.type;
+      const pair = resolveCredentialPair(request);
+      let username = existing.username;
+      let password = existing.password;
+      if (pair !== null) {
+        username = pair.username;
+        password = encryptSecret(requireCredentialKey(), pair.password);
+      } else if (typeChanged && password !== null) {
+        // A stored credential belongs to the old integration; switching type
+        // requires supplying the new one (same posture as media servers).
+        throw new DownloadClientError(400, 'credential_required');
+      }
+      const row = await deps.store.update(id, {
+        name: request.name.trim(),
+        type: request.type,
+        url,
+        username,
+        password,
+      });
+      if (!row) {
+        throw new DownloadClientError(404, 'not_found');
+      }
+      // The stored outcome describes the old configuration; drop it so the UI
+      // can't show a healthy badge for a client that just changed.
+      await deps.store.setHealth(id, null);
+      return toDto(row);
+    },
+
+    async remove(id) {
+      const removed = await deps.store.remove(id);
+      if (!removed) {
+        throw new DownloadClientError(404, 'not_found');
+      }
+    },
+
+    async test(id) {
+      const row = await deps.store.getById(id);
+      if (!row) {
+        throw new DownloadClientError(404, 'not_found');
+      }
+      const result = await probeOutcome(clientFor(row));
+      // Persist so the health sweep and the UI share one source of truth.
+      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });
+      return result;
+    },
+
+    async testRequest(request) {
+      const url = normalizeClientUrl(request.url);
+      const pair = resolveCredentialPair(request);
+      const client = CLIENT_FACTORIES[request.type]({
+        url,
+        username: pair?.username ?? null,
+        password: pair?.password ?? null,
+        fetchImpl,
+      });
+      return probeOutcome(client);
+    },
+
+    async listTorrents(clientId) {
+      return withClient(clientId, async (client) => client.listTorrents());
+    },
+
+    async addTorrent(clientId, request) {
+      validateTorrentLink(request.link);
+      return withClient(clientId, (client) =>
+        client.addTorrent({
+          link: request.link,
+          ...(request.category !== undefined ? { category: request.category } : {}),
+          ...(request.path !== undefined ? { path: request.path } : {}),
+          ...(request.paused !== undefined ? { paused: request.paused } : {}),
+        }),
+      );
+    },
+
+    async pauseTorrent(clientId, torrentId) {
+      validateTorrentId(torrentId);
+      await withClient(clientId, (client) => client.pause([torrentId]));
+    },
+
+    async resumeTorrent(clientId, torrentId) {
+      validateTorrentId(torrentId);
+      await withClient(clientId, (client) => client.resume([torrentId]));
+    },
+
+    async removeTorrent(clientId, torrentId) {
+      validateTorrentId(torrentId);
+      await withClient(clientId, (client) => client.remove([torrentId]));
+    },
+  };
+}

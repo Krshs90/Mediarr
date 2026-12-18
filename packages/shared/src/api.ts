@@ -1179,6 +1179,125 @@ export const INDEXER_SEARCH_ERROR = z.object({
 export type IndexerSearchError = z.infer<typeof INDEXER_SEARCH_ERROR>;
 
 /**
+ * Download clients (M10, issue #30): torrent clients modules grab through.
+ * Global infrastructure like media servers and indexers — top-level routes,
+ * credentials encrypted at rest. qBittorrent joins the enum with #31.
+ */
+export const DOWNLOAD_CLIENT_TYPE = z.enum(['transmission']);
+export type DownloadClientType = z.infer<typeof DOWNLOAD_CLIENT_TYPE>;
+
+/**
+ * One health-probe outcome. `message` is always a static reason code
+ * (unreachable, timeout, unauthorized, unexpected_status_<n>, rpc_error),
+ * never a response body or URL.
+ */
+export const DOWNLOAD_CLIENT_TEST_RESULT = z.object({
+  ok: z.boolean(),
+  /** Client software version at probe time; present on healthy probes only. */
+  version: z.string().optional(),
+  message: z.string().optional(),
+});
+export type DownloadClientTestResult = z.infer<typeof DOWNLOAD_CLIENT_TEST_RESULT>;
+
+/** The last probe outcome persisted for a client, stamped with when. */
+export const DOWNLOAD_CLIENT_HEALTH = DOWNLOAD_CLIENT_TEST_RESULT.extend({
+  checkedAt: z.string(),
+});
+export type DownloadClientHealth = z.infer<typeof DOWNLOAD_CLIENT_HEALTH>;
+
+/**
+ * A download-client configuration. Never carries the password — only the
+ * fact that one is configured; the username is not secret and is exposed
+ * so the settings UI (#33) can show it.
+ */
+export const DOWNLOAD_CLIENT_DTO = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: DOWNLOAD_CLIENT_TYPE,
+  url: z.string(),
+  /** HTTP basic-auth username; null when no auth is configured. */
+  username: z.string().nullable(),
+  createdAt: z.string(),
+  /** Last health-check outcome, or null when never checked. */
+  health: DOWNLOAD_CLIENT_HEALTH.nullable(),
+});
+export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
+
+/**
+ * Add/edit request. `username` + `password` are the HTTP basic-auth
+ * credentials (Transmission RPC auth): both or neither — supplying exactly
+ * one is rejected. On edit, omitting both keeps the stored credential;
+ * there is no credential-clearing path (same posture as media servers).
+ */
+export const DOWNLOAD_CLIENT_REQUEST = z.object({
+  name: z.string().trim().min(1).max(100),
+  type: DOWNLOAD_CLIENT_TYPE,
+  url: z.url(),
+  username: z.string().trim().min(1).max(100).optional(),
+  password: z.string().min(1).max(1024).optional(),
+});
+export type DownloadClientRequest = z.infer<typeof DOWNLOAD_CLIENT_REQUEST>;
+
+/**
+ * Normalized torrent state across download clients — Transmission reports
+ * numeric statuses, qBittorrent string ones (#31); both map onto this set.
+ */
+export const TORRENT_STATUS = z.enum([
+  'paused',
+  'queued',
+  'verifying',
+  'downloading',
+  'seeding',
+  'error',
+]);
+export type TorrentStatus = z.infer<typeof TORRENT_STATUS>;
+
+/**
+ * A torrent as reported by a download client (issue #30). Reads are live
+ * from the client — Mediarr keeps no local torrent rows until the import
+ * pipeline (#32) needs to track grabs.
+ */
+export const TORRENT_DTO = z.object({
+  /** Client-stable torrent identifier: the info hash. */
+  id: z.string(),
+  name: z.string(),
+  status: TORRENT_STATUS,
+  /** Fraction complete, 0..1. */
+  progress: z.number().min(0).max(1),
+  /** Where the client writes the data; null when the client doesn't report it. */
+  downloadPath: z.string().nullable(),
+  /** The client's category/label; null when the torrent carries none. */
+  category: z.string().nullable(),
+  addedAt: z.string().nullable(),
+  /** When the download completed; null until it has. */
+  completedAt: z.string().nullable(),
+});
+export type TorrentDto = z.infer<typeof TORRENT_DTO>;
+
+/**
+ * Add-torrent request (issue #30). `link` is a magnet URI or an http(s) URL
+ * of a .torrent file — the client fetches URLs itself. `category` maps to
+ * the client's category/label concept, `path` to the download directory, and
+ * `paused` adds the torrent stopped — the "delayed start" knob; release
+ * aging at grab time belongs to the grab pipelines (#29 and friends).
+ */
+export const TORRENT_ADD_REQUEST = z.object({
+  link: z.string().trim().min(1).max(8192),
+  category: z.string().trim().min(1).max(100).optional(),
+  path: z.string().trim().min(1).max(1024).optional(),
+  paused: z.boolean().optional(),
+});
+export type TorrentAddRequest = z.infer<typeof TORRENT_ADD_REQUEST>;
+
+/** Outcome of adding a torrent; `duplicate` when the client already had it. */
+export const TORRENT_ADD_RESULT = z.object({
+  id: z.string(),
+  name: z.string(),
+  duplicate: z.boolean(),
+});
+export type TorrentAddResult = z.infer<typeof TORRENT_ADD_RESULT>;
+
+/**
  * Search fan-out outcome: merged, deduplicated releases plus per-indexer
  * failures. A search where some indexers failed still answers 200 — the
  * errors array says which indexers didn't contribute.
