@@ -30,12 +30,6 @@ import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/r
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
 import { createBooksImportTrigger, booksImportRoutes } from './books-import/routes.js';
 import { createBookRegradeTrigger, bookRegradeRoutes } from './book-regrade/routes.js';
-import { createBookQualityProfileStore } from './book-quality-profiles/store.js';
-import { createBookQualityProfileService } from './book-quality-profiles/service.js';
-import {
-  bookProfileRoutes,
-  bookQualityProfileRoutes,
-} from './book-quality-profiles/routes.js';
 import { createBookNamingStore } from './book-naming/store.js';
 import { createBookNamingService } from './book-naming/service.js';
 import { bookNamingRoutes } from './book-naming/routes.js';
@@ -43,12 +37,6 @@ import { createBooksManagementStore } from './books-management/store.js';
 import { createBookManagementService } from './books-management/service.js';
 import { bookManagementRoutes } from './books-management/routes.js';
 import { createMusicRegradeTrigger, musicRegradeRoutes } from './music-regrade/routes.js';
-import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
-import { createMusicQualityProfileService } from './music-quality-profiles/service.js';
-import {
-  musicProfileRoutes,
-  musicQualityProfileRoutes,
-} from './music-quality-profiles/routes.js';
 import { createMusicNamingStore } from './music-naming/store.js';
 import { createMusicNamingService } from './music-naming/service.js';
 import { musicNamingRoutes } from './music-naming/routes.js';
@@ -62,12 +50,6 @@ import {
 import { createMovieCollectionAdminStore } from './movies-collections/store.js';
 import { moviesCollectionRoutes } from './movies-collections/routes.js';
 import { createMoviesRegradeTrigger, moviesRegradeRoutes } from './movies-regrade/routes.js';
-import { createMovieQualityProfileStore } from './movie-quality-profiles/store.js';
-import { createMovieQualityProfileService } from './movie-quality-profiles/service.js';
-import {
-  movieProfileRoutes,
-  movieQualityProfileRoutes,
-} from './movie-quality-profiles/routes.js';
 import { createMovieManagementStore } from './movie-management/store.js';
 import { createMovieManagementService } from './movie-management/service.js';
 import { movieManagementRoutes } from './movie-management/routes.js';
@@ -79,9 +61,13 @@ import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js'
 import { createRootFolderStore } from './root-folders/store.js';
 import { createRootFolderService } from './root-folders/service.js';
 import { rootFolderRoutes } from './root-folders/routes.js';
-import { createQualityProfileStore } from './quality-profiles/store.js';
-import { createQualityProfileService } from './quality-profiles/service.js';
-import { qualityProfileRoutes, seriesProfileRoutes } from './quality-profiles/routes.js';
+import { createQualityProfileModule } from './quality-profiles/module.js';
+import {
+  BOOKS_MODULE,
+  MOVIES_MODULE,
+  MUSIC_MODULE,
+  TV_MODULE,
+} from './quality-profiles/modules.js';
 import { createTvSeriesAdminStore } from './tv-series/store.js';
 import { createTvSeriesService } from './tv-series/service.js';
 import { tvSeriesRoutes } from './tv-series/routes.js';
@@ -260,32 +246,32 @@ export function createApp(deps: AppDeps): Express {
   // TV/movie/music imports — admin-only with the same 202 + job-id trigger
   // shape and fixed dedupe jobId.
   app.use(`${API_PREFIX}/books`, requireAuthMiddleware, requireAdmin, booksImportRoutes({ triggerImport: createBooksImportTrigger(deps.enqueueJob) }));
-  // Book quality profiles (issue #45): admin-only, mirroring the music
-  // profile management (#41). The seeded default ("Any") is protected
-  // from deletion; author assignment lives under /books with the other
-  // books config (Readarr assigns profiles per author).
-  const bookQualityProfileService = createBookQualityProfileService({
-    store: createBookQualityProfileStore(deps.db),
+  // Book quality profiles (issue #205; management was #45): one shared
+  // factory serves every module — admin-only, the seeded default ("Any")
+  // is protected from deletion; author assignment lives under /books with
+  // the other books config (Readarr assigns profiles per author).
+  const bookQualityProfiles = createQualityProfileModule(BOOKS_MODULE, {
+    db: deps.db,
     // Profile edits, removals and author reassignments sweep the library
     // (#45); same fixed dedupe id as the manual trigger.
     triggerRegrade: createBookRegradeTrigger(deps.enqueueJob),
   });
   app.use(
-    `${API_PREFIX}/books-quality-profiles`,
+    `${API_PREFIX}/books/quality-profiles`,
     requireAuthMiddleware,
     requireAdmin,
-    bookQualityProfileRoutes({ service: bookQualityProfileService }),
+    bookQualityProfiles.managementRoutes,
   );
   app.use(
     `${API_PREFIX}/books`,
     requireAuthMiddleware,
     requireAdmin,
-    bookProfileRoutes({ service: bookQualityProfileService }),
+    bookQualityProfiles.assignmentRoutes,
   );
   // Book re-grade (issue #45): re-parses stored edition qualities across
   // the library. Admin-only with the same 202 + job-id trigger shape;
   // profile edits enqueue the same job best-effort (see the
-  // book-quality-profiles service).
+  // quality-profiles service).
   app.use(
     `${API_PREFIX}/books`,
     requireAuthMiddleware,
@@ -316,27 +302,27 @@ export function createApp(deps: AppDeps): Express {
       service: createBookManagementService({ store: createBooksManagementStore(deps.db) }),
     }),
   );
-  // Music quality profiles (issue #41): admin-only, mirroring the movie
-  // profile management (#37). The seeded default ("Any") is protected
-  // from deletion; artist assignment lives under /music with the other
-  // music config (Lidarr assigns profiles per artist).
-  const musicQualityProfileService = createMusicQualityProfileService({
-    store: createMusicQualityProfileStore(deps.db),
+  // Music quality profiles (issue #205; management was #41): one shared
+  // factory serves every module — admin-only, the seeded default ("Any")
+  // is protected from deletion; artist assignment lives under /music with
+  // the other music config (Lidarr assigns profiles per artist).
+  const musicQualityProfiles = createQualityProfileModule(MUSIC_MODULE, {
+    db: deps.db,
     // Profile edits, removals and artist reassignments sweep the library
     // (#41); same fixed dedupe id as the manual trigger.
     triggerRegrade: createMusicRegradeTrigger(deps.enqueueJob),
   });
   app.use(
-    `${API_PREFIX}/music-quality-profiles`,
+    `${API_PREFIX}/music/quality-profiles`,
     requireAuthMiddleware,
     requireAdmin,
-    musicQualityProfileRoutes({ service: musicQualityProfileService }),
+    musicQualityProfiles.managementRoutes,
   );
   app.use(
     `${API_PREFIX}/music`,
     requireAuthMiddleware,
     requireAdmin,
-    musicProfileRoutes({ service: musicQualityProfileService }),
+    musicQualityProfiles.assignmentRoutes,
   );
   // Music-library management (issue #42): the artist and album monitored
   // toggles — admin-only like the rest of the /music config surface; the
@@ -355,7 +341,7 @@ export function createApp(deps: AppDeps): Express {
   // Music re-grade (issue #41): re-parses stored track qualities across
   // the library. Admin-only with the same 202 + job-id trigger shape;
   // profile edits enqueue the same job best-effort (see the
-  // music-quality-profiles service).
+  // quality-profiles service).
   app.use(
     `${API_PREFIX}/music`,
     requireAuthMiddleware,
@@ -394,27 +380,27 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     moviesCollectionRoutes({ store: createMovieCollectionAdminStore(deps.db) }),
   );
-  // Movie quality profiles (issue #37): admin-only, mirroring the TV
-  // profile management (#109). The seeded default ("Any") is protected
-  // from deletion; movie assignment lives under /movies with the other
-  // movie config.
-  const movieQualityProfileService = createMovieQualityProfileService({
-    store: createMovieQualityProfileStore(deps.db),
+  // Movie quality profiles (issue #205; management was #37): one shared
+  // factory serves every module — admin-only, the seeded default ("Any")
+  // is protected from deletion; movie assignment lives under /movies with
+  // the other movie config.
+  const movieQualityProfiles = createQualityProfileModule(MOVIES_MODULE, {
+    db: deps.db,
     // Profile edits, removals and movie reassignments sweep the library
     // (#37); same fixed dedupe id as the manual trigger.
     triggerRegrade: createMoviesRegradeTrigger(deps.enqueueJob),
   });
   app.use(
-    `${API_PREFIX}/movie-quality-profiles`,
+    `${API_PREFIX}/movies/quality-profiles`,
     requireAuthMiddleware,
     requireAdmin,
-    movieQualityProfileRoutes({ service: movieQualityProfileService }),
+    movieQualityProfiles.managementRoutes,
   );
   app.use(
     `${API_PREFIX}/movies`,
     requireAuthMiddleware,
     requireAdmin,
-    movieProfileRoutes({ service: movieQualityProfileService }),
+    movieQualityProfiles.assignmentRoutes,
   );
   // Movie-library management (issue #38): the monitored toggle and the
   // manual identify flow — admin-only like the rest of the /movies config
@@ -434,7 +420,7 @@ export function createApp(deps: AppDeps): Express {
   // Movie re-grade (issue #37): re-parses stored movie qualities across
   // the library. Admin-only with the same 202 + job-id trigger shape;
   // profile edits enqueue the same job best-effort (see the
-  // movie-quality-profiles service).
+  // quality-profiles service).
   app.use(
     `${API_PREFIX}/movies`,
     requireAuthMiddleware,
@@ -481,26 +467,27 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     rootFolderRoutes({ service: createRootFolderService({ store: createRootFolderStore(deps.db) }) }),
   );
-  // Quality profiles (issue #109): admin-only infrastructure configuration,
+  // Quality profiles (issue #205; TV management was #109): one shared
+  // factory serves every module — admin-only infrastructure configuration,
   // like root folders. The seeded default ("Any") is protected from
   // deletion; series assignment lives under /tv with the other TV config.
-  const qualityProfileService = createQualityProfileService({
-    store: createQualityProfileStore(deps.db),
+  const tvQualityProfiles = createQualityProfileModule(TV_MODULE, {
+    db: deps.db,
     // Profile edits, removals and series reassignments sweep the library
     // (issue #110); same fixed dedupe id as the manual trigger.
     triggerRegrade: createTvRegradeTrigger(deps.enqueueJob),
   });
   app.use(
-    `${API_PREFIX}/quality-profiles`,
+    `${API_PREFIX}/tv/quality-profiles`,
     requireAuthMiddleware,
     requireAdmin,
-    qualityProfileRoutes({ service: qualityProfileService }),
+    tvQualityProfiles.managementRoutes,
   );
   app.use(
     `${API_PREFIX}/tv`,
     requireAuthMiddleware,
     requireAdmin,
-    seriesProfileRoutes({ service: qualityProfileService }),
+    tvQualityProfiles.assignmentRoutes,
   );
   // Series-library management (issue #123): the monitored toggle and the
   // manual identify flow — admin-only like the rest of the /tv config

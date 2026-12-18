@@ -243,11 +243,16 @@ export function createMovieLibraryStore(db: MediarrDb): MovieLibraryStore {
       // Title order matches the TV series grid (#123); the web UI owns any
       // further display ordering.
       return db
-        .select({ ...MOVIE_COLUMNS, qualityProfileName: schema.movieQualityProfiles.name })
+        .select({ ...MOVIE_COLUMNS, qualityProfileName: schema.qualityProfiles.name })
         .from(schema.movies)
+        // The shared profile table (#205): the join also pins the module,
+        // so a cross-module id can never surface another module's name.
         .leftJoin(
-          schema.movieQualityProfiles,
-          eq(schema.movies.qualityProfileId, schema.movieQualityProfiles.id),
+          schema.qualityProfiles,
+          and(
+            eq(schema.movies.qualityProfileId, schema.qualityProfiles.id),
+            eq(schema.qualityProfiles.module, 'movies'),
+          ),
         )
         .orderBy(asc(schema.movies.title));
     },
@@ -256,13 +261,16 @@ export function createMovieLibraryStore(db: MediarrDb): MovieLibraryStore {
       const [row] = await db
         .select({
           ...MOVIE_COLUMNS,
-          qualityProfileName: schema.movieQualityProfiles.name,
+          qualityProfileName: schema.qualityProfiles.name,
           collectionName: schema.movieCollections.name,
         })
         .from(schema.movies)
         .leftJoin(
-          schema.movieQualityProfiles,
-          eq(schema.movies.qualityProfileId, schema.movieQualityProfiles.id),
+          schema.qualityProfiles,
+          and(
+            eq(schema.movies.qualityProfileId, schema.qualityProfiles.id),
+            eq(schema.qualityProfiles.module, 'movies'),
+          ),
         )
         .leftJoin(
           schema.movieCollections,
@@ -274,7 +282,10 @@ export function createMovieLibraryStore(db: MediarrDb): MovieLibraryStore {
     },
 
     async listQualityProfiles() {
-      const rows = await db.select().from(schema.movieQualityProfiles);
+      const rows = await db
+        .select()
+        .from(schema.qualityProfiles)
+        .where(eq(schema.qualityProfiles.module, 'movies'));
       return rows.map((row) => {
         // Stored rows are always written by the profile service, so a
         // failure here means data corruption, not user error (same stance

@@ -2,22 +2,41 @@ import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+// Aliased so the bare `Response` below stays the global fetch Response —
+// the route assertions drive the app over HTTP, not express objects.
+import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
+import type { BookQuality, MusicQuality, TvQuality } from '@mediarr/shared';
+import {
+  BOOKS_MODULE,
+  MUSIC_MODULE,
+  MOVIES_MODULE,
+  TV_MODULE,
+  type QualityProfileEntityIdKey,
+  type QualityProfileEntityNotFoundCode,
+  type QualityProfileModuleDefinition,
+} from './modules.js';
+import { entityProfileRoutes, qualityProfileRoutes } from './routes.js';
 import { createQualityProfileService } from './service.js';
-import { qualityProfileRoutes, seriesProfileRoutes } from './routes.js';
 import type { QualityProfileRow, QualityProfileStore } from './store.js';
 
 const servers: Server[] = [];
 
-/** In-memory store stand-in shared by the CRUD and series-assignment mounts. */
-function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore & {
-  series: Map<string, string | null>;
+/**
+ * The shared routes (issue #205) are exercised once per module definition,
+ * mounted exactly where app.ts mounts them — management at
+ * /<module>/quality-profiles, the per-item assignment under /<module> — so
+ * the URL normalization (#205) is pinned alongside the behavior.
+ */
+
+/** In-memory store stand-in shared by the CRUD and assignment mounts. */
+function createFakeStore(moduleId: string, initial: QualityProfileRow[] = []): QualityProfileStore & {
+  entities: Map<string, string | null>;
 } {
   const rows = [...initial];
-  const series = new Map<string, string | null>();
+  const entities = new Map<string, string | null>();
   return {
-    series,
+    entities,
     async list() {
       return [...rows];
     },
@@ -31,9 +50,11 @@ function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore
       return rows.find((row) => row.isDefault) ?? null;
     },
     async insert(row) {
+      // uuids like the real store's defaultRandom — the assignment route
+      // validates profileId with z.uuid() before the service sees it.
       const created: QualityProfileRow = {
-        // Real UUIDs: assignment requests are validated against z.uuid().
         id: randomUUID(),
+        module: moduleId,
         name: row.name,
         isDefault: row.isDefault ?? false,
         qualities: row.qualities,
@@ -57,34 +78,355 @@ function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore
       rows.splice(index, 1);
       return true;
     },
-    async seriesExists(seriesId) {
-      return series.has(seriesId);
+    async entityExists(entityId) {
+      return entities.has(entityId);
     },
-    async getSeriesQualityProfileId(seriesId) {
-      return series.get(seriesId) ?? null;
+    async getEntityQualityProfileId(entityId) {
+      return entities.get(entityId) ?? null;
     },
-    async setSeriesQualityProfileId(seriesId, profileId) {
-      if (!series.has(seriesId)) return false;
-      series.set(seriesId, profileId);
+    async setEntityQualityProfileId(entityId, profileId) {
+      if (!entities.has(entityId)) return false;
+      entities.set(entityId, profileId);
       return true;
     },
   };
 }
 
-async function mount(store: ReturnType<typeof createFakeStore>): Promise<string> {
-  const service = createQualityProfileService({ store });
-  const app = express();
-  app.use(express.json());
-  app.use('/quality-profiles', qualityProfileRoutes({ service }));
-  app.use('/tv', seriesProfileRoutes({ service }));
-  app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
-    res.status(500).json({ error: 'internal_error' });
+/** Sample allow-list entries + the invalid-body variants per vocabulary. */
+interface RouteFixture<Q> {
+  first: Q;
+  second: Q;
+  /**
+   * Wire-level bodies the module's criteria schema must reject with 400
+   * invalid_request. Typed as unknown[] on purpose — the values are
+   * deliberately outside the criteria vocabulary, so they can't satisfy Q;
+   * they only ever travel through JSON.stringify.
+   */
+  invalidQualities: unknown[];
+}
+
+interface RouteTestCase<Q, K extends QualityProfileEntityIdKey> {
+  moduleId: string;
+  definition: QualityProfileModuleDefinition<Q, K>;
+  fixture: RouteFixture<Q>;
+  entityIdKey: K;
+  entityNotFoundCode: QualityProfileEntityNotFoundCode;
+}
+
+const VIDEO_FIXTURE: RouteFixture<TvQuality> = {
+  first: { resolution: '1080p', source: 'web' },
+  second: { resolution: '720p', source: 'bluray' },
+  // Empty list (schema min(1)) and unknown resolution (schema enum) — the
+  // third invalid variant (missing upgradeAllowed) is vocabulary-independent.
+  invalidQualities: [
+    { resolution: '8k', source: 'web' },
+  ],
+};
+
+const MUSIC_FIXTURE: RouteFixture<MusicQuality> = {
+  first: { format: 'flac' },
+  second: { format: 'mp3' },
+  invalidQualities: [{ format: 'wma' }],
+};
+
+const BOOK_FIXTURE: RouteFixture<BookQuality> = {
+  first: { format: 'epub' },
+  second: { format: 'pdf' },
+  invalidQualities: [{ format: 'doc' }],
+};
+
+async function expectJson(res: Response, status: number, body: unknown) {
+  expect(res.status).toBe(status);
+  await expect(res.json()).resolves.toEqual(body);
+}
+
+function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
+  label: string,
+  testCase: RouteTestCase<Q, K>,
+): void {
+  const { moduleId, definition, fixture, entityIdKey, entityNotFoundCode } = testCase;
+
+  async function mount(store: QualityProfileStore): Promise<string> {
+    const service = createQualityProfileService({ store, definition });
+    const app = express();
+    app.use(express.json());
+    app.use(`/${moduleId}/quality-profiles`, qualityProfileRoutes({ service, definition }));
+    app.use(`/${moduleId}`, entityProfileRoutes({ service, definition }));
+    app.use((error: Error, _req: Request, res: ExpressResponse, _next: NextFunction) => {
+      res.status(500).json({ error: 'internal_error' });
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const { port } = server.address() as AddressInfo;
+    servers.push(server);
+    return `http://127.0.0.1:${port}`;
+  }
+
+  /** The assignment URL for an entity id, built from the module definition. */
+  function assignmentUrl(baseUrl: string, entityId: string): string {
+    const path = definition.assignmentRoutePath.replace(/:[A-Za-z]+/, entityId);
+    return `${baseUrl}/${moduleId}${path}`;
+  }
+
+  const MANAGEMENT = `quality-profiles`;
+
+  describe(`quality-profile routes — ${label}`, () => {
+    it('lists profiles as DTOs at /<module>/quality-profiles', async () => {
+      const url = await mount(
+        createFakeStore(moduleId, [
+          {
+            id: 'qp-1',
+            module: moduleId,
+            name: 'Any',
+            isDefault: true,
+            qualities: [fixture.first],
+            upgradeAllowed: true,
+            createdAt: new Date('2026-12-11T00:00:00Z'),
+          },
+        ]),
+      );
+      const res = await fetch(`${url}/${moduleId}/${MANAGEMENT}`);
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual([
+        {
+          id: 'qp-1',
+          name: 'Any',
+          isDefault: true,
+          qualities: [fixture.first],
+          upgradeAllowed: true,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      ]);
+    });
+
+    it('creates with 201 and rejects invalid bodies with 400 invalid_request', async () => {
+      const url = await mount(createFakeStore(moduleId));
+      const request = {
+        name: 'HD',
+        qualities: [fixture.first, fixture.second],
+        upgradeAllowed: true,
+      };
+      const res = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { id: string; name: string };
+      expect(body.name).toBe('HD');
+
+      for (const invalid of [
+        // Empty allow-list (schema min(1))
+        { ...request, qualities: [] },
+        // Unknown criteria value (schema enum)
+        { ...request, qualities: fixture.invalidQualities },
+        // Missing upgradeAllowed
+        { name: 'X', qualities: [fixture.first] },
+      ]) {
+        const bad = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(invalid),
+        });
+        expect(bad.status).toBe(400);
+        await expect(bad.json()).resolves.toEqual({ error: 'invalid_request' });
+      }
+    });
+
+    it('answers 409 name_conflict on duplicate names', async () => {
+      const url = await mount(createFakeStore(moduleId));
+      const first = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD',
+          qualities: [fixture.first, fixture.second],
+          upgradeAllowed: true,
+        }),
+      });
+      expect(first.status).toBe(201);
+      const second = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'HD', qualities: [fixture.first], upgradeAllowed: true }),
+      });
+      await expectJson(second, 409, { error: 'name_conflict' });
+    });
+
+    it('rejects duplicate quality entries with 400 duplicate_quality', async () => {
+      const url = await mount(createFakeStore(moduleId));
+      const res = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Dupes',
+          qualities: [fixture.first, fixture.first],
+          upgradeAllowed: true,
+        }),
+      });
+      await expectJson(res, 400, { error: 'duplicate_quality' });
+    });
+
+    it('updates with 200 and 404s on unknown ids', async () => {
+      const url = await mount(createFakeStore(moduleId));
+      const created = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD',
+          qualities: [fixture.first, fixture.second],
+          upgradeAllowed: true,
+        }),
+      });
+      const { id } = (await created.json()) as { id: string };
+
+      const updated = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD+',
+          qualities: [fixture.first],
+          upgradeAllowed: false,
+        }),
+      });
+      expect(updated.status).toBe(200);
+      await expect(updated.json()).resolves.toMatchObject({ name: 'HD+', upgradeAllowed: false });
+
+      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-9`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD',
+          qualities: [fixture.first],
+          upgradeAllowed: true,
+        }),
+      });
+      await expectJson(missing, 404, { error: 'not_found' });
+    });
+
+    it('deletes with 204, protects the default with 409 and 404s on unknown ids', async () => {
+      const store = createFakeStore(moduleId, [
+        {
+          id: 'qp-default',
+          module: moduleId,
+          name: 'Any',
+          isDefault: true,
+          qualities: [fixture.first],
+          upgradeAllowed: true,
+          createdAt: new Date('2026-12-11T00:00:00Z'),
+        },
+      ]);
+      const url = await mount(store);
+
+      const protectedRes = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-default`, {
+        method: 'DELETE',
+      });
+      await expectJson(protectedRes, 409, { error: 'default_protected' });
+
+      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-9`, { method: 'DELETE' });
+      expect(missing.status).toBe(404);
+
+      const created = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD',
+          qualities: [fixture.first, fixture.second],
+          upgradeAllowed: true,
+        }),
+      });
+      const { id } = (await created.json()) as { id: string };
+      const deleted = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${id}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(204);
+    });
   });
-  const server = app.listen(0);
-  await new Promise<void>((resolve) => server.once('listening', resolve));
-  const { port } = server.address() as AddressInfo;
-  servers.push(server);
-  return `http://127.0.0.1:${port}`;
+
+  describe(`PUT /${moduleId}${definition.assignmentRoutePath}`, () => {
+    it('assigns a profile and round-trips through the store', async () => {
+      const store = createFakeStore(moduleId);
+      const entityId = randomUUID();
+      store.entities.set(entityId, null);
+      const url = await mount(store);
+      const profileRes = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'HD',
+          qualities: [fixture.first, fixture.second],
+          upgradeAllowed: true,
+        }),
+      });
+      const { id: profileId } = (await profileRes.json()) as { id: string };
+
+      const res = await fetch(assignmentUrl(url, entityId), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId }),
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ [entityIdKey]: entityId, profileId });
+      expect(store.entities.get(entityId)).toBe(profileId);
+    });
+
+    it('resets to the default with profileId null', async () => {
+      const store = createFakeStore(moduleId);
+      const entityId = randomUUID();
+      store.entities.set(entityId, 'qp-1');
+      const url = await mount(store);
+      const res = await fetch(assignmentUrl(url, entityId), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId: null }),
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ [entityIdKey]: entityId, profileId: null });
+      expect(store.entities.get(entityId)).toBeNull();
+    });
+
+    it(`answers 404 ${entityNotFoundCode} for unknown entities and 400 for unknown profiles`, async () => {
+      const store = createFakeStore(moduleId);
+      const entityId = randomUUID();
+      store.entities.set(entityId, null);
+      const url = await mount(store);
+
+      const unknownEntity = await fetch(assignmentUrl(url, randomUUID()), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId: null }),
+      });
+      await expectJson(unknownEntity, 404, { error: entityNotFoundCode });
+
+      const unknownProfile = await fetch(assignmentUrl(url, entityId), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId: randomUUID() }),
+      });
+      await expectJson(unknownProfile, 400, { error: 'unknown_profile' });
+    });
+
+    it('rejects malformed entity ids and bodies with 400 invalid_request', async () => {
+      // The uuid guard is unified across every module's assignment route
+      // (#205) — TV included — so a malformed id never reaches Postgres.
+      const store = createFakeStore(moduleId);
+      const entityId = randomUUID();
+      store.entities.set(entityId, null);
+      const url = await mount(store);
+
+      const malformedId = await fetch(assignmentUrl(url, 'not-a-uuid'), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId: null }),
+      });
+      await expectJson(malformedId, 400, { error: 'invalid_request' });
+
+      const malformedBody = await fetch(assignmentUrl(url, entityId), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileId: 'not-a-uuid' }),
+      });
+      await expectJson(malformedBody, 400, { error: 'invalid_request' });
+    });
+  });
 }
 
 afterAll(async () => {
@@ -93,233 +435,34 @@ afterAll(async () => {
   );
 });
 
-const HD_REQUEST = {
-  name: 'HD',
-  qualities: [
-    { resolution: '1080p', source: 'web' },
-    { resolution: '720p', source: 'bluray' },
-  ],
-  upgradeAllowed: true,
-};
-
-describe('quality-profile CRUD routes', () => {
-  it('lists profiles as DTOs', async () => {
-    const url = await mount(
-      createFakeStore([
-        {
-          id: 'qp-1',
-          name: 'Any',
-          isDefault: true,
-          qualities: [{ resolution: '1080p', source: 'web' }],
-          upgradeAllowed: true,
-          createdAt: new Date('2026-12-11T00:00:00Z'),
-        },
-      ]),
-    );
-    const res = await fetch(`${url}/quality-profiles`);
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual([
-      {
-        id: 'qp-1',
-        name: 'Any',
-        isDefault: true,
-        qualities: [{ resolution: '1080p', source: 'web' }],
-        upgradeAllowed: true,
-        createdAt: '2026-12-11T00:00:00.000Z',
-      },
-    ]);
-  });
-
-  it('creates with 201 and rejects invalid bodies with 400 invalid_request', async () => {
-    const url = await mount(createFakeStore());
-    const res = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    expect(res.status).toBe(201);
-    const body = (await res.json()) as { id: string; name: string };
-    expect(body.name).toBe('HD');
-
-    for (const invalid of [
-      // Empty allow-list (schema min(1))
-      { ...HD_REQUEST, qualities: [] },
-      // Unknown resolution (schema enum)
-      { ...HD_REQUEST, qualities: [{ resolution: '8k', source: 'web' }] },
-      // Missing upgradeAllowed
-      { name: 'X', qualities: [{ resolution: '720p', source: 'web' }] },
-    ]) {
-      const bad = await fetch(`${url}/quality-profiles`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(invalid),
-      });
-      expect(bad.status).toBe(400);
-      await expect(bad.json()).resolves.toEqual({ error: 'invalid_request' });
-    }
-  });
-
-  it('answers 409 name_conflict on duplicate names', async () => {
-    const store = createFakeStore();
-    const url = await mount(store);
-    const first = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    expect(first.status).toBe(201);
-    const second = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...HD_REQUEST, qualities: [{ resolution: '480p', source: 'dvd' }] }),
-    });
-    expect(second.status).toBe(409);
-    await expect(second.json()).resolves.toEqual({ error: 'name_conflict' });
-  });
-
-  it('rejects duplicate quality pairs with 400 duplicate_quality', async () => {
-    const url = await mount(createFakeStore());
-    const res = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ...HD_REQUEST,
-        qualities: [
-          { resolution: '720p', source: 'web' },
-          { resolution: '720p', source: 'web' },
-        ],
-      }),
-    });
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({ error: 'duplicate_quality' });
-  });
-
-  it('updates with 200 and 404s on unknown ids', async () => {
-    const url = await mount(createFakeStore());
-    const created = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    const { id } = (await created.json()) as { id: string };
-
-    const updated = await fetch(`${url}/quality-profiles/${id}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...HD_REQUEST, name: 'HD+', upgradeAllowed: false }),
-    });
-    expect(updated.status).toBe(200);
-    await expect(updated.json()).resolves.toMatchObject({ name: 'HD+', upgradeAllowed: false });
-
-    const missing = await fetch(`${url}/quality-profiles/qp-9`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    expect(missing.status).toBe(404);
-    await expect(missing.json()).resolves.toEqual({ error: 'not_found' });
-  });
-
-  it('deletes with 204, protects the default with 409 and 404s on unknown ids', async () => {
-    const store = createFakeStore([
-      {
-        id: 'qp-default',
-        name: 'Any',
-        isDefault: true,
-        qualities: [{ resolution: '1080p', source: 'web' }],
-        upgradeAllowed: true,
-        createdAt: new Date('2026-12-11T00:00:00Z'),
-      },
-    ]);
-    const url = await mount(store);
-
-    const protectedRes = await fetch(`${url}/quality-profiles/qp-default`, { method: 'DELETE' });
-    expect(protectedRes.status).toBe(409);
-    await expect(protectedRes.json()).resolves.toEqual({ error: 'default_protected' });
-
-    const missing = await fetch(`${url}/quality-profiles/qp-9`, { method: 'DELETE' });
-    expect(missing.status).toBe(404);
-
-    const created = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    const { id } = (await created.json()) as { id: string };
-    const deleted = await fetch(`${url}/quality-profiles/${id}`, { method: 'DELETE' });
-    expect(deleted.status).toBe(204);
-  });
+runRouteSuite('tv', {
+  moduleId: 'tv',
+  definition: TV_MODULE,
+  fixture: VIDEO_FIXTURE,
+  entityIdKey: 'seriesId',
+  entityNotFoundCode: 'series_not_found',
 });
 
-describe('PUT /tv/series/:seriesId/quality-profile', () => {
-  it('assigns a profile and round-trips through the store', async () => {
-    const store = createFakeStore();
-    store.series.set('series-1', null);
-    const url = await mount(store);
-    const profileRes = await fetch(`${url}/quality-profiles`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(HD_REQUEST),
-    });
-    const { id: profileId } = (await profileRes.json()) as { id: string };
+runRouteSuite('movies', {
+  moduleId: 'movies',
+  definition: MOVIES_MODULE,
+  fixture: VIDEO_FIXTURE,
+  entityIdKey: 'movieId',
+  entityNotFoundCode: 'movie_not_found',
+});
 
-    const res = await fetch(`${url}/tv/series/series-1/quality-profile`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ profileId }),
-    });
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ seriesId: 'series-1', profileId });
-    expect(store.series.get('series-1')).toBe(profileId);
-  });
+runRouteSuite('music', {
+  moduleId: 'music',
+  definition: MUSIC_MODULE,
+  fixture: MUSIC_FIXTURE,
+  entityIdKey: 'artistId',
+  entityNotFoundCode: 'artist_not_found',
+});
 
-  it('resets to the default with profileId null', async () => {
-    const store = createFakeStore();
-    store.series.set('series-1', 'qp-1');
-    const url = await mount(store);
-    const res = await fetch(`${url}/tv/series/series-1/quality-profile`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ profileId: null }),
-    });
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ seriesId: 'series-1', profileId: null });
-    expect(store.series.get('series-1')).toBeNull();
-  });
-
-  it('answers 404 for unknown series and 400 for unknown profiles', async () => {
-    const store = createFakeStore();
-    store.series.set('series-1', null);
-    const url = await mount(store);
-
-    const unknownSeries = await fetch(`${url}/tv/series/series-9/quality-profile`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ profileId: null }),
-    });
-    expect(unknownSeries.status).toBe(404);
-    await expect(unknownSeries.json()).resolves.toEqual({ error: 'series_not_found' });
-
-    const unknownProfile = await fetch(`${url}/tv/series/series-1/quality-profile`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      // Valid UUID syntax, but no such profile in the store.
-      body: JSON.stringify({ profileId: randomUUID() }),
-    });
-    expect(unknownProfile.status).toBe(400);
-    await expect(unknownProfile.json()).resolves.toEqual({ error: 'unknown_profile' });
-  });
-
-  it('rejects malformed bodies with 400 invalid_request', async () => {
-    const store = createFakeStore();
-    store.series.set('series-1', null);
-    const url = await mount(store);
-    const res = await fetch(`${url}/tv/series/series-1/quality-profile`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ profileId: 'not-a-uuid' }),
-    });
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
-  });
+runRouteSuite('books', {
+  moduleId: 'books',
+  definition: BOOKS_MODULE,
+  fixture: BOOK_FIXTURE,
+  entityIdKey: 'authorId',
+  entityNotFoundCode: 'author_not_found',
 });

@@ -1,19 +1,56 @@
 import { Router, type NextFunction, type Response } from 'express';
-import { QUALITY_PROFILE_REQUEST, SERIES_PROFILE_REQUEST } from '@mediarr/shared';
+import { z } from 'zod';
+import { ERROR_RESPONSE } from '@mediarr/shared';
+import type { QualityProfileEntityIdKey, QualityProfileModuleDefinition } from './modules.js';
 import { QualityProfileError, type QualityProfileService } from './service.js';
 
-export interface QualityProfileRouteDeps {
-  service: QualityProfileService;
+/**
+ * Quality-profile management API (issue #205; per-module origins #109, #37,
+ * #41, #45). Mounted behind requireAuth + requireAdmin at
+ * /api/v1/<module>/quality-profiles, like the rest of media management
+ * configuration. Name conflicts answer 409 with a static code; the request
+ * body shape is validated against the module's criteria schema before the
+ * service sees it.
+ */
+export interface QualityProfileRouteDeps<Q, K extends QualityProfileEntityIdKey> {
+  service: QualityProfileService<Q, K>;
+  definition: QualityProfileModuleDefinition<Q, K>;
 }
 
 /**
- * Quality-profile management API (issue #109). Mounted behind requireAuth +
- * requireAdmin in app.ts, like the rest of media management configuration.
- * Name conflicts answer 409 with a static code; the request body shape is
- * validated against the shared schema before the service sees it.
+ * The profile-management request body — the shared shape the four
+ * per-module request schemas (#109/#37/#41/#45) all had, built here from
+ * the module's criteria schema so the validation stays per-module. The
+ * return type is inferred so the criteria's output type flows through to
+ * the parsed request.
  */
-export function qualityProfileRoutes(deps: QualityProfileRouteDeps): Router {
+function profileRequestSchema<Q>(
+  definition: QualityProfileModuleDefinition<Q>,
+) {
+  return z.object({
+    name: z.string().trim().min(1).max(100),
+    /** Non-empty allow-list; duplicates per the module's key are rejected. */
+    qualities: z.array(definition.qualitySchema).min(1),
+    upgradeAllowed: z.boolean(),
+  });
+}
+
+/** Entity→profile assignment bodies; null resets the entity to the default. */
+const ENTITY_PROFILE_REQUEST = z.object({
+  profileId: z.uuid().nullable(),
+});
+
+/** Entity ids are uuids; validating before the service keeps a malformed
+ * param from reaching Postgres as an invalid-uuid query error — the same
+ * guard the movie collection toggle (#36) and tv-series routes (#123) pin,
+ * now unified across every module's assignment route (#205). */
+const ENTITY_ID_SCHEMA = z.string().uuid();
+
+export function qualityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
+  deps: QualityProfileRouteDeps<Q, K>,
+): Router {
   const router = Router();
+  const profileRequest = profileRequestSchema(deps.definition);
 
   router.get('/', async (_req, res, next) => {
     try {
@@ -25,9 +62,9 @@ export function qualityProfileRoutes(deps: QualityProfileRouteDeps): Router {
 
   router.post('/', async (req, res, next) => {
     try {
-      const parsed = QUALITY_PROFILE_REQUEST.safeParse(req.body);
+      const parsed = profileRequest.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'invalid_request' });
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
         return;
       }
       res.status(201).json(await deps.service.create(parsed.data));
@@ -38,9 +75,9 @@ export function qualityProfileRoutes(deps: QualityProfileRouteDeps): Router {
 
   router.put('/:id', async (req, res, next) => {
     try {
-      const parsed = QUALITY_PROFILE_REQUEST.safeParse(req.body);
+      const parsed = profileRequest.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'invalid_request' });
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
         return;
       }
       res.json(await deps.service.update(req.params.id, parsed.data));
@@ -62,22 +99,35 @@ export function qualityProfileRoutes(deps: QualityProfileRouteDeps): Router {
 }
 
 /**
- * Series→profile assignment (issue #109). Lives under /tv alongside the
- * other TV configuration triggers; a null profileId resets the series to
- * the seeded default profile.
+ * Entity→profile assignment (issue #205). Lives under the module prefix
+ * alongside the other module configuration routes; a null profileId resets
+ * the entity to its seeded default profile. The route path and the param
+ * (echoed in the response under the same key) come from the module
+ * definition — TV nests under /series (#109), the others off the entity id
+ * directly (#37/#41/#45).
  */
-export function seriesProfileRoutes(deps: QualityProfileRouteDeps): Router {
+export function entityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
+  deps: QualityProfileRouteDeps<Q, K>,
+): Router {
   const router = Router();
 
-  router.put('/series/:seriesId/quality-profile', async (req, res, next) => {
+  router.put(deps.definition.assignmentRoutePath, async (req, res, next) => {
     try {
-      const parsed = SERIES_PROFILE_REQUEST.safeParse(req.body);
+      const rawEntityId = req.params[deps.definition.entityIdKey];
+      // The typeof check narrows express 5's param values (string |
+      // string[] | undefined) to the string the uuid guard validates.
+      if (typeof rawEntityId !== 'string' || !ENTITY_ID_SCHEMA.safeParse(rawEntityId).success) {
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
+        return;
+      }
+      const entityId = rawEntityId;
+      const parsed = ENTITY_PROFILE_REQUEST.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'invalid_request' });
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
         return;
       }
       res.json(
-        await deps.service.assignSeriesProfile(req.params.seriesId, parsed.data.profileId),
+        await deps.service.assignEntityProfile(entityId, parsed.data.profileId),
       );
     } catch (error) {
       respondError(res, next, error);

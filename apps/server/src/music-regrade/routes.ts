@@ -7,9 +7,9 @@ import { SYNC_JOB_DTO } from '@mediarr/shared';
  * trigger (#37): admin-only mount, answers 202 with the job id that will
  * run. The fixed dedupe id collapses concurrent triggers into one job
  * (BullMQ jobIds); completed jobs are removed, freeing the id again.
- * Profile edits also enqueue this job best-effort (music-quality-profiles
- * service), so the manual trigger is the recovery path when that enqueue
- * failed.
+ * Profile edits also enqueue this job best-effort (the shared
+ * quality-profiles service), so the manual trigger is the recovery path
+ * when that enqueue failed.
  */
 const MUSIC_REGRADE_JOB_ID = 'music-regrade';
 

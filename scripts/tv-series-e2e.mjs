@@ -218,13 +218,14 @@ async function seedEpisode(seasonId, episodeNumber, fields) {
 }
 
 const [hdProfile] = await db
-  .insert(schema.tvQualityProfiles)
+  .insert(schema.qualityProfiles)
   .values({
+    module: 'tv',
     name: 'HD',
     qualities: [{ resolution: '1080p', source: 'web' }],
     upgradeAllowed: false,
   })
-  .returning({ id: schema.tvQualityProfiles.id });
+  .returning({ id: schema.qualityProfiles.id });
 
 // The stats subject: 5 episodes — 4 aired, 3 with files; two seasons.
 const trackedId = await seedSeries('Backfill Show', {

@@ -1,20 +1,8 @@
 import bcrypt from 'bcryptjs';
 import { sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import {
-  allBookQualities,
-  allMusicQualities,
-  allQualities,
-  type BookQuality,
-  type MusicQuality,
-  type TvQuality,
-} from '@mediarr/shared';
 import type { ServerConfig } from '../config.js';
 import type { Logger } from '../lib/logger.js';
-import type { QualityProfileStore } from '../quality-profiles/store.js';
-import type { MovieQualityProfileStore } from '../movie-quality-profiles/store.js';
-import type { MusicQualityProfileStore } from '../music-quality-profiles/store.js';
-import type { BookQualityProfileStore } from '../book-quality-profiles/store.js';
 
 /**
  * Creates the first admin user from ADMIN_USERNAME / ADMIN_PASSWORD when the
@@ -49,8 +37,8 @@ export async function bootstrapAdminUser(
 export const DEFAULT_QUALITY_PROFILE_NAME = 'Any';
 
 /**
- * The persistence surface the seed functions need. All four profile
- * stores (TV #109, movies #37, music #41, books #45) satisfy it
+ * The persistence surface the seed function needs. The shared per-module
+ * profile store (quality-profiles/store.ts, issue #205) satisfies it
  * structurally — same row shape, same insert contract — so one seed
  * implementation serves all modules. The `qualities` allow-list differs
  * per module (resolution/source pairs for video, formats for music and
@@ -69,22 +57,24 @@ interface DefaultProfileSeedStore {
 }
 
 /**
- * Seeds the default "Any" quality profile (issues #109, #37, #41, #45)
- * when no profile is flagged as default. The migration cannot seed data
- * (generated SQL is never hand-edited), so — like bootstrapAdminUser —
- * this runs at startup. The default is the fallback for every
+ * Seeds one module's default "Any" quality profile (issues #109, #37, #41,
+ * #45; shared table #205) when no profile is flagged as default in that
+ * module. The #205 data migration carries existing installs' rows across
+ * (defaults included), but a fresh install has nothing to copy and
+ * generated SQL runs no module code — so, like bootstrapAdminUser, this
+ * runs at startup. The default is the fallback for every
  * series/movie/artist/author whose qualityProfileId is null or points at
  * a deleted profile, and is protected from deletion.
  */
-async function seedDefaultQualityProfile(
+export async function bootstrapDefaultQualityProfile(
   store: DefaultProfileSeedStore,
   logger: Logger,
-  qualities: TvQuality[] | MusicQuality[] | BookQuality[],
+  qualities: unknown[],
 ): Promise<void> {
   if (await store.getDefault()) return;
-  // A non-default profile already holding the name would violate the unique
-  // constraint; that state can only come from manual DB edits, so skip and
-  // warn instead of crashing startup.
+  // A non-default profile already holding the name (in this module) would
+  // violate the unique(module, name) constraint; that state can only come
+  // from manual DB edits, so skip and warn instead of crashing startup.
   if (await store.getByName(DEFAULT_QUALITY_PROFILE_NAME)) {
     logger.warn(
       'No default quality profile exists but the name "Any" is taken; skipping seed.',
@@ -98,35 +88,4 @@ async function seedDefaultQualityProfile(
     isDefault: true,
   });
   logger.info('Seeded the default "Any" quality profile');
-}
-
-export async function bootstrapDefaultQualityProfile(
-  store: Pick<QualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
-  logger: Logger,
-): Promise<void> {
-  await seedDefaultQualityProfile(store, logger, allQualities());
-}
-
-/** Seeds the movies module's default "Any" profile (issue #37). */
-export async function bootstrapDefaultMovieQualityProfile(
-  store: Pick<MovieQualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
-  logger: Logger,
-): Promise<void> {
-  await seedDefaultQualityProfile(store, logger, allQualities());
-}
-
-/** Seeds the music module's default "Any" profile (issue #41). */
-export async function bootstrapDefaultMusicQualityProfile(
-  store: Pick<MusicQualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
-  logger: Logger,
-): Promise<void> {
-  await seedDefaultQualityProfile(store, logger, allMusicQualities());
-}
-
-/** Seeds the books module's default "Any" profile (issue #45). */
-export async function bootstrapDefaultBookQualityProfile(
-  store: Pick<BookQualityProfileStore, 'getDefault' | 'getByName' | 'insert'>,
-  logger: Logger,
-): Promise<void> {
-  await seedDefaultQualityProfile(store, logger, allBookQualities());
 }

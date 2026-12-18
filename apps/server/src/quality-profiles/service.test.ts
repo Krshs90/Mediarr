@@ -1,20 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { TvQuality } from '@mediarr/shared';
+import type { BookQuality, MusicQuality, TvQuality } from '@mediarr/shared';
+import {
+  BOOKS_MODULE,
+  MUSIC_MODULE,
+  MOVIES_MODULE,
+  TV_MODULE,
+  type QualityProfileEntityIdKey,
+  type QualityProfileEntityNotFoundCode,
+  type QualityProfileModuleDefinition,
+} from './modules.js';
 import {
   createQualityProfileService,
   QualityProfileError,
 } from './service.js';
 import type { QualityProfileRow, QualityProfileStore } from './store.js';
 
+/**
+ * The shared service (issue #205) is exercised once per module definition —
+ * the four parallel suites it replaced (#109/#37/#41/#45) differed only in
+ * the criteria vocabulary, the duplicate key, the entity codes and the
+ * assignment response key, so every case below runs against all four via
+ * runServiceSuite.
+ */
+
 /** In-memory stand-in so profile validation is testable without a live Postgres. */
-function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore & {
-  series: Map<string, string | null>;
+function createFakeStore(moduleId: string, initial: QualityProfileRow[] = []): QualityProfileStore & {
+  entities: Map<string, string | null>;
 } {
   const rows = [...initial];
-  const series = new Map<string, string | null>();
+  const entities = new Map<string, string | null>();
   let nextId = 1;
   return {
-    series,
+    entities,
     async list() {
       return [...rows];
     },
@@ -30,6 +47,7 @@ function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore
     async insert(row) {
       const created: QualityProfileRow = {
         id: `qp-${nextId++}`,
+        module: moduleId,
         name: row.name,
         isDefault: row.isDefault ?? false,
         qualities: row.qualities,
@@ -53,26 +71,78 @@ function createFakeStore(initial: QualityProfileRow[] = []): QualityProfileStore
       rows.splice(index, 1);
       return true;
     },
-    async seriesExists(seriesId) {
-      return series.has(seriesId);
+    async entityExists(entityId) {
+      return entities.has(entityId);
     },
-    async getSeriesQualityProfileId(seriesId) {
-      return series.get(seriesId) ?? null;
+    async getEntityQualityProfileId(entityId) {
+      return entities.get(entityId) ?? null;
     },
-    async setSeriesQualityProfileId(seriesId, profileId) {
-      if (!series.has(seriesId)) return false;
-      series.set(seriesId, profileId);
+    async setEntityQualityProfileId(entityId, profileId) {
+      if (!entities.has(entityId)) return false;
+      entities.set(entityId, profileId);
       return true;
     },
   };
 }
 
-function profile(id: string, overrides: Partial<QualityProfileRow> = {}): QualityProfileRow {
+/** Sample allow-list entries per module vocabulary; duplicates key off the module's key. */
+interface QualityFixture<Q> {
+  first: Q;
+  second: Q;
+  duplicatePair: [Q, Q];
+  corrupt: unknown;
+}
+
+interface ServiceTestCase<Q, K extends QualityProfileEntityIdKey> {
+  moduleId: string;
+  definition: QualityProfileModuleDefinition<Q, K>;
+  qualities: QualityFixture<Q>;
+  entityIdKey: K;
+  entityNotFoundCode: QualityProfileEntityNotFoundCode;
+}
+
+const VIDEO_QUALITIES: QualityFixture<TvQuality> = {
+  first: { resolution: '1080p', source: 'web' },
+  second: { resolution: '720p', source: 'web' },
+  duplicatePair: [
+    { resolution: '1080p', source: 'web' },
+    { resolution: '1080p', source: 'web' },
+  ],
+  corrupt: { bogus: true },
+};
+
+const MUSIC_QUALITIES: QualityFixture<MusicQuality> = {
+  first: { format: 'flac' },
+  second: { format: 'mp3' },
+  duplicatePair: [
+    { format: 'flac' },
+    { format: 'flac' },
+  ],
+  corrupt: { bogus: true },
+};
+
+const BOOK_QUALITIES: QualityFixture<BookQuality> = {
+  first: { format: 'epub' },
+  second: { format: 'pdf' },
+  duplicatePair: [
+    { format: 'epub' },
+    { format: 'epub' },
+  ],
+  corrupt: { bogus: true },
+};
+
+function profile(
+  id: string,
+  moduleId: string,
+  qualities: unknown,
+  overrides: Partial<QualityProfileRow> = {},
+): QualityProfileRow {
   return {
     id,
+    module: moduleId,
     name: `Profile ${id}`,
     isDefault: false,
-    qualities: [{ resolution: '1080p', source: 'web' }],
+    qualities,
     upgradeAllowed: true,
     createdAt: new Date('2026-12-11T00:00:00Z'),
     ...overrides,
@@ -96,253 +166,309 @@ async function expectError(promise: Promise<unknown>, status: number, code: stri
   expect(profileError.code).toBe(code);
 }
 
-describe('createQualityProfileService', () => {
-  it('lists rows as DTOs with ISO timestamps', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1', { name: 'HD' })]),
-    });
-    expect(await service.list()).toEqual([
-      {
-        id: 'qp-1',
-        name: 'HD',
-        isDefault: false,
-        qualities: [{ resolution: '1080p', source: 'web' }],
-        upgradeAllowed: true,
-        createdAt: '2026-12-11T00:00:00.000Z',
-      },
-    ]);
-  });
+function runServiceSuite<Q, K extends QualityProfileEntityIdKey>(
+  label: string,
+  testCase: ServiceTestCase<Q, K>,
+): void {
+  const { moduleId, definition, qualities, entityIdKey, entityNotFoundCode } = testCase;
 
-  it('creates with the requested qualities and order preserved', async () => {
-    const store = createFakeStore();
-    const service = createQualityProfileService({ store });
-    const qualities: TvQuality[] = [
-      { resolution: '1080p', source: 'bluray' },
-      { resolution: '720p', source: 'web' },
-    ];
-    const created = await service.create({ name: 'HD', qualities, upgradeAllowed: false });
-    expect(created).toMatchObject({ name: 'HD', qualities, upgradeAllowed: false, isDefault: false });
-    expect(created.createdAt).toBe('2026-12-11T00:00:00.000Z');
-  });
-
-  it('rejects duplicate resolution/source pairs with 400 duplicate_quality', async () => {
-    const service = createQualityProfileService({ store: createFakeStore() });
-    await expectError(
-      service.create({
-        name: 'HD',
-        qualities: [
-          { resolution: '1080p', source: 'web' },
-          { resolution: '1080p', source: 'web' },
-        ],
-        upgradeAllowed: true,
-      }),
-      400,
-      'duplicate_quality',
-    );
-  });
-
-  it('rejects an empty allow-list with 400 empty_qualities', async () => {
-    const service = createQualityProfileService({ store: createFakeStore() });
-    await expectError(
-      service.create({ name: 'HD', qualities: [], upgradeAllowed: true }),
-      400,
-      'empty_qualities',
-    );
-  });
-
-  it('rejects a duplicate name with 409 name_conflict', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1', { name: 'HD' })]),
-    });
-    await expectError(
-      service.create({
-        name: 'HD',
-        qualities: [{ resolution: '720p', source: 'web' }],
-        upgradeAllowed: true,
-      }),
-      409,
-      'name_conflict',
-    );
-  });
-
-  it('updates name, qualities and upgradeAllowed; keeps its own name', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1', { name: 'HD' })]),
-    });
-    const updated = await service.update('qp-1', {
-      name: 'HD',
-      qualities: [{ resolution: '2160p', source: 'bluray' }],
-      upgradeAllowed: false,
-    });
-    expect(updated).toMatchObject({
-      id: 'qp-1',
-      name: 'HD',
-      qualities: [{ resolution: '2160p', source: 'bluray' }],
-      upgradeAllowed: false,
-    });
-  });
-
-  it('rejects updates for unknown ids, conflicting names and duplicates', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([
-        profile('qp-1', { name: 'HD' }),
-        profile('qp-2', { name: 'SD' }),
-      ]),
-    });
-    await expectError(
-      service.update('qp-9', {
-        name: 'X',
-        qualities: [{ resolution: '720p', source: 'web' }],
-        upgradeAllowed: true,
-      }),
-      404,
-      'not_found',
-    );
-    await expectError(
-      service.update('qp-1', {
-        name: 'SD',
-        qualities: [{ resolution: '720p', source: 'web' }],
-        upgradeAllowed: true,
-      }),
-      409,
-      'name_conflict',
-    );
-    await expectError(
-      service.update('qp-1', {
-        name: 'HD2',
-        qualities: [
-          { resolution: '720p', source: 'web' },
-          { resolution: '720p', source: 'web' },
-        ],
-        upgradeAllowed: true,
-      }),
-      400,
-      'duplicate_quality',
-    );
-  });
-
-  it('removes non-default profiles and 404s on unknown ids', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1')]),
-    });
-    await service.remove('qp-1');
-    expect(await service.list()).toHaveLength(0);
-    await expectError(service.remove('qp-1'), 404, 'not_found');
-  });
-
-  it('protects the default profile from deletion with 409 default_protected', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1', { name: 'Any', isDefault: true })]),
-    });
-    await expectError(service.remove('qp-1'), 409, 'default_protected');
-    expect(await service.list()).toHaveLength(1);
-  });
-
-  it('surfaces corrupt stored qualities as a generic error (500 path)', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1', { qualities: { bogus: true } })]),
-    });
-    await expect(service.list()).rejects.toThrow(/invalid stored qualities/);
-  });
-});
-
-describe('assignSeriesProfile', () => {
-  it('round-trips an assignment and a null reset', async () => {
-    const store = createFakeStore([profile('qp-1')]);
-    store.series.set('series-1', null);
-    const service = createQualityProfileService({ store });
-
-    expect(await service.assignSeriesProfile('series-1', 'qp-1')).toEqual({
-      seriesId: 'series-1',
-      profileId: 'qp-1',
-    });
-    expect(store.series.get('series-1')).toBe('qp-1');
-
-    expect(await service.assignSeriesProfile('series-1', null)).toEqual({
-      seriesId: 'series-1',
-      profileId: null,
-    });
-    expect(store.series.get('series-1')).toBeNull();
-  });
-
-  it('rejects unknown series with 404 series_not_found', async () => {
-    const service = createQualityProfileService({
-      store: createFakeStore([profile('qp-1')]),
-    });
-    await expectError(service.assignSeriesProfile('series-9', 'qp-1'), 404, 'series_not_found');
-    await expectError(service.assignSeriesProfile('series-9', null), 404, 'series_not_found');
-  });
-
-  it('rejects an unknown profile with 400 unknown_profile', async () => {
-    const store = createFakeStore();
-    store.series.set('series-1', null);
-    const service = createQualityProfileService({ store });
-    await expectError(service.assignSeriesProfile('series-1', 'qp-9'), 400, 'unknown_profile');
-    expect(store.series.get('series-1')).toBeNull();
-  });
-});
-
-describe('re-grade trigger hook (issue #110)', () => {
-  function trackedService(initial: QualityProfileRow[] = []) {
-    const store = createFakeStore(initial);
-    store.series.set('series-1', null);
-    const triggerRegrade = vi.fn(async () => 'job-1');
-    const service = createQualityProfileService({ store, triggerRegrade });
-    return { store, service, triggerRegrade };
+  function createService(store: QualityProfileStore, triggerRegrade?: () => Promise<unknown>) {
+    return createQualityProfileService({ store, definition, triggerRegrade });
   }
 
-  it('fires after a profile update, a removal and a series assignment', async () => {
-    const { service, triggerRegrade } = trackedService([profile('qp-1')]);
-
-    await service.update('qp-1', {
-      name: 'HD',
-      qualities: [{ resolution: '720p', source: 'web' }],
-      upgradeAllowed: true,
+  describe(`quality-profile service — ${label}`, () => {
+    it('lists rows as DTOs with ISO timestamps', async () => {
+      const store = createFakeStore(moduleId, [
+        profile('qp-1', moduleId, [qualities.first], { name: 'HD' }),
+      ]);
+      const service = createService(store);
+      expect(await service.list()).toEqual([
+        {
+          id: 'qp-1',
+          name: 'HD',
+          isDefault: false,
+          qualities: [qualities.first],
+          upgradeAllowed: true,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      ]);
     });
-    expect(triggerRegrade).toHaveBeenCalledTimes(1);
 
-    await service.assignSeriesProfile('series-1', 'qp-1');
-    expect(triggerRegrade).toHaveBeenCalledTimes(2);
+    it('creates with the requested qualities and order preserved', async () => {
+      const store = createFakeStore(moduleId);
+      const service = createService(store);
+      const requested = [qualities.first, qualities.second];
+      const created = await service.create({
+        name: 'HD',
+        qualities: requested,
+        upgradeAllowed: false,
+      });
+      expect(created).toMatchObject({
+        name: 'HD',
+        qualities: requested,
+        upgradeAllowed: false,
+        isDefault: false,
+      });
+      expect(created.createdAt).toBe('2026-12-11T00:00:00.000Z');
+    });
 
-    await service.remove('qp-1');
-    expect(triggerRegrade).toHaveBeenCalledTimes(3);
+    it('rejects duplicate entries with 400 duplicate_quality', async () => {
+      const service = createService(createFakeStore(moduleId));
+      await expectError(
+        service.create({
+          name: 'HD',
+          qualities: [...qualities.duplicatePair],
+          upgradeAllowed: true,
+        }),
+        400,
+        'duplicate_quality',
+      );
+    });
+
+    it('rejects an empty allow-list with 400 empty_qualities', async () => {
+      const service = createService(createFakeStore(moduleId));
+      await expectError(
+        service.create({ name: 'HD', qualities: [], upgradeAllowed: true }),
+        400,
+        'empty_qualities',
+      );
+    });
+
+    it('rejects a duplicate name with 409 name_conflict', async () => {
+      const store = createFakeStore(moduleId, [
+        profile('qp-1', moduleId, [qualities.first], { name: 'HD' }),
+      ]);
+      const service = createService(store);
+      await expectError(
+        service.create({
+          name: 'HD',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        }),
+        409,
+        'name_conflict',
+      );
+    });
+
+    it('updates name, qualities and upgradeAllowed; keeps its own name', async () => {
+      const store = createFakeStore(moduleId, [
+        profile('qp-1', moduleId, [qualities.first], { name: 'HD' }),
+      ]);
+      const service = createService(store);
+      const updated = await service.update('qp-1', {
+        name: 'HD',
+        qualities: [qualities.second],
+        upgradeAllowed: false,
+      });
+      expect(updated).toMatchObject({
+        id: 'qp-1',
+        name: 'HD',
+        qualities: [qualities.second],
+        upgradeAllowed: false,
+      });
+    });
+
+    it('rejects updates for unknown ids, conflicting names and duplicates', async () => {
+      const store = createFakeStore(moduleId, [
+        profile('qp-1', moduleId, [qualities.first], { name: 'HD' }),
+        profile('qp-2', moduleId, [qualities.second], { name: 'SD' }),
+      ]);
+      const service = createService(store);
+      await expectError(
+        service.update('qp-9', {
+          name: 'X',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        }),
+        404,
+        'not_found',
+      );
+      await expectError(
+        service.update('qp-1', {
+          name: 'SD',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        }),
+        409,
+        'name_conflict',
+      );
+      await expectError(
+        service.update('qp-1', {
+          name: 'HD2',
+          qualities: [...qualities.duplicatePair],
+          upgradeAllowed: true,
+        }),
+        400,
+        'duplicate_quality',
+      );
+    });
+
+    it('removes non-default profiles and 404s on unknown ids', async () => {
+      const store = createFakeStore(moduleId, [profile('qp-1', moduleId, [qualities.first])]);
+      const service = createService(store);
+      await service.remove('qp-1');
+      expect(await service.list()).toHaveLength(0);
+      await expectError(service.remove('qp-1'), 404, 'not_found');
+    });
+
+    it('protects the default profile from deletion with 409 default_protected', async () => {
+      const store = createFakeStore(moduleId, [
+        profile('qp-1', moduleId, [qualities.first], { name: 'Any', isDefault: true }),
+      ]);
+      const service = createService(store);
+      await expectError(service.remove('qp-1'), 409, 'default_protected');
+      expect(await service.list()).toHaveLength(1);
+    });
+
+    it('surfaces corrupt stored qualities as a generic error (500 path)', async () => {
+      const store = createFakeStore(moduleId, [profile('qp-1', moduleId, qualities.corrupt)]);
+      const service = createService(store);
+      await expect(service.list()).rejects.toThrow(/invalid stored qualities/);
+    });
+
+    describe('assignEntityProfile', () => {
+      it('round-trips an assignment and a null reset, echoing the entity key', async () => {
+        const store = createFakeStore(moduleId, [profile('qp-1', moduleId, [qualities.first])]);
+        store.entities.set('entity-1', null);
+        const service = createService(store);
+
+        expect(await service.assignEntityProfile('entity-1', 'qp-1')).toEqual({
+          [entityIdKey]: 'entity-1',
+          profileId: 'qp-1',
+        });
+        expect(store.entities.get('entity-1')).toBe('qp-1');
+
+        expect(await service.assignEntityProfile('entity-1', null)).toEqual({
+          [entityIdKey]: 'entity-1',
+          profileId: null,
+        });
+        expect(store.entities.get('entity-1')).toBeNull();
+      });
+
+      it(`rejects an unknown entity with 404 ${entityNotFoundCode}`, async () => {
+        const store = createFakeStore(moduleId, [profile('qp-1', moduleId, [qualities.first])]);
+        const service = createService(store);
+        await expectError(
+          service.assignEntityProfile('entity-9', 'qp-1'),
+          404,
+          entityNotFoundCode,
+        );
+        await expectError(
+          service.assignEntityProfile('entity-9', null),
+          404,
+          entityNotFoundCode,
+        );
+      });
+
+      it('rejects an unknown profile with 400 unknown_profile', async () => {
+        const store = createFakeStore(moduleId);
+        store.entities.set('entity-1', null);
+        const service = createService(store);
+        await expectError(service.assignEntityProfile('entity-1', 'qp-9'), 400, 'unknown_profile');
+        expect(store.entities.get('entity-1')).toBeNull();
+      });
+    });
+
+    describe('re-grade trigger hook', () => {
+      function trackedService() {
+        const store = createFakeStore(moduleId, [profile('qp-1', moduleId, [qualities.first])]);
+        store.entities.set('entity-1', null);
+        const triggerRegrade = vi.fn(async () => 'job-1');
+        const service = createService(store, triggerRegrade);
+        return { store, service, triggerRegrade };
+      }
+
+      it('fires after a profile update, a removal and an entity assignment', async () => {
+        const { service, triggerRegrade } = trackedService();
+
+        await service.update('qp-1', {
+          name: 'HD',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        });
+        expect(triggerRegrade).toHaveBeenCalledTimes(1);
+
+        await service.assignEntityProfile('entity-1', 'qp-1');
+        expect(triggerRegrade).toHaveBeenCalledTimes(2);
+
+        await service.remove('qp-1');
+        expect(triggerRegrade).toHaveBeenCalledTimes(3);
+      });
+
+      it('does not fire on create or on failed mutations', async () => {
+        const { service, triggerRegrade } = trackedService();
+
+        await service.create({
+          name: 'SD',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        });
+        expect(triggerRegrade).not.toHaveBeenCalled();
+
+        await expectError(
+          service.update('qp-9', {
+            name: 'X',
+            qualities: [qualities.second],
+            upgradeAllowed: true,
+          }),
+          404,
+          'not_found',
+        );
+        await expectError(service.remove('qp-9'), 404, 'not_found');
+        expect(triggerRegrade).not.toHaveBeenCalled();
+      });
+
+      it('never fails the mutation when the enqueue itself fails', async () => {
+        const store = createFakeStore(moduleId, [profile('qp-1', moduleId, [qualities.first])]);
+        const service = createQualityProfileService({
+          store,
+          definition,
+          triggerRegrade: async () => {
+            throw new Error('redis down');
+          },
+        });
+
+        // The mutation still succeeds; the failed enqueue is best-effort and
+        // the manual trigger is the recovery path.
+        const updated = await service.update('qp-1', {
+          name: 'HD',
+          qualities: [qualities.second],
+          upgradeAllowed: true,
+        });
+        expect(updated.name).toBe('HD');
+      });
+    });
   });
+}
 
-  it('does not fire on create or on failed mutations', async () => {
-    const { service, triggerRegrade } = trackedService([profile('qp-1', { name: 'HD' })]);
+runServiceSuite('tv', {
+  moduleId: 'tv',
+  definition: TV_MODULE,
+  qualities: VIDEO_QUALITIES,
+  entityIdKey: 'seriesId',
+  entityNotFoundCode: 'series_not_found',
+});
 
-    await service.create({
-      name: 'SD',
-      qualities: [{ resolution: '480p', source: 'dvd' }],
-      upgradeAllowed: true,
-    });
-    expect(triggerRegrade).not.toHaveBeenCalled();
+runServiceSuite('movies', {
+  moduleId: 'movies',
+  definition: MOVIES_MODULE,
+  qualities: VIDEO_QUALITIES,
+  entityIdKey: 'movieId',
+  entityNotFoundCode: 'movie_not_found',
+});
 
-    await expectError(service.update('qp-9', {
-      name: 'X',
-      qualities: [{ resolution: '720p', source: 'web' }],
-      upgradeAllowed: true,
-    }), 404, 'not_found');
-    await expectError(service.remove('qp-9'), 404, 'not_found');
-    expect(triggerRegrade).not.toHaveBeenCalled();
-  });
+runServiceSuite('music', {
+  moduleId: 'music',
+  definition: MUSIC_MODULE,
+  qualities: MUSIC_QUALITIES,
+  entityIdKey: 'artistId',
+  entityNotFoundCode: 'artist_not_found',
+});
 
-  it('never fails the mutation when the enqueue itself fails', async () => {
-    const store = createFakeStore([profile('qp-1')]);
-    const service = createQualityProfileService({
-      store,
-      triggerRegrade: async () => {
-        throw new Error('redis down');
-      },
-    });
-
-    // The mutation still succeeds; the failed enqueue is best-effort and
-    // the manual trigger is the recovery path.
-    const updated = await service.update('qp-1', {
-      name: 'HD',
-      qualities: [{ resolution: '720p', source: 'web' }],
-      upgradeAllowed: true,
-    });
-    expect(updated.name).toBe('HD');
-  });
+runServiceSuite('books', {
+  moduleId: 'books',
+  definition: BOOKS_MODULE,
+  qualities: BOOK_QUALITIES,
+  entityIdKey: 'authorId',
+  entityNotFoundCode: 'author_not_found',
 });
