@@ -18,6 +18,8 @@ function edition(overrides: Partial<BookEditionCandidateRow> = {}): BookEditionC
     filePath: '/data/media/books/Andy Weir/Andy Weir - The Martian.mobi',
     quality: { format: 'mobi', gradedFrom: 'filename' },
     authorQualityProfileId: null,
+    authorName: 'Andy Weir',
+    bookTitle: 'The Martian',
     ...overrides,
   };
 }

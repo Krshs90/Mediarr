@@ -39,6 +39,9 @@ import {
 import { createBookNamingStore } from './book-naming/store.js';
 import { createBookNamingService } from './book-naming/service.js';
 import { bookNamingRoutes } from './book-naming/routes.js';
+import { createBooksManagementStore } from './books-management/store.js';
+import { createBookManagementService } from './books-management/service.js';
+import { bookManagementRoutes } from './books-management/routes.js';
 import { createMusicRegradeTrigger, musicRegradeRoutes } from './music-regrade/routes.js';
 import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
 import { createMusicQualityProfileService } from './music-quality-profiles/service.js';
@@ -298,6 +301,19 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     bookNamingRoutes({
       service: createBookNamingService({ store: createBookNamingStore(deps.db) }),
+    }),
+  );
+  // Books-library management (issue #46): the author and book monitored
+  // toggles — admin-only like the rest of the /books config surface; the
+  // user-scoped reads live on the module router
+  // (GET /api/v1/modules/books/library). Books have no manual-identify
+  // flow: OpenLibrary matching happens during library import (#175).
+  app.use(
+    `${API_PREFIX}/books`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookManagementRoutes({
+      service: createBookManagementService({ store: createBooksManagementStore(deps.db) }),
     }),
   );
   // Music quality profiles (issue #41): admin-only, mirroring the movie

@@ -1,7 +1,13 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { MediarrModule, ModuleContext } from '@mediarr/module-api';
-import { BOOK_WANTED_RESPONSE_DTO, ERROR_RESPONSE } from '@mediarr/shared';
+import {
+  BOOK_BOOK_DETAIL_DTO,
+  BOOK_LIBRARY_DETAIL_DTO,
+  BOOK_LIBRARY_LIST_RESPONSE_DTO,
+  BOOK_WANTED_RESPONSE_DTO,
+  ERROR_RESPONSE,
+} from '@mediarr/shared';
 import { createOpenLibraryClient } from './metadata/openlibrary.js';
 import {
   BooksMetadataError,
@@ -10,7 +16,7 @@ import {
 } from './metadata/types.js';
 import {
   createBooksLibraryStore,
-  toBookEditionDto,
+  toBookWantedEditionDto,
   type BooksLibraryStore,
 } from './library/store.js';
 import { selectBookUpgradeCandidates } from './quality/wanted.js';
@@ -54,8 +60,14 @@ export { selectBookUpgradeCandidates } from './quality/wanted.js';
 export {
   createBooksLibraryStore,
   parseBookFileQualityOrNull,
+  toBookAuthorDto,
+  toBookDto,
   toBookEditionDto,
+  toBookWantedEditionDto,
+  type BookAuthorLibraryRow,
   type BookEditionCandidateRow,
+  type BookEditionLibraryRow,
+  type BookLibraryRow,
   type BookQualityProfileRow,
   type BooksLibraryStore,
 } from './library/store.js';
@@ -88,16 +100,25 @@ const SEARCH_QUERY_SCHEMA = z.string().trim().min(1).max(100);
 const AUTHOR_KEY_SCHEMA = z.string().regex(/^OL\d+A$/);
 const WORK_KEY_SCHEMA = z.string().regex(/^OL\d+W$/);
 const EDITION_KEY_SCHEMA = z.string().regex(/^OL\d+M$/);
+// Library-row ids are uuids — the same guard the music module puts on its
+// artist/album ids (#42).
+const BOOK_ID_SCHEMA = z.string().uuid();
+// Matches the shared INDEXER_SEARCH_REQUEST bounds (issue #78), same as
+// the TV, movies and music release-search routes (#78/#38/#42).
+const RELEASE_SEARCH_SCHEMA = z.object({
+  query: z.string().trim().min(1).max(200),
+  limit: z.coerce.number().int().positive().max(100).optional(),
+});
 
 /**
  * Creates the Books module (M7). Slice B (issue #43) lands the metadata
  * routes — book search (title/ISBN), author/work/edition lookups and
  * OpenLibrary cover art; slice D (issue #45) lands the quality grading
- * and the wanted list. OpenLibrary is anonymous, so the provider is
- * always built and there is no provider_not_configured path; passing
- * `metadataProvider` lets tests inject a fake without touching the network
- * — same seam as the TV, movies and music modules. UI views follow with
- * #46.
+ * and the wanted list; slice E (issue #46) lands the library grid/detail
+ * reads and the release-search route. OpenLibrary is anonymous, so the
+ * provider is always built and there is no provider_not_configured path;
+ * passing `metadataProvider` lets tests inject a fake without touching the
+ * network — same seam as the TV, movies and music modules.
  */
 export function createBooksModule(options: BooksModuleOptions = {}): MediarrModule {
   const provider: BooksMetadataProvider =
@@ -143,9 +164,8 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
 
       // Wanted list (issue #45): editions whose stored grade ranks below
       // their author's effective profile cutoff. Pure selection over store
-      // rows; the rows carry no hierarchy context yet — author/book names
-      // land with the UI slice (#46), mirroring the music wanted route's
-      // flat track DTO (#41).
+      // rows; the rows carry the author/book context (#46) so the UI can
+      // render them — the music wanted route's additive superset path (#42).
       router.get('/wanted', async (_req: Request, res: Response) => {
         const [editions, profiles] = await Promise.all([
           library.listUpgradeCandidateEditions(),
@@ -154,8 +174,76 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
         res.json(
           BOOK_WANTED_RESPONSE_DTO.parse({
             upgradeCandidates: selectBookUpgradeCandidates(editions, profiles).map(
-              toBookEditionDto,
+              toBookWantedEditionDto,
             ),
+          }),
+        );
+      });
+
+      // Library views (issue #46): the author grid and the author/book
+      // detail reads the Books page consumes — user-scoped like the other
+      // library reads; the mutations (monitored toggles) are admin-only
+      // under /api/v1/books. The store's view methods return DTO-shaped
+      // results (see its naming note), so the handlers only validate and
+      // serialize.
+      router.get('/library', async (_req: Request, res: Response) => {
+        const authors = await library.getAuthors();
+        res.json(BOOK_LIBRARY_LIST_RESPONSE_DTO.parse({ authors }));
+      });
+
+      router.get('/library/:authorId', async (req: Request, res: Response) => {
+        const parsed = BOOK_ID_SCHEMA.safeParse(req.params.authorId);
+        if (!parsed.success) {
+          badRequest(res, 'invalid_author_id');
+          return;
+        }
+        const detail = await library.getAuthorWithBooks(parsed.data);
+        if (detail === null) {
+          res.status(404).json(ERROR_RESPONSE.parse({ error: 'not_found' }));
+          return;
+        }
+        res.json(BOOK_LIBRARY_DETAIL_DTO.parse(detail));
+      });
+
+      router.get('/books/:bookId', async (req: Request, res: Response) => {
+        const parsed = BOOK_ID_SCHEMA.safeParse(req.params.bookId);
+        if (!parsed.success) {
+          badRequest(res, 'invalid_book_id');
+          return;
+        }
+        const detail = await library.getBookWithEditions(parsed.data);
+        if (detail === null) {
+          res.status(404).json(ERROR_RESPONSE.parse({ error: 'not_found' }));
+          return;
+        }
+        res.json(BOOK_BOOK_DETAIL_DTO.parse(detail));
+      });
+
+      // Release search through the indexer search service (issue #78): the
+      // books module routes it at mediaType 'books' — the shared category
+      // map (#46) decides which indexer categories contribute. Like the TV,
+      // movies and music routes, any signed-in user may query it; without
+      // the capability wired the route answers 503. Grabbing lives with M10
+      // (#176).
+      router.get('/releases/search', async (req: Request, res: Response) => {
+        const indexerSearch = ctx.indexerSearch;
+        if (!indexerSearch) {
+          res.status(503).json(ERROR_RESPONSE.parse({ error: 'indexer_search_unavailable' }));
+          return;
+        }
+        const parsed = RELEASE_SEARCH_SCHEMA.safeParse({
+          query: req.query.q,
+          limit: req.query.limit,
+        });
+        if (!parsed.success) {
+          badRequest(res, 'invalid_query');
+          return;
+        }
+        res.json(
+          await indexerSearch.search({
+            query: parsed.data.query,
+            mediaType: 'books',
+            limit: parsed.data.limit,
           }),
         );
       });

@@ -1,4 +1,12 @@
 import type {
+  BookBookDetailDto,
+  BookLibraryDetailDto,
+  BookLibraryListResponse,
+  BookNamingDto,
+  BookNamingPreviewDto,
+  BookQualityProfileDto,
+  BookQualityProfileRequest,
+  BookWantedResponse,
   ChangePasswordRequest,
   ChangeRoleRequest,
   CreateUserRequest,
@@ -328,6 +336,73 @@ export const api = {
     request<MusicNamingPreviewDto>('/api/v1/music/naming/preview', {
       method: 'POST',
       body: JSON.stringify(format === undefined ? { trackId } : { trackId, format }),
+    }),
+  // Books library (issue #46): the author grid, the author/book detail
+  // reads and the wanted list on the module router — user-scoped like the
+  // TV, movies and music reads. Release search goes through the module
+  // router at mediaType 'books'; the shared category map (#46) decides
+  // which indexer categories contribute. Grabbing lives with M10 (#176) —
+  // for now a release offers its download link like the other modules'.
+  booksLibrary: () => request<BookLibraryListResponse>('/api/v1/modules/books/library'),
+  bookAuthorDetail: (authorId: string) =>
+    request<BookLibraryDetailDto>(
+      `/api/v1/modules/books/library/${encodeURIComponent(authorId)}`,
+    ),
+  bookDetail: (bookId: string) =>
+    request<BookBookDetailDto>(`/api/v1/modules/books/books/${encodeURIComponent(bookId)}`),
+  bookWanted: () => request<BookWantedResponse>('/api/v1/modules/books/wanted'),
+  bookReleasesSearch: (q: string, limit?: number) =>
+    request<IndexerSearchResponse>(
+      `/api/v1/modules/books/releases/search?q=${encodeURIComponent(q)}` +
+        (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // Books management (issue #46): admin-only mutations under /api/v1/books.
+  // The monitored toggles cover authors and books (Readarr monitors at both
+  // levels); books have no manual-identify flow — OpenLibrary matching
+  // happens during library import (#175).
+  setAuthorMonitored: (authorId: string, monitored: boolean) =>
+    request<{ authorId: string; monitored: boolean }>(
+      `/api/v1/books/authors/${encodeURIComponent(authorId)}/monitored`,
+      { method: 'PUT', body: JSON.stringify({ monitored }) },
+    ),
+  setBookMonitored: (bookId: string, monitored: boolean) =>
+    request<{ bookId: string; monitored: boolean }>(
+      `/api/v1/books/books/${encodeURIComponent(bookId)}/monitored`,
+      { method: 'PUT', body: JSON.stringify({ monitored }) },
+    ),
+  // A null profileId resets the author to the seeded default profile; the
+  // assignment re-grades the library server-side (#45).
+  setAuthorQualityProfile: (authorId: string, profileId: string | null) =>
+    request<{ authorId: string; profileId: string | null }>(
+      `/api/v1/books/${encodeURIComponent(authorId)}/quality-profile`,
+      { method: 'PUT', body: JSON.stringify({ profileId }) },
+    ),
+  // Books quality profiles (issue #45) + books naming (issue #45): the
+  // settings sections for both land with issue #46. The books naming
+  // preview accepts an in-progress format override like the music one.
+  bookQualityProfiles: () => request<BookQualityProfileDto[]>('/api/v1/books-quality-profiles'),
+  createBookQualityProfile: (body: BookQualityProfileRequest) =>
+    request<BookQualityProfileDto>('/api/v1/books-quality-profiles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateBookQualityProfile: (id: string, body: BookQualityProfileRequest) =>
+    request<BookQualityProfileDto>(`/api/v1/books-quality-profiles/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteBookQualityProfile: (id: string) =>
+    request<void>(`/api/v1/books-quality-profiles/${id}`, { method: 'DELETE' }),
+  bookNaming: () => request<BookNamingDto>('/api/v1/books/naming'),
+  setBookNaming: (format: string) =>
+    request<BookNamingDto>('/api/v1/books/naming', {
+      method: 'PUT',
+      body: JSON.stringify({ format }),
+    }),
+  previewBookNaming: (editionId: string, format?: string) =>
+    request<BookNamingPreviewDto>('/api/v1/books/naming/preview', {
+      method: 'POST',
+      body: JSON.stringify(format === undefined ? { editionId } : { editionId, format }),
     }),
   // Quality profiles (issue #109) + episode naming (issue #111); the settings
   // UI for both lands with issue #112. The preview accepts an in-progress

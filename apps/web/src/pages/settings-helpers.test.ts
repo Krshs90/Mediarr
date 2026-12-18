@@ -1,17 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOOK_NAMING_FORMAT_MAX_LENGTH,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
   MOVIE_NAMING_FORMAT_MAX_LENGTH,
   MUSIC_NAMING_FORMAT_MAX_LENGTH,
+  parseBookNamingFormat,
   parseEpisodeNamingFormat,
   parseMovieNamingFormat,
   parseMusicNamingFormat,
+  type BookQuality,
   type MusicQuality,
   type TvQuality,
 } from '@mediarr/shared';
 import {
   addQuality,
   apiErrorText,
+  bookAddQuality,
+  bookMoveQuality,
+  bookNamingErrorText,
+  bookNamingFormatIssueText,
+  bookQualityKey,
+  bookQualityProfileErrorText,
+  bookRemoveQuality,
   episodeNamingErrorText,
   filenameAttributionErrorText,
   healthText,
@@ -506,5 +516,103 @@ describe('music quality allow-list editing helpers (issue #42)', () => {
     expect(musicMoveQuality([flac, mp3], 1, -1)).toEqual([mp3, flac]);
     expect(musicMoveQuality([flac, mp3], 0, -1)).toEqual([flac, mp3]);
     expect(musicMoveQuality([flac, mp3], 1, 1)).toEqual([flac, mp3]);
+  });
+});
+
+describe('bookNamingFormatIssueText (issue #46)', () => {
+  it('mirrors the shared parser through the books vocabulary', () => {
+    expect(bookNamingFormatIssueText(parseBookNamingFormat(''))).toBe(
+      'The format cannot be empty.',
+    );
+    expect(bookNamingFormatIssueText(parseBookNamingFormat('{author} ({album}'))).toContain(
+      '{album}',
+    );
+    expect(bookNamingFormatIssueText(parseBookNamingFormat('{author} - {title}'))).toBeNull();
+  });
+
+  it('does not share the music vocabulary', () => {
+    expect(bookNamingFormatIssueText(parseBookNamingFormat('{album}'))).toContain('{album}');
+    expect(bookNamingFormatIssueText(parseBookNamingFormat('{author}'))).toBeNull();
+  });
+});
+
+describe('bookNamingErrorText (issue #46)', () => {
+  it('maps the invalid_format reason through the books vocabulary', () => {
+    expect(
+      bookNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'empty' })),
+    ).toBe('The format cannot be empty.');
+    expect(
+      bookNamingErrorText(
+        new ApiError(400, {
+          error: 'invalid_format',
+          reason: 'unknown_placeholder',
+          unknown: ['{album}'],
+        }),
+      ),
+    ).toContain('{author}');
+    expect(
+      bookNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'too_long' })),
+    ).toContain(`at most ${BOOK_NAMING_FORMAT_MAX_LENGTH} characters`);
+  });
+
+  it('maps the edition-not-found and invalid-request codes', () => {
+    expect(bookNamingErrorText(apiError(404, 'edition_not_found'))).toContain('no longer');
+    expect(bookNamingErrorText(apiError(400, 'invalid_request'))).toBe('Check the format.');
+  });
+
+  it('falls back for unrecognized reasons, codes and non-errors', () => {
+    expect(
+      bookNamingErrorText(new ApiError(400, { error: 'invalid_format', reason: 'weird' })),
+    ).toBe('That format is not valid.');
+    expect(bookNamingErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(bookNamingErrorText('nope')).toBe('Something went wrong.');
+  });
+});
+
+describe('bookQualityProfileErrorText (issue #46)', () => {
+  it('maps the profile codes with books wording', () => {
+    expect(bookQualityProfileErrorText(apiError(400, 'duplicate_quality'))).toContain(
+      'each format can appear only once',
+    );
+    expect(bookQualityProfileErrorText(apiError(400, 'empty_qualities'))).toContain('format');
+    expect(bookQualityProfileErrorText(apiError(409, 'name_conflict'))).toContain('name');
+    expect(bookQualityProfileErrorText(apiError(409, 'default_protected'))).toContain(
+      'cannot be deleted',
+    );
+    expect(bookQualityProfileErrorText(apiError(404, 'not_found'))).toContain('no longer');
+    expect(bookQualityProfileErrorText(apiError(404, 'author_not_found'))).toContain('author');
+    expect(bookQualityProfileErrorText(apiError(400, 'unknown_profile'))).toContain('no longer');
+  });
+
+  it('falls back for unknown codes and non-errors', () => {
+    expect(bookQualityProfileErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(bookQualityProfileErrorText('nope')).toBe('Something went wrong.');
+  });
+});
+
+describe('books quality allow-list editing helpers (issue #46)', () => {
+  const epub: BookQuality = { format: 'epub' };
+  const mobi: BookQuality = { format: 'mobi' };
+
+  it('bookQualityKey identifies a catalog format', () => {
+    expect(bookQualityKey(epub)).toBe('epub');
+  });
+
+  it('bookAddQuality appends and ignores duplicates', () => {
+    expect(bookAddQuality([], epub)).toEqual([epub]);
+    expect(bookAddQuality([epub], mobi)).toEqual([epub, mobi]);
+    expect(bookAddQuality([epub], epub)).toEqual([epub]);
+  });
+
+  it('bookRemoveQuality removes by format', () => {
+    expect(bookRemoveQuality([epub, mobi], epub)).toEqual([mobi]);
+    expect(bookRemoveQuality([epub], mobi)).toEqual([epub]);
+  });
+
+  it('bookMoveQuality reorders and no-ops out of range', () => {
+    expect(bookMoveQuality([epub, mobi], 0, 1)).toEqual([mobi, epub]);
+    expect(bookMoveQuality([epub, mobi], 1, -1)).toEqual([mobi, epub]);
+    expect(bookMoveQuality([epub, mobi], 0, -1)).toEqual([epub, mobi]);
+    expect(bookMoveQuality([epub, mobi], 1, 1)).toEqual([epub, mobi]);
   });
 });
