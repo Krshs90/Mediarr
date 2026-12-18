@@ -106,6 +106,7 @@ To build from source instead of pulling published images:
 
 ## Which version am I running?
 
-`GET /api/v1/health` (the `version` field) and Settings → About report it.
+`GET /api/v1/health` (the `version` field) and Settings → General → About
+report it.
 Release images bake in the release they were built from; source/local builds
 report `dev` unless `MEDIARR_VERSION` is set.
