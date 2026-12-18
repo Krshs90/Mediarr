@@ -1,0 +1,192 @@
+# Architecture overview
+
+Mediarr is one modular application: a single Express API server, a single
+React SPA, one Postgres, and one Redis — with each media type implemented as
+a **module** that plugs into the same contract. This page explains how the
+pieces fit together; the [operations pages](/operations/deployment) cover
+running it in production.
+
+## At a glance
+
+- **One app instead of five.** TV, movies, music, and books are modules
+  (`modules/*`) implementing a shared module API — not separate services.
+  New media types (games, audiobooks, podcasts, subtitles) arrive the same
+  way.
+- **Postgres is the source of truth.** Users, libraries, metadata, settings,
+  and encrypted media-server credentials live there; the schema is
+  migration-versioned and migrations run on server startup.
+- **Redis holds runtime state.** Login sessions, BullMQ job queues, and
+  caches — everything rebuildable, nothing durable.
+- **The web container is the only public entry point.** nginx serves the SPA
+  and proxies `/api` to the server; the server, Postgres, and Redis stay on
+  the internal Docker network.
+
+## Monorepo map
+
+| Workspace | Role |
+|---|---|
+| `apps/server` | Express 5 API: auth, sessions, media servers, libraries, indexers, module registry, queue worker, startup migrations |
+| `apps/web` | React + Vite + Tailwind SPA (Seerr-style dark shell), built to static files and served by nginx |
+| `packages/shared` | Zod schemas + DTOs shared by server and web — the wire contract |
+| `packages/db` | Drizzle ORM schema, client, and migrations |
+| `packages/module-api` | The `MediarrModule` contract every media module implements |
+| `packages/queue` | BullMQ queue/worker wrappers + Redis URL parsing |
+| `modules/tv` … `modules/books` | The four media modules: TV, movies, music, books |
+| `docs` | This documentation site (VitePress) |
+
+The root `npm run build` encodes the dependency order: shared → db →
+module-api → queue → modules → server → web.
+
+## The module system
+
+Every media type implements `MediarrModule` from `@mediarr/module-api`:
+
+- a **descriptor** — a stable machine `id` (`tv`, `movies`, `music`,
+  `books`), a display `name`, a `version`, and a `description`;
+- `createRouter(ctx)` — returns the module's Express router;
+- an optional `onStartup(ctx)` hook, awaited at boot.
+
+The server mounts each module router at **`/api/v1/modules/:id`** behind
+authentication, and `GET /api/v1/modules` lists the registered modules
+(descriptors + mount paths). Module data is user-scoped content: nothing
+under `/modules` is public.
+
+The `ctx` a module receives carries the Drizzle `db`, a minimal `logger`, an
+`enqueueJob` function for queue work, and — when indexers are configured —
+`indexerSearch` for release search. A new media type is a new workspace
+implementing this contract; the server discovers and mounts it at startup.
+
+## Request path
+
+```text
+browser
+  → your reverse proxy (TLS termination — see deployment)
+  → web container: nginx :80  (published as MEDIARR_PORT, default 8080)
+      ├─ static SPA (Vite build, history fallback)
+      └─ /api/*  →  server:3001   (Host preserved — the CSRF guard needs it)
+  → server: Express 5
+      ├─ helmet security headers
+      ├─ Origin/Host CSRF guard (all non-GET methods)
+      ├─ request logging with cookie/authorization redaction
+      ├─ zod-validated JSON bodies (1 MB cap)
+      └─ /api/v1 routes: auth, users, media-servers, libraries, indexers,
+         health (public), modules/:id, per-module admin surfaces
+  → Postgres (Drizzle ORM)  +  Redis (sessions, BullMQ)
+```
+
+Everything lives under `/api/v1` except the health endpoint. Errors answer a
+stable envelope — `{ "error": "<reason_code>" }` with a static reason code;
+upstream bodies, URLs, and values never leak into responses. The full
+contract is inventoried in the
+[stability contract](https://github.com/brandenk514/Mediarr/blob/main/RELEASE.md#stability-contract).
+
+## Auth and sessions
+
+- Signing in sets the `mediarr_session` cookie: httpOnly, `sameSite=lax`,
+  secure in production, 7-day TTL. The token is 32 random bytes; sessions
+  live in Redis.
+- Two roles: `admin` and `user`. Every signed-in user gets module reads
+  (libraries, metadata lookups, release search); everything that changes
+  configuration — imports, media servers, indexers, quality profiles,
+  naming, users — is admin-only.
+- Changing a password, changing a role, or deleting a user bumps an auth
+  epoch that invalidates all of that user's *other* sessions at once.
+- The only rate-limited surface is login: per-IP **and** per-username
+  counters with an escalating lockout (`LOGIN_*` configuration knobs).
+  There is no global API rate limiter — the deployment assumption is a
+  trusted network behind a proxy.
+
+## Background work
+
+One BullMQ queue (`mediarr`) with a single worker (concurrency 2) handles
+thirteen job types: platform jobs (`module.sync`, `media-server.health`,
+`indexer.health`) and per-module jobs (`*.import`, `*.metadata-refresh`,
+`*.regrade`).
+
+Scheduled work (idempotent schedulers, re-armed on every boot):
+
+| Job | Cadence |
+|---|---|
+| `media-server.health` | every 5 minutes |
+| `indexer.health` | every 5 minutes |
+| `module.sync` | every 24 hours (full sweep of every registered server) |
+| `tv.metadata-refresh` | every 24 hours — only when a TMDB key is configured |
+
+Everything else is on demand: admin triggers enqueue import/refresh/regrade
+jobs behind fixed dedupe ids (repeat clicks collapse into the running job),
+and editing, deleting, or reassigning a quality profile automatically
+enqueues the affected module's regrade job.
+
+## Data model (short version)
+
+- **Platform:** `users`, `media_servers` (credentials encrypted AES-256-GCM
+  with `CREDENTIAL_KEY`), `media_libraries`, `media_items` (generic items
+  synced from media servers), `indexers`, and `root_folders` (configured in
+  Settings today; assigning them as library homes arrives with later
+  milestones).
+- **Per module:** series/seasons/episodes (TV), movies, artists/albums/
+  tracks (music), authors/books/editions (books) — plus four independent
+  quality-profile tables and per-module naming settings.
+- Schema changes ship as Drizzle migrations applied on startup. CI's
+  `upgrade-path` job exercises the real upgrade from the latest release tag
+  on every pull request.
+
+## Media-server integration
+
+Plex and Jellyfin are where the media files live; Mediarr syncs their
+libraries and builds its tracking data on top. Nothing ever reads your media
+files directly — attribution works from provider ids, paths, and filenames.
+
+1. **Register a server** (admin): name, type, URL, and credentials — a Plex
+   token, or a Jellyfin API token / username+password exchanged for a token
+   at save time (only the token is ever stored). Credentials are encrypted
+   at rest and never appear in API responses.
+2. **Test and monitor:** connectivity is verified on save, and a health
+   sweep runs every 5 minutes with results persisted per server.
+3. **Sync:** library sections are discovered and reconciled; items land in
+   `media_items`. Sync uses incremental change detection — the server's
+   modification time when present, otherwise a listing fingerprint (Jellyfin
+   12.x omits modification dates). A daily sweep covers everything; single
+   libraries or whole servers can also be synced manually.
+4. **Map content types to modules:** Jellyfin `movies`, `tvshows`,
+   `music*`, and `books` libraries and Plex `movie`, `show`, and `artist`
+   libraries map to the movies, TV, and music modules; everything else
+   (photos, home videos, boxsets, playlists…) is ignored. Note: **Plex has
+   no books mapping** — books libraries sync through Jellyfin only.
+5. **Artwork** streams through the server
+   (`/api/v1/media-servers/items/:id/artwork`) so media-server credentials
+   never reach the browser.
+
+Modules import from these synced items — see each
+[module guide](/modules/tv) for how attribution works.
+
+## Indexers and release search
+
+Indexers — admin-configured Torznab/Newznab sources — power each module's
+release search. A query fans out per media type through each indexer's
+category mapping; results merge and dedupe, and a failing indexer degrades
+the response (its error is reported alongside) instead of failing the
+search. Search returns release metadata and download links — **grabbing and
+downloading land with the download-client milestone (M10)**.
+
+## Web UI
+
+The SPA (React + TanStack Query) provides per-module library pages (grid +
+detail), the TV calendar and missing lists, wanted lists, release-search
+panels, and the admin Settings area (media servers, libraries, indexers,
+quality profiles, naming, users). The UI ships with the server at the same
+version; it is not a separate API.
+
+## What is not here yet
+
+The roadmap (see the milestone table in the README) puts these further out:
+
+- **Download clients and grabbing** (Transmission, qBittorrent) — M10;
+  release search is search-only today.
+- **File renaming** — naming formats are configurable with live previews
+  today; actual renaming executes in M10.
+- **Games module** — M8 was the research spike; the build is M15 (the nav
+  shows a placeholder).
+- **Audiobooks, podcasts, subtitles** — M11–M13.
+- **TVDB metadata** — TMDB only for now, behind a provider interface that
+  can add TVDB later.
