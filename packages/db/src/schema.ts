@@ -494,6 +494,27 @@ export const indexers = pgTable(
   (table) => [unique().on(table.name)],
 );
 
+// Download clients (M10, issue #30): torrent clients the modules grab
+// through. Global infrastructure like media servers and indexers; the
+// password is AES-256-GCM ciphertext (see apps/server/src/lib/crypto.ts),
+// while the HTTP basic-auth username is not secret and stays plain text.
+// The (username, password) pair is all-or-nothing — the service enforces
+// it. The type enum carries transmission only; qBittorrent joins with #31.
+export const downloadClientTypeEnum = pgEnum('download_client_type', ['transmission']);
+
+export const downloadClients = pgTable('download_clients', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull().unique(),
+  type: downloadClientTypeEnum('type').notNull(),
+  url: text('url').notNull(),
+  username: text('username'),
+  password: text('password'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  // Last health-check outcome (DOWNLOAD_CLIENT_HEALTH shape from
+  // @mediarr/shared), null until the first check runs.
+  health: jsonb('health'),
+});
+
 export const settings = pgTable('settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').notNull(),

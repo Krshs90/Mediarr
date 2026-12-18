@@ -25,6 +25,9 @@ import { createIndexerStore } from './indexers/store.js';
 import { createIndexerService } from './indexers/service.js';
 import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
+import { createDownloadClientStore } from './download-clients/store.js';
+import { createDownloadClientService } from './download-clients/service.js';
+import { downloadClientRoutes } from './download-clients/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -225,6 +228,21 @@ export function createApp(deps: AppDeps): Express {
       }),
       search: createIndexerSearchService({
         store: indexerStore,
+        credentialKey: deps.config.credentialKey,
+      }),
+    }),
+  );
+  // Download-client management (issue #30): torrent clients the modules
+  // grab through — admin-only infrastructure configuration like media
+  // servers and indexers. Torrents are addressed by info hash under their
+  // client; the settings UI (#33) and import pipeline (#32) build on this.
+  app.use(
+    `${API_PREFIX}/download-clients`,
+    requireAuthMiddleware,
+    requireAdmin,
+    downloadClientRoutes({
+      service: createDownloadClientService({
+        store: createDownloadClientStore(deps.db),
         credentialKey: deps.config.credentialKey,
       }),
     }),
