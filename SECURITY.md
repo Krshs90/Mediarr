@@ -35,6 +35,10 @@ address on their GitHub profile instead, and say that it is a security report.
 - Mediarr stores credentials for your media servers and download clients.
   They are encrypted at rest (AES-256-GCM, key from `CREDENTIAL_KEY`). Reports
   about key handling, session management, or auth bypass are high priority.
+- The `CREDENTIAL_KEY` format and the session-cookie contract are part of the
+  [stability contract](RELEASE.md#stability-contract): from 1.0 they change
+  only in a MAJOR release, so stored credentials and sessions keep working
+  across upgrades.
 - Mediarr is **not designed to be exposed directly to the internet**. It should
   run behind a reverse proxy with TLS on a trusted network.
 - Request access logs redact the `cookie` and `authorization` headers, so

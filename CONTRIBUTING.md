@@ -48,6 +48,10 @@ See the [README](README.md) for the full configuration table.
   traps that cost PR #91 four pushes: init's `config` input takes inline
   YAML content while `config-file` takes a path, and a config file no step
   references is silently dead.
+- The [stability contract](RELEASE.md#stability-contract) is enforced in
+  review: a change that breaks a promised API surface, environment
+  variable, or upgrade path requires a MAJOR release and a release-notes
+  entry. Additive changes ship within a MINOR.
 
 ## Commit style
 
@@ -56,5 +60,5 @@ See the [README](README.md) for the full configuration table.
 
 ## Milestones
 
-Work is organized into milestones M1–M9 (see the issue tracker). Pick issues
+Work is organized into milestones M1–M15 (see the issue tracker). Pick issues
 from the oldest incomplete milestone unless discussing otherwise.
