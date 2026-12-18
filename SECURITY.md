@@ -45,6 +45,45 @@ address on their GitHub profile instead, and say that it is a security report.
   session tokens never reach `docker logs` or a log aggregator. Tokens logged
   by deployments updated before this fix expire with the session TTL (7 days).
 
+## Security reviews
+
+**Pre-1.0 review — 2026-12-18 ([issue #53](https://github.com/brandenk514/Mediarr/issues/53)).**
+A full self-review of auth, sessions, credential encryption, input validation
+and the dependency surface against `main`, plus cross-cutting checks
+(request logging, headers, the Docker runtime and CI permissions). The
+findings checklist with per-item dispositions lives in the issue; the
+substantive fixes ship as fix-forward PRs cut from it. The issue's
+external-review clause is recorded as N/A: the project has no external
+reviewer yet, and the clause is revisited if one is found before 1.0.
+
+Standing acceptances from that review (revalidated at each release):
+
+- **SSRF-shaped fetches are product-inherent.** Media-server and indexer base
+  URLs are admin-configured, and the server fetches them (connectivity
+  probes, the artwork proxy, indexer searches) — the same trust model as
+  Sonarr/Prowlarr. Stored URLs are normalized (http(s) only; no userinfo,
+  query or fragment), and the one user-scoped proxy route is limited to
+  synced items with charset-validated ids.
+- **bcrypt cost 10, with its universal 72-byte truncation**, is accepted:
+  the cost meets current guidance, and tightening the password schema would
+  risk locking out existing long-password users.
+- **No CREDENTIAL_KEY rotation mechanism.** Rotating the key means
+  re-entering every stored credential (media servers, indexers); GCM's
+  auth tag makes a wrong-key decrypt fail loudly instead of returning
+  garbage.
+- **The SPA ships without a Content-Security-Policy.** The app has no
+  HTML-injection sinks (no `dangerouslySetInnerHTML`, `innerHTML` or
+  `eval`), and a strict CSP would fight the Vite build's inline styles;
+  revisit if a sink is ever introduced.
+- **Rate limiting covers logins.** User-scoped search endpoints reach
+  external providers on behalf of signed-in users — trusted household users
+  on a trusted network; revisit if the exposure widens.
+
+Dependency advisories found during the review (the docs-site vite/esbuild
+subtree — dev-only) are tracked in the issue rather than hidden: the
+production gate (`npm audit --omit=dev --audit-level=high`) stays at 0 in
+CI.
+
 ## AI assistance disclosure
 
 This project is built with AI assistance. All security-relevant code paths
