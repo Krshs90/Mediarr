@@ -60,3 +60,135 @@ jobs:
         run: docker build -f Dockerfile.server -t mediarr-server:ci .
       - name: Build web image
         run: docker build -f Dockerfile.web -t mediarr-web:ci .
+
+  # Upgrade-path guard (issue #55): the clean-database step above proves the
+  # schema builds from nothing; this proves an EXISTING install survives an
+  # upgrade. The database is first brought to the latest release tag's schema
+  # with that tag's own migrator, then the current code migrates it forward on
+  # startup and the server must come up healthy against the result.
+  upgrade-path:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mediarr
+          POSTGRES_PASSWORD: mediarr
+          POSTGRES_DB: mediarr
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mediarr"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history so the previous release tag can be checked out below.
+          fetch-depth: 0
+      - name: Resolve the latest release tag
+        id: prev-tag
+        run: |
+          tag=$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -n 1)
+          if [ -z "$tag" ]; then
+            echo "::error::No v* release tag found — cannot build the N-1 database"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Upgrade path under test: $tag -> $(git rev-parse --short HEAD)"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.prev-tag.outputs.tag }}
+          path: previous-release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: previous-release/package-lock.json
+      - name: Migrate a fresh database to the previous release schema (N-1)
+        working-directory: previous-release
+        env:
+          DATABASE_URL: postgres://mediarr:mediarr@localhost:5432/mediarr
+        run: |
+          npm ci
+          npm run build -w @mediarr/db
+          npm run db:migrate
+      - name: Record the N-1 migration count
+        id: n1-count
+        env:
+          DATABASE_URL: postgres://mediarr:mediarr@localhost:5432/mediarr
+        run: |
+          # The migrator keeps its journal in the dedicated "drizzle" schema.
+          count=$(psql "$DATABASE_URL" -tAc 'select count(*) from drizzle.__drizzle_migrations')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "N-1 applied $count migrations"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Build the server from the current source
+        run: |
+          npm ci
+          npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @mediarr/queue -w @mediarr/module-tv -w @mediarr/module-movies -w @mediarr/module-music -w @mediarr/module-books -w @mediarr/server
+      - name: Boot the upgraded server (applies N-1 -> N migrations itself)
+        env:
+          DATABASE_URL: postgres://mediarr:mediarr@localhost:5432/mediarr
+          REDIS_URL: redis://localhost:6379
+          PORT: '3101'
+          # Throwaway CI credentials: bootstrap writes through the migrated
+          # schema and the login check below reads it back.
+          ADMIN_USERNAME: upgrade-ci
+          ADMIN_PASSWORD: upgrade-path-ci-check
+        run: |
+          node apps/server/dist/index.js > server.log 2>&1 &
+          echo $! > server.pid
+          for _ in $(seq 1 60); do
+            curl -fsS -o /dev/null http://localhost:3101/api/v1/health && break
+            sleep 1
+          done
+          curl -fsS -o /dev/null http://localhost:3101/api/v1/health || {
+            echo "::error::Server did not become healthy within 60s of boot"
+            exit 1
+          }
+      - name: Verify the upgraded install
+        env:
+          DATABASE_URL: postgres://mediarr:mediarr@localhost:5432/mediarr
+          PREV_TAG: ${{ steps.prev-tag.outputs.tag }}
+          N1_COUNT: ${{ steps.n1-count.outputs.count }}
+        run: |
+          set -euo pipefail
+          health=$(curl -fsS http://localhost:3101/api/v1/health)
+          echo "health: $health"
+          echo "$health" | jq -e '.status == "ok" and .checks.database == "up" and .checks.redis == "up"' > /dev/null
+          login=$(curl -fsS -X POST -H 'content-type: application/json' \
+            -d '{"username":"upgrade-ci","password":"upgrade-path-ci-check"}' \
+            http://localhost:3101/api/v1/auth/login)
+          echo "login round-trip ok for user: $(echo "$login" | jq -r '.user.username')"
+          after=$(psql "$DATABASE_URL" -tAc 'select count(*) from drizzle.__drizzle_migrations')
+          files=$(find packages/db/drizzle -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')
+          echo "migration journal: N-1 ($PREV_TAG) = $N1_COUNT -> N = $after (source carries $files)"
+          if [ "$after" -ne "$files" ]; then
+            echo "::error::Applied $after migrations but the source tree carries $files"
+            exit 1
+          fi
+          if [ "$after" -lt "$N1_COUNT" ]; then
+            echo "::error::Migration count went backwards: $N1_COUNT -> $after"
+            exit 1
+          fi
+      - name: Dump server log on failure
+        if: failure()
+        run: cat server.log
+      - name: Stop the server
+        if: always()
+        run: kill "$(cat server.pid)" 2>/dev/null || true

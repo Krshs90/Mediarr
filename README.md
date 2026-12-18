@@ -51,6 +51,8 @@ Open http://localhost:8080 (or your `MEDIARR_PORT`) and sign in with `ADMIN_USER
 
 To run a build from source instead of the published images, use `docker compose up -d --build`. To pin a specific release, set `MEDIARR_VERSION` in `.env` (e.g. `0.7.0`).
 
+Upgrading to a new release applies database migrations automatically on boot; rolling back means restoring your pre-upgrade backup — see [RELEASE.md](RELEASE.md) for the full upgrade/rollback expectations.
+
 ## Development
 
 Requirements: Node.js ≥ 24, Docker (for Postgres/Redis).
