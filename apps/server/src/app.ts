@@ -1,7 +1,6 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import { pinoHttp } from 'pino-http';
 import { API_PREFIX } from '@mediarr/shared';
 import type { JobName } from '@mediarr/queue';
 import type { Logger } from './lib/logger.js';
@@ -9,6 +8,7 @@ import { authRoutes } from './auth/routes.js';
 import { requireAdmin, requireAuth } from './auth/middleware.js';
 import { originGuard } from './lib/csrf.js';
 import { createLoginThrottle, createRedisLoginThrottleStore } from './lib/login-throttle.js';
+import { createRequestLogging } from './lib/request-logging.js';
 import { healthRoutes } from './routes/health.js';
 import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
@@ -133,7 +133,7 @@ export function createApp(deps: AppDeps): Express {
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
   app.use(originGuard());
-  app.use(pinoHttp({ logger: deps.logger, autoLogging: { ignore: (req) => req.url === `${API_PREFIX}/health` } }));
+  app.use(createRequestLogging(deps.logger));
 
   app.use(
     `${API_PREFIX}/health`,
