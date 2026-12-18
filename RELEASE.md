@@ -102,3 +102,40 @@ backup first — it is the rollback.
 migrator, upgrades it with the current code, and boots the server against the
 result: the health endpoint, an admin login round-trip through the migrated
 schema, and the migration journal are all checked (issue #55).
+
+## Verifying a release
+
+Release images are multi-arch manifest lists (`linux/amd64` + `linux/arm64`)
+built by CI from the exact tagged commit — whose check runs must all be green
+before anything is published — and signed keylessly with
+[cosign](https://github.com/sigstore/cosign): the signing certificate binds
+this repository, the release workflow, and the tag, and the signature is
+recorded in the [Rekor transparency log](https://rekor.sigstore.dev). Each
+image also carries an SBOM attestation (SPDX-JSON, generated from the image
+with [syft](https://github.com/anchore/syft)); the SBOMs are attached to the
+GitHub Release as readable files.
+
+Install cosign (`brew install cosign`, or see the
+[sigstore installation docs](https://docs.sigstore.dev/cosign/installation/)),
+then verify a release — swapping the version and image for the one you
+pulled:
+
+```bash
+VERSION=0.8.0
+IMAGE=ghcr.io/brandenk514/mediarr-server
+
+# The signature: built by THIS repo's release workflow, from THIS tag,
+# logged in Rekor.
+cosign verify "$IMAGE:$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/brandenk514/Mediarr/.github/workflows/release.yml@refs/tags/v0.8.0$'
+
+# The SBOM attestation (same identity checks; the payload decodes to the
+# SPDX document).
+cosign verify-attestation --type spdxjson "$IMAGE:$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/brandenk514/Mediarr/.github/workflows/release.yml@refs/tags/v0.8.0$'
+```
+
+The same commands apply to `mediarr-web`. `docker buildx imagetools inspect
+<image>` shows the per-platform manifests behind the list.

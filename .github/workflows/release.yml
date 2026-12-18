@@ -1,66 +1,285 @@
 name: Release
 
-# Cutting a release is one action: push a tag like v0.1.0. This workflow
-# builds both images from the lockfile (npm ci inside the Dockerfiles),
-# pushes them to GHCR with the version and `latest` tags, and creates the
-# GitHub Release. Images are published for the compose file to pull —
-# see the `image:` entries in compose.yml.
+# Cutting a release is one action: push a tag like v0.8.0. The workflow
+# verifies the tagged commit passed CI on main, builds both images natively
+# for amd64 and arm64, merges them into multi-arch manifest lists, signs
+# them keylessly with cosign, attaches syft SBOMs, and creates the GitHub
+# Release (issue #52). Images are published for the compose file to pull —
+# see the `image:` entries in compose.yml — and the verification commands
+# for third parties live in RELEASE.md ("Verifying a release").
+#
+# A workflow_dispatch run is a DRY RUN: the same pipeline against throwaway
+# dryrun-* tags, skipping the tag gate, `latest`, and the GitHub Release.
+# Use it to exercise the signing path without cutting a release; the
+# dryrun package versions can be deleted from the GHCR package pages.
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
   packages: write
+  # check-runs API read for the publish gate; OIDC token for keyless cosign.
+  actions: read
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  context:
+    runs-on: ubuntu-latest
+    outputs:
+      repo_lc: ${{ steps.vars.outputs.repo_lc }}
+      version: ${{ steps.vars.outputs.version }}
+      suffix: ${{ steps.vars.outputs.suffix }}
+      publish: ${{ steps.vars.outputs.publish }}
+    steps:
+      - id: vars
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # GHCR requires lowercase image names.
+          repo_lc="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          if [ "$REF_TYPE" = "tag" ]; then
+            # Tag-triggered run: a real release.
+            version="${REF_NAME#v}"
+            suffix="$version"
+            publish=true
+          else
+            # Dispatch run: a dry run against throwaway tags.
+            version=dryrun
+            suffix="dryrun-$RUN_ID"
+            publish=false
+          fi
+          {
+            echo "repo_lc=$repo_lc"
+            echo "version=$version"
+            echo "suffix=$suffix"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  gate:
+    # Issue #52: "publishing only ever runs after CI passes, on the exact
+    # tested commit". ci.yml runs on every push to main, so the merge commit
+    # a release tag points at carries its own check runs — verify they are
+    # all green before anything is built or pushed. Dry runs have no tag to
+    # gate, so the step is skipped.
+    runs-on: ubuntu-latest
+    needs: context
+    steps:
+      - name: Verify the tagged commit passed CI on main
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Resolve the tag to its commit: annotated tags point at a tag
+          # object, not the commit the check runs live on.
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF_NAME")"
+          obj_type="$(echo "$ref_json" | jq -r .object.type)"
+          obj_sha="$(echo "$ref_json" | jq -r .object.sha)"
+          if [ "$obj_type" = "tag" ]; then
+            tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq .object.sha)"
+          else
+            tag_sha="$obj_sha"
+          fi
+          # The tag must point at a commit reachable from main — a tag
+          # pushed off a side branch cannot publish.
+          compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$tag_sha" --jq .status)"
+          case "$compare" in
+            identical|behind) ;;
+            *)
+              echo "::error::Tagged commit $tag_sha is not on main (compare status: $compare) — refusing to publish"
+              exit 1
+              ;;
+          esac
+          # The tag push can race the merge commit's CI run: poll until
+          # every check run on the tagged commit is complete (20-minute
+          # ceiling, far beyond CI's runtime), then require green.
+          runs=""
+          pending=0
+          for attempt in $(seq 1 40); do
+            runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$tag_sha/check-runs" \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "-")] | @tsv')"
+            pending="$(printf '%s\n' "$runs" | awk -F'\t' '$2 != "completed"' | grep -c . || true)"
+            if [ "$pending" -eq 0 ]; then
+              break
+            fi
+            echo "Waiting for CI on the tagged commit: $pending check run(s) still running (attempt $attempt/40)"
+            sleep 30
+          done
+          total="$(printf '%s\n' "$runs" | grep -c . || true)"
+          if [ "$total" -lt 1 ]; then
+            echo "::error::No check runs on the tagged commit — CI never ran on it"
+            exit 1
+          fi
+          if [ "$pending" -ne 0 ]; then
+            echo "::error::CI did not finish within 20 minutes — re-run the release once the commit's checks are green"
+            exit 1
+          fi
+          bad="$(printf '%s\n' "$runs" | awk -F'\t' '$2 == "completed" && $3 != "success" && $3 != "skipped" && $3 != "neutral"' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::The tagged commit has non-green check runs:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
+          echo "Tagged commit $tag_sha is on main with green CI:"
+          printf '%s\n' "$runs"
+
+  build:
+    # One job per image × arch on native runners (issue #52): the arm64
+    # jobs use GitHub's free arm64 runners for public repositories, so no
+    # QEMU emulation is involved. Each job pushes an internal per-arch tag;
+    # the publish job merges them into the user-facing manifest lists.
+    needs: [context, gate]
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, web]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # provenance/sbom stay off the per-arch builds: signing and the SBOM
+      # happen once, on the merged manifest list, in the publish job. (The
+      # plain-docker-CLI era needed --provenance=false for a different
+      # reason — GHCR rejected the runners' unknown/unknown attestation
+      # manifests on CLI pushes; see the git history of this file.)
+      - name: Build and push ${{ matrix.image }} (${{ matrix.arch }})
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.${{ matrix.image }}
+          platforms: linux/${{ matrix.arch }}
+          # The server image bakes the release tag in so /health and the
+          # startup log report it (issue #83); the web image has no version.
+          build-args: ${{ matrix.image == 'server' && format('MEDIARR_VERSION={0}', needs.context.outputs.version) || '' }}
+          tags: ghcr.io/${{ needs.context.outputs.repo_lc }}-${{ matrix.image }}:${{ needs.context.outputs.suffix }}-${{ matrix.arch }}
+          push: true
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
   publish:
+    needs: [context, gate, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Derive version and image names
-        id: vars
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          # GHCR requires lowercase image names.
-          repo_lc="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          {
-            echo "version=$version"
-            echo "server_image=ghcr.io/$repo_lc-server"
-            echo "web_image=ghcr.io/$repo_lc-web"
-          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
 
-      - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      # --provenance=false: the runners' default provenance attestations are
-      # exported as unknown/unknown manifests that GHCR rejects when pushed
-      # with the plain docker CLI (manifest PUT comes back "denied" after the
-      # layers succeed). A plain image manifest pushes cleanly.
-      - name: Build and push server image
-        run: |
-          # The tag is baked into the image so /health and the startup log
-          # report it (issue #83); the web image surfaces no version.
-          docker build --provenance=false -f Dockerfile.server \
-            --build-arg "MEDIARR_VERSION=${{ steps.vars.outputs.version }}" \
-            -t "${{ steps.vars.outputs.server_image }}:${{ steps.vars.outputs.version }}" \
-            -t "${{ steps.vars.outputs.server_image }}:latest" .
-          docker push --all-tags "${{ steps.vars.outputs.server_image }}"
+      - name: Install cosign
+        # Exact version tag: cosign-installer publishes no v4 major tag
+        # (first dry run: "unable to find version v4").
+        uses: sigstore/cosign-installer@v4.1.4
 
-      - name: Build and push web image
+      - name: Install syft
         run: |
-          docker build --provenance=false -f Dockerfile.web \
-            -t "${{ steps.vars.outputs.web_image }}:${{ steps.vars.outputs.version }}" \
-            -t "${{ steps.vars.outputs.web_image }}:latest" .
-          docker push --all-tags "${{ steps.vars.outputs.web_image }}"
+          # Pinned container-SBOM generator (issue #52).
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sh -s -- -b /usr/local/bin v1.58.0
+
+      - name: Merge per-arch images into manifest lists
+        env:
+          REPO_LC: ${{ needs.context.outputs.repo_lc }}
+          SUFFIX: ${{ needs.context.outputs.suffix }}
+          PUBLISH: ${{ needs.context.outputs.publish }}
+        run: |
+          set -euo pipefail
+          for image in server web; do
+            args=(-t "ghcr.io/$REPO_LC-$image:$SUFFIX")
+            if [ "$PUBLISH" = "true" ]; then
+              # `latest` tracks the newest release; dry runs must not touch it.
+              args+=(-t "ghcr.io/$REPO_LC-$image:latest")
+            fi
+            docker buildx imagetools create "${args[@]}" \
+              "ghcr.io/$REPO_LC-$image:$SUFFIX-amd64" \
+              "ghcr.io/$REPO_LC-$image:$SUFFIX-arm64"
+          done
+
+      - name: Sign images and attach SBOMs
+        env:
+          REPO_LC: ${{ needs.context.outputs.repo_lc }}
+          SUFFIX: ${{ needs.context.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          # Keyless signing: the GitHub OIDC token mints a Fulcio certificate
+          # binding this repo + workflow + ref, and the signature is logged
+          # in Rekor. The identity regexp below is what third parties pass to
+          # `cosign verify` (documented in RELEASE.md).
+          issuer="https://token.actions.githubusercontent.com"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            identity="^https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME$"
+          else
+            identity="^https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/$GITHUB_REF_NAME$"
+          fi
+          for image in server web; do
+            ref="ghcr.io/$REPO_LC-$image:$SUFFIX"
+            # Sign the immutable manifest-list digest, never the mutable
+            # tag: the list digest is the sha256 of its stored bytes.
+            digest="sha256:$(docker buildx imagetools inspect --raw "$ref" | sha256sum | cut -d' ' -f1)"
+            echo "::group::$image $ref@$digest"
+
+            cosign sign --yes "$ref@$digest"
+
+            # SBOM generated from the image itself (SPDX-JSON via syft),
+            # attested to the same digest. The predicate type is spdxjson:
+            # cosign v3 dropped the old `syft` type (first dry run:
+            # "invalid predicate type: syft").
+            syft "$ref@$digest" -o "spdx-json=sbom-$image.spdx.json"
+            cosign attest --yes --type spdxjson --predicate "sbom-$image.spdx.json" "$ref@$digest"
+
+            # Self-proof: the exact commands a third party runs must pass
+            # before the release is considered done.
+            cosign verify "$ref@$digest" \
+              --certificate-oidc-issuer "$issuer" \
+              --certificate-identity-regexp "$identity"
+            cosign verify-attestation --type spdxjson "$ref@$digest" \
+              --certificate-oidc-issuer "$issuer" \
+              --certificate-identity-regexp "$identity"
+            echo "::endgroup::"
+          done
 
       - name: Create GitHub Release
+        if: needs.context.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          # The SBOMs ride along as readable files; the cosign attestations
+          # above are their verifiable form.
+          gh release upload "$GITHUB_REF_NAME" sbom-server.spdx.json sbom-web.spdx.json
+
+      - name: Print dry-run verification commands
+        if: needs.context.outputs.publish != 'true'
+        env:
+          REPO_LC: ${{ needs.context.outputs.repo_lc }}
+          SUFFIX: ${{ needs.context.outputs.suffix }}
+        run: |
+          echo "Dry run complete: signed + attested ghcr.io/$REPO_LC-server:$SUFFIX and ghcr.io/$REPO_LC-web:$SUFFIX (no latest, no GitHub Release)."
+          echo "Verify like a third party would (see RELEASE.md):"
+          echo "cosign verify ghcr.io/$REPO_LC-server:$SUFFIX --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/heads/${{ github.ref_name }}$'"
