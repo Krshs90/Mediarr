@@ -87,10 +87,12 @@ ones may need the media server's own MusicBrainz tagging to help.
 | `/music` | Artist grid and the wanted view |
 | `/music/artists/:id` | Artist detail with albums and release search |
 | `/music/albums/:id` | Album detail with tracks and release search |
+| `/settings/music` | Music settings tab: quality profiles (per artist), naming |
 
 Reads are available to any signed-in user; imports, regrade, naming,
-monitored toggles, and profile assignment are **admin-only** (Settings area
-and artist/album pages).
+monitored toggles, and profile assignment are **admin-only** (the music
+settings tab and artist/album pages — module settings follow the
+[settings architecture](/architecture#settings-architecture)).
 
 ## Limits worth knowing
 

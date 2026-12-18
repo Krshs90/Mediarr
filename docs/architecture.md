@@ -56,6 +56,74 @@ The `ctx` a module receives carries the Drizzle `db`, a minimal `logger`, an
 `indexerSearch` for release search. A new media type is a new workspace
 implementing this contract; the server discovers and mounts it at startup.
 
+## API namespaces
+
+Every route under `/api/v1` sits in one of three tiers (normalized pre-1.0
+in issue #205, from the settings/API structure decision in #117):
+
+| Tier | Path | What lives there | Access |
+|---|---|---|---|
+| Global infrastructure | `/api/v1/<resource>` | `health` (public), `auth`, `users`, `media-servers`, `libraries`, `indexers`, `root-folders` | mixed — health is public; the rest are admin-only |
+| Module configuration | `/api/v1/<module>/…` | naming, quality-profile management and assignment, monitored toggles, import / refresh / regrade triggers — e.g. `/api/v1/tv/naming`, `/api/v1/movies/quality-profiles` | admin-only |
+| Module content | `/api/v1/modules/<id>/…` | user-facing reads: libraries, metadata lookups, release search | any signed-in user |
+
+The tier split follows a **"two-or-more modules" rule**: a resource or
+setting needed by two or more modules — or by none — is **global**
+infrastructure at the top level; something belonging to exactly one module
+lives under that module's prefix. Quality profiles follow the same split:
+profile *management* is module-scoped CRUD
+(`/api/v1/<module>/quality-profiles`), while per-item *assignment* stays on
+the module prefix next to the entity it assigns to — a profile to a series,
+movie, artist, or author.
+
+The old flat paths from before the normalization (`/api/v1/quality-profiles`,
+`/api/v1/movie-quality-profiles`, …) now 404 — Mediarr is pre-1.0, which is
+what makes the breaking URL change acceptable.
+
+## Settings architecture
+
+Admin configuration lives in one **tabbed settings area** at `/settings`
+(Sonarr/Radarr-like; decision #117, UI split #206) instead of scattered
+across module pages:
+
+| Tab | Contents |
+|---|---|
+| **General** | account (change password) and About (version, API prefix) |
+| **Infrastructure** | media servers, libraries, root folders, indexers, download clients (placeholder until M10 lands) |
+| **Users** | user management |
+| **One tab per module** | quality profiles and naming format — plus a series-attribution opt-in on the TV tab |
+
+Tabs are deep-linkable (`/settings/tv` and friends). The module tabs derive
+from the server module registry intersected with the web's
+`SETTINGS_MODULE_IDS` list, so a registered module without web settings gets
+no tab, and #166 (hide unused modules) can hide modules without another
+restructure. Non-admins see every tab; each admin-only section shows its
+"Only admins can…" message inside.
+
+The global-vs-module split mirrors the API rule: settings used by
+two-or-more modules are **global** (Infrastructure tab, top-level routes);
+settings belonging to one module live on that module's tab and under
+`/api/v1/<module>/`.
+
+Two storage patterns back all of it:
+
+- **One generic `settings` table** (key + jsonb value) with **dot-namespaced
+  keys** — `<module>.<setting>`, e.g. `tv.episode-naming-format`,
+  `movies.naming-format`, `tv.filename-series-attribution`. A new module
+  setting adds a key, never a new table.
+- **One shared `quality_profiles` table** with a `module` discriminator and
+  `unique(module, name)` — the four modules share the profile *shape*, not
+  four tables. Each module's seeded default ("Any") is deletion-protected
+  and is the fallback whenever an assignment is missing.
+
+Both are built as **one implementation parameterized per module**, never
+per-module copies: on the server, a shared store/service/route factory
+(`apps/server/src/quality-profiles`) driven by per-module definitions
+(`modules.ts`); on the web, one generic profile manager and naming manager
+driven by `apps/web/src/pages/settings/module-config.ts`. A new media type
+(M11 audiobooks, M12 podcasts, M13 subtitles) adds a definition to each
+side — not another copy of the code.
+
 ## Request path
 
 ```text
@@ -69,12 +137,15 @@ browser
       ├─ Origin/Host CSRF guard (all non-GET methods)
       ├─ request logging with cookie/authorization redaction
       ├─ zod-validated JSON bodies (1 MB cap)
-      └─ /api/v1 routes: auth, users, media-servers, libraries, indexers,
-         health (public), modules/:id, per-module admin surfaces
+      └─ /api/v1 routes: health (public), global infrastructure
+         (auth, users, media-servers, libraries, indexers, root-folders),
+         /<module>/ config surfaces, modules/:id module content
   → Postgres (Drizzle ORM)  +  Redis (sessions, BullMQ)
 ```
 
-Everything lives under `/api/v1` except the health endpoint. Errors answer a
+Everything lives under `/api/v1`; health is the only public endpoint — the
+rest require a session, and most require admin. New routes follow the
+[API namespace](#api-namespaces) tiers. Errors answer a
 stable envelope — `{ "error": "<reason_code>" }` with a static reason code;
 upstream bodies, URLs, and values never leak into responses. The full
 contract is inventoried in the
@@ -121,12 +192,14 @@ enqueues the affected module's regrade job.
 
 - **Platform:** `users`, `media_servers` (credentials encrypted AES-256-GCM
   with `CREDENTIAL_KEY`), `media_libraries`, `media_items` (generic items
-  synced from media servers), `indexers`, and `root_folders` (configured in
+  synced from media servers), `indexers`, `root_folders` (configured in
   Settings today; assigning them as library homes arrives with later
-  milestones).
+  milestones), and a generic `settings` table (key + jsonb value; keys are
+  dot-namespaced per module).
 - **Per module:** series/seasons/episodes (TV), movies, artists/albums/
-  tracks (music), authors/books/editions (books) — plus four independent
-  quality-profile tables and per-module naming settings.
+  tracks (music), authors/books/editions (books) — plus shared
+  `quality_profiles` rows: one table with a `module` discriminator, not
+  four per-module tables (#205).
 - Schema changes ship as Drizzle migrations applied on startup. CI's
   `upgrade-path` job exercises the real upgrade from the latest release tag
   on every pull request.
@@ -173,9 +246,10 @@ downloading land with the download-client milestone (M10)**.
 
 The SPA (React + TanStack Query) provides per-module library pages (grid +
 detail), the TV calendar and missing lists, wanted lists, release-search
-panels, and the admin Settings area (media servers, libraries, indexers,
-quality profiles, naming, users). The UI ships with the server at the same
-version; it is not a separate API.
+panels, and the admin [settings area](#settings-architecture) — a tabbed
+shell (General, Infrastructure, Users, one tab per module) with deep-linkable
+sections. The UI ships with the server at the same version; it is not a
+separate API.
 
 ## What is not here yet
 

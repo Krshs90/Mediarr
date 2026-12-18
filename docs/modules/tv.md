@@ -83,10 +83,12 @@ attribution is by provider ids, paths, and filenames only.
 |---|---|
 | `/tv` | Series grid, calendar, missing episodes |
 | `/tv/series/:id` | Series detail: seasons/episodes, monitored toggle, identify, release search |
+| `/settings/tv` | TV settings tab: quality profiles, episode naming, series attribution |
 
 Reads are available to any signed-in user; imports, refresh, regrade,
 naming, identify, monitored toggles, and profile assignment are
-**admin-only** (Settings area and series detail).
+**admin-only** (the TV settings tab and series detail — module settings
+follow the [settings architecture](/architecture#settings-architecture)).
 
 ## Limits worth knowing
 

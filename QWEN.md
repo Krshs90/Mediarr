@@ -62,6 +62,19 @@ Build order matters: `shared` → `db` → `module-api` → `queue` → `module-
   queue parsing). Every bug fix gets a reproducing test.
 - Database changes: edit `packages/db/src/schema.ts`, regenerate migrations,
   never hand-edit generated SQL.
+- API namespaces: three tiers — top-level `/api/v1/<resource>` = global
+  infrastructure (needed by 2+ modules or by none); `/api/v1/<module>/…` =
+  module-scoped configuration + operations; `/api/v1/modules/:id/…` =
+  user-facing module content. Never add a new flat top-level path for a
+  module-only resource.
+- Settings structure: admin settings are the tabbed area at `/settings`
+  (General / Infrastructure / Users / one tab per module; module tabs derive
+  from the module registry ∩ the web's `SETTINGS_MODULE_IDS`). Storage: the
+  generic `settings` table with dot-namespaced `<module>.<setting>` keys and
+  the shared `quality_profiles` table with a `module` discriminator — one
+  parameterized implementation per shared concept, never per-module copies.
+  Full rules: `docs/architecture.md` (API namespaces, Settings
+  architecture).
 - Gates: `npm run preflight` runs exactly what CI runs
   (lint → build → typecheck → test → prod audit). The pre-push hook and the
   Qwen Code hook (`scripts/push-gate.sh` via `.qwen/settings.json`) enforce

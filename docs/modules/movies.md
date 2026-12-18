@@ -83,10 +83,12 @@ files: attribution is by provider ids, paths, and filenames only.
 |---|---|
 | `/movies` | Movie grid and the wanted view (missing + upgrade candidates) |
 | `/movies/:id` | Movie detail with release search |
+| `/settings/movies` | Movie settings tab: quality profiles, naming |
 
 Reads are available to any signed-in user; imports, refresh, regrade,
 naming, identify, monitored toggles, and profile assignment are
-**admin-only** (Settings area and movie detail).
+**admin-only** (the movie settings tab and movie detail — module settings
+follow the [settings architecture](/architecture#settings-architecture)).
 
 ## Limits worth knowing
 

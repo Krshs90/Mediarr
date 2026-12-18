@@ -94,10 +94,12 @@ Items that cannot be attributed are reported with static reason codes
 | `/books` | Author grid and the wanted view |
 | `/books/authors/:id` | Author detail with books and release search |
 | `/books/books/:id` | Book detail with editions and release search |
+| `/settings/books` | Book settings tab: quality profiles (per author), naming |
 
 Reads are available to any signed-in user; imports, regrade, naming,
-monitored toggles, and profile assignment are **admin-only** (Settings area
-and author/book pages).
+monitored toggles, and profile assignment are **admin-only** (the book
+settings tab and author/book pages — module settings follow the
+[settings architecture](/architecture#settings-architecture)).
 
 ## Limits worth knowing
 
