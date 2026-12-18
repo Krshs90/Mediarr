@@ -17,3 +17,9 @@ queries:
 
 paths-ignore:
   - apps/server/src/app.ts
+  # Test harnesses mount the routers under test on bare express apps, so the
+  # express-app queries (js/missing-rate-limiting and the CSRF check) fire on
+  # every state-changing mount — the "app" never ships and tests carry no
+  # production attack surface (PR #204 hit both on the first route-level test
+  # file; inline codeql[] comments do not suppress these queries).
+  - '**/*.test.ts'
