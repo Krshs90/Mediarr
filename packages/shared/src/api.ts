@@ -1145,16 +1145,22 @@ export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
  * references agree: 5000 TV root + 5030 TV/SD + 5040 TV/HD for the TV
  * module, 2000 Movies root + 2040 Movies/HD + 2050 Movies/Blu-Ray for
  * movies (issue #38), 3000 Audio root + 3010 Audio/MP3 + 3040
- * Audio/Lossless for music (issue #42) — the root plus the categories
- * covering the modern quality catalog. The search service intersects these
- * with each indexer's configured categories; an indexer whose configuration
- * doesn't overlap carries no such content and is skipped. Books/games join
- * with their modules (M7+); music audiobooks (3030) stay out until M11.
+ * Audio/Lossless for music (issue #42), 7000 Books root + 7020 Books/EBook
+ * for books (issue #46) — the root plus the categories covering the modern
+ * quality catalog. The search service intersects these with each indexer's
+ * configured categories; an indexer whose configuration doesn't overlap
+ * carries no such content and is skipped. Both references place the ebook
+ * block at 7020 — the older mirror labels the 7000 block "Other" where the
+ * Torznab 1.3 spec names it "Books"; the ids are identical either way.
+ * Mags (7010) and Comics (7030) share the books block but are content
+ * types the module doesn't track; games join with their module (M8+);
+ * music audiobooks (3030) stay out until M11.
  */
 export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {
   tv: [5000, 5030, 5040],
   movies: [2000, 2040, 2050],
   music: [3000, 3010, 3040],
+  books: [7000, 7020],
 };
 
 export const INDEXER_SEARCH_REQUEST = z.object({
@@ -1492,6 +1498,16 @@ export const BOOK_PROFILE_REQUEST = z.object({
 export type BookProfileRequest = z.infer<typeof BOOK_PROFILE_REQUEST>;
 
 /**
+ * Admin monitored-toggle request for authors and books (issue #46) — the
+ * books counterpart of MUSIC_MONITORED_REQUEST, one shape serving both
+ * entities (Readarr monitors at both levels).
+ */
+export const BOOK_MONITORED_REQUEST = z.object({
+  monitored: z.boolean(),
+});
+export type BookMonitoredRequest = z.infer<typeof BOOK_MONITORED_REQUEST>;
+
+/**
  * Book naming (M7, issue #45). One global format template renders the
  * target edition filename; the vocabulary mirrors the episode/movie/
  * music ones with book data. Config + preview only: actual file renaming
@@ -1609,6 +1625,29 @@ export const BOOK_EDITION_DTO = z.object({
 export type BookEditionDto = z.infer<typeof BOOK_EDITION_DTO>;
 
 /**
+ * Library views (issue #46): the author grid the Books page consumes and
+ * the author/book detail reads behind it. The rows carry no media-server
+ * artwork — the artwork work (#172, M14) is music-only — so the grid
+ * renders initial tiles.
+ */
+export const BOOK_LIBRARY_LIST_RESPONSE_DTO = z.object({
+  authors: z.array(BOOK_AUTHOR_DTO),
+});
+export type BookLibraryListResponse = z.infer<typeof BOOK_LIBRARY_LIST_RESPONSE_DTO>;
+
+export const BOOK_LIBRARY_DETAIL_DTO = z.object({
+  author: BOOK_AUTHOR_DTO,
+  books: z.array(BOOK_DTO),
+});
+export type BookLibraryDetailDto = z.infer<typeof BOOK_LIBRARY_DETAIL_DTO>;
+
+export const BOOK_BOOK_DETAIL_DTO = z.object({
+  book: BOOK_DTO,
+  editions: z.array(BOOK_EDITION_DTO),
+});
+export type BookBookDetailDto = z.infer<typeof BOOK_BOOK_DETAIL_DTO>;
+
+/**
  * A book search hit from OpenLibrary (M7, issue #43). Search answers with
  * works and editions alike; exactly one of workKey/editionKey is set per
  * hit (bare OLIDs, same convention as the library tables). Author names
@@ -1695,15 +1734,25 @@ export const ERROR_RESPONSE = z.object({
 export type ErrorResponse = z.infer<typeof ERROR_RESPONSE>;
 
 /**
+ * A wanted-list row with its hierarchy context (issue #46): edition fields
+ * plus the author/book names. The JSON is a superset of BOOK_EDITION_DTO,
+ * the #45 fields unchanged — the same additive path MUSIC_WANTED_TRACK_DTO
+ * took (#42).
+ */
+export const BOOK_WANTED_EDITION_DTO = BOOK_EDITION_DTO.extend({
+  authorName: z.string(),
+  bookTitle: z.string(),
+});
+export type BookWantedEditionDto = z.infer<typeof BOOK_WANTED_EDITION_DTO>;
+
+/**
  * Wanted-list response (M7, issue #45): editions whose stored grade ranks
  * below their author's effective profile cutoff — the books counterpart of
  * the music wanted response (#41). Like music, the movie-shaped `missing`
  * half (monitored books without a file) has no counterpart in this slice,
- * and the rows carry no hierarchy context yet — author/book names land
- * with the UI slice (#46) on the same additive path as
- * MUSIC_WANTED_TRACK_DTO.
+ * and the rows carry their hierarchy context (#46).
  */
 export const BOOK_WANTED_RESPONSE_DTO = z.object({
-  upgradeCandidates: z.array(BOOK_EDITION_DTO),
+  upgradeCandidates: z.array(BOOK_WANTED_EDITION_DTO),
 });
 export type BookWantedResponse = z.infer<typeof BOOK_WANTED_RESPONSE_DTO>;

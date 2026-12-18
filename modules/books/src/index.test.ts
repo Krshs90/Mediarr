@@ -12,7 +12,10 @@ import type {
 import type { BooksMetadataProvider } from './metadata/types.js';
 import { BooksMetadataError } from './metadata/types.js';
 import type {
+  BookAuthorLibraryRow,
   BookEditionCandidateRow,
+  BookEditionLibraryRow,
+  BookLibraryRow,
   BookQualityProfileRow,
   BooksLibraryStore,
 } from './library/store.js';
@@ -37,9 +40,10 @@ function fakeProvider(overrides: Partial<BooksMetadataProvider> = {}): BooksMeta
 }
 
 /**
- * Library-store fake for the wanted route (#45) — the books counterpart of
- * the music module's fake: tests feed the rows they need
- * (upgradeCandidates/profiles) or override the reads they assert on.
+ * Library-store fake for the wanted route (#45) and the library views
+ * (#46) — the books counterpart of the music module's fake: tests feed the
+ * rows they need (upgradeCandidates/profiles) or override the reads they
+ * assert on directly.
  */
 function fakeLibraryStore(
   options: {
@@ -50,13 +54,64 @@ function fakeLibraryStore(
   return {
     listUpgradeCandidateEditions: vi.fn(async () => options.upgradeCandidates ?? []),
     listQualityProfiles: vi.fn(async () => options.profiles ?? []),
+    listAuthors: vi.fn(async () => [] as BookAuthorLibraryRow[]),
+    getAuthorWithBooks: vi.fn(async () => null),
+    getBookWithEditions: vi.fn(async () => null),
     ...options,
+  };
+}
+
+function authorRow(overrides: Partial<BookAuthorLibraryRow> = {}): BookAuthorLibraryRow {
+  return {
+    id: AUTHOR_ID,
+    authorKey: AUTHOR_KEY,
+    name: 'J.R.R. Tolkien',
+    sortName: null,
+    monitored: true,
+    path: null,
+    qualityProfileId: null,
+    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function bookRow(overrides: Partial<BookLibraryRow> = {}): BookLibraryRow {
+  return {
+    id: BOOK_ID,
+    authorId: AUTHOR_ID,
+    title: 'The Hobbit',
+    workKey: WORK_KEY,
+    year: 1937,
+    monitored: true,
+    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function editionRow(overrides: Partial<BookEditionLibraryRow> = {}): BookEditionLibraryRow {
+  return {
+    id: EDITION_ID,
+    bookId: BOOK_ID,
+    editionKey: EDITION_KEY,
+    isbn10: '054792822X',
+    isbn13: '9780547928227',
+    format: 'epub',
+    mediaItemId: 'mi-1',
+    filePath: '/data/media/books/J.R.R. Tolkien/The Hobbit.epub',
+    quality: { format: 'epub', gradedFrom: 'filename' },
+    ...overrides,
   };
 }
 
 const AUTHOR_KEY = 'OL26320A';
 const WORK_KEY = 'OL27482W';
 const EDITION_KEY = 'OL33891995M';
+
+// Library-row ids for the #46 route tests — uuid-shaped because the
+// routes validate the path params before the store sees them.
+const AUTHOR_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+const BOOK_ID = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
+const EDITION_ID = 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f';
 
 const AUTHOR: BookAuthorMetadata = {
   authorKey: AUTHOR_KEY,
@@ -324,6 +379,9 @@ describe('GET /wanted (issue #45)', () => {
           filePath: '/data/media/books/Andy Weir/Andy Weir - The Martian.mobi',
           quality: { format: 'mobi', gradedFrom: 'filename' },
           authorQualityProfileId: null,
+          // Hierarchy context (#46): the rows render author/book names.
+          authorName: 'Andy Weir',
+          bookTitle: 'The Martian',
         },
       ],
       profiles: [
@@ -358,6 +416,8 @@ describe('GET /wanted (issue #45)', () => {
           mediaItemId: 'mi-1',
           filePath: '/data/media/books/Andy Weir/Andy Weir - The Martian.mobi',
           quality: { format: 'mobi', gradedFrom: 'filename' },
+          authorName: 'Andy Weir',
+          bookTitle: 'The Martian',
         },
       ],
     });
@@ -374,5 +434,229 @@ describe('GET /wanted (issue #45)', () => {
     const res = await fetch(`${url}/wanted`);
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ upgradeCandidates: [] });
+  });
+});
+
+describe('GET /library (issue #46)', () => {
+  it('answers with the author grid as DTOs', async () => {
+    const store = fakeLibraryStore({ listAuthors: vi.fn(async () => [authorRow()]) });
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      authors: [
+        {
+          id: AUTHOR_ID,
+          authorKey: AUTHOR_KEY,
+          name: 'J.R.R. Tolkien',
+          sortName: null,
+          monitored: true,
+          path: null,
+          qualityProfileId: null,
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+  });
+
+  it('answers with an empty list when no authors are tracked', async () => {
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/library`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ authors: [] });
+  });
+});
+
+describe('GET /library/:authorId (issue #46)', () => {
+  it('answers with the author and its books', async () => {
+    const store = fakeLibraryStore({
+      getAuthorWithBooks: vi.fn(async () => ({ author: authorRow(), books: [bookRow()] })),
+    });
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library/${AUTHOR_ID}`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      author: {
+        id: AUTHOR_ID,
+        authorKey: AUTHOR_KEY,
+        name: 'J.R.R. Tolkien',
+        sortName: null,
+        monitored: true,
+        path: null,
+        qualityProfileId: null,
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      books: [
+        {
+          id: BOOK_ID,
+          authorId: AUTHOR_ID,
+          title: 'The Hobbit',
+          workKey: WORK_KEY,
+          year: 1937,
+          monitored: true,
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+    expect(store.getAuthorWithBooks).toHaveBeenCalledWith(AUTHOR_ID);
+  });
+
+  it('answers 404 not_found for an absent author', async () => {
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/library/${AUTHOR_ID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects a non-uuid author id with 400 invalid_author_id', async () => {
+    const store = fakeLibraryStore();
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/library/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_author_id' });
+    expect(store.getAuthorWithBooks).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /books/:bookId (issue #46)', () => {
+  it('answers with the book and its editions, serializing the quality slot', async () => {
+    const store = fakeLibraryStore({
+      getBookWithEditions: vi.fn(async () => ({
+        book: bookRow(),
+        editions: [editionRow(), editionRow({ id: 'edition-2', quality: 'garbage' })],
+      })),
+    });
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/books/${BOOK_ID}`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      book: {
+        id: BOOK_ID,
+        authorId: AUTHOR_ID,
+        title: 'The Hobbit',
+        workKey: WORK_KEY,
+        year: 1937,
+        monitored: true,
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      editions: [
+        {
+          id: EDITION_ID,
+          bookId: BOOK_ID,
+          editionKey: EDITION_KEY,
+          isbn10: '054792822X',
+          isbn13: '9780547928227',
+          format: 'epub',
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/books/J.R.R. Tolkien/The Hobbit.epub',
+          quality: { format: 'epub', gradedFrom: 'filename' },
+        },
+        {
+          id: 'edition-2',
+          bookId: BOOK_ID,
+          editionKey: EDITION_KEY,
+          isbn10: '054792822X',
+          isbn13: '9780547928227',
+          format: 'epub',
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/books/J.R.R. Tolkien/The Hobbit.epub',
+          // The unvalidatable jsonb slot renders as ungraded, never garbage.
+          quality: null,
+        },
+      ],
+    });
+    expect(store.getBookWithEditions).toHaveBeenCalledWith(BOOK_ID);
+  });
+
+  it('answers 404 not_found for an absent book', async () => {
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: fakeLibraryStore() }).createRouter(
+        stubCtx,
+      ),
+    );
+
+    const res = await fetch(`${url}/books/${BOOK_ID}`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+
+  it('rejects a non-uuid book id with 400 invalid_book_id', async () => {
+    const store = fakeLibraryStore();
+    const url = await mount(
+      createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
+    );
+
+    const res = await fetch(`${url}/books/not-a-uuid`);
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_book_id' });
+    expect(store.getBookWithEditions).not.toHaveBeenCalled();
+  });
+});
+
+describe('books release search (issue #46)', () => {
+  function ctxWithIndexerSearch(search: { search: (query: { query: string; mediaType: string; limit?: number }) => Promise<unknown> }): ModuleContext {
+    return { ...stubCtx, indexerSearch: search } as ModuleContext;
+  }
+
+  it('answers 503 indexer_search_unavailable without the capability wired', async () => {
+    const url = await mount(createBooksModule().createRouter(stubCtx));
+
+    const res = await fetch(`${url}/releases/search?q=the hobbit`);
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({ error: 'indexer_search_unavailable' });
+  });
+
+  it('routes the query at mediaType "books" and passes the response through', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createBooksModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    const res = await fetch(`${url}/releases/search?q=%20the%20hobbit%20&limit=25`);
+    expect(res.status).toBe(200);
+    expect(search).toHaveBeenCalledWith({
+      query: 'the hobbit',
+      mediaType: 'books',
+      limit: 25,
+    });
+    await expect(res.json()).resolves.toEqual({ results: [], errors: [] });
+  });
+
+  it('rejects missing, empty and oversized queries with 400 invalid_query', async () => {
+    const search = vi.fn().mockResolvedValue({ results: [], errors: [] });
+    const url = await mount(
+      createBooksModule().createRouter(ctxWithIndexerSearch({ search })),
+    );
+
+    for (const q of ['', '   ', `x`.repeat(201)]) {
+      const res = await fetch(`${url}/releases/search?q=${encodeURIComponent(q)}`);
+      expect(res.status, JSON.stringify(q)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_query' });
+    }
+    const missing = await fetch(`${url}/releases/search`);
+    expect(missing.status).toBe(400);
+    expect(search).not.toHaveBeenCalled();
   });
 });

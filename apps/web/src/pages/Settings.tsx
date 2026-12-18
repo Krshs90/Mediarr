@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import {
+  BOOK_NAMING_DEFAULT_FORMAT,
+  BOOK_NAMING_FORMAT_MAX_LENGTH,
+  BOOK_NAMING_PLACEHOLDERS,
   EPISODE_NAMING_DEFAULT_FORMAT,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
   EPISODE_NAMING_PLACEHOLDERS,
@@ -13,13 +16,20 @@ import {
   MUSIC_NAMING_FORMAT_MAX_LENGTH,
   MUSIC_NAMING_PLACEHOLDERS,
   ROOT_FOLDER_MODULE,
+  allBookQualities,
   allMusicQualities,
   allQualities,
+  parseBookNamingFormat,
   parseEpisodeNamingFormat,
   parseMovieNamingFormat,
   parseMusicNamingFormat,
 } from '@mediarr/shared';
 import type {
+  BookNamingFormatParse,
+  BookNamingPreviewDto,
+  BookQuality,
+  BookQualityProfileDto,
+  BookQualityProfileRequest,
   EpisodeNamingFormatParse,
   EpisodeNamingPreviewDto,
   IndexerDto,
@@ -48,6 +58,7 @@ import type {
   TvQuality,
   TvQualityProfileDto,
 } from '@mediarr/shared';
+import { bookFormatLabel } from './book-helpers';
 import { musicFormatLabel } from './music-helpers';
 import { qualityBadgeText } from './tv-helpers';
 
@@ -488,6 +499,81 @@ export function musicQualityProfileErrorText(error: unknown): string {
   return 'Something went wrong.';
 }
 
+/**
+ * Client-side text for a books format validation failure (issue #46) — the
+ * same shared parser over the books vocabulary ({author}, {title}, {year}).
+ */
+export function bookNamingFormatIssueText(issue: BookNamingFormatParse): string | null {
+  return issue.ok
+    ? null
+    : formatIssueMessage(
+        issue.reason,
+        issue.unknown,
+        BOOK_NAMING_FORMAT_MAX_LENGTH,
+        BOOK_NAMING_PLACEHOLDERS,
+      );
+}
+
+/** Maps the books-naming API codes (#46); invalid_format carries the parse reason. */
+export function bookNamingErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const body = error.body as { error?: string; reason?: string; unknown?: string[] } | null;
+    if (body?.error === 'invalid_format') {
+      const reason = body.reason;
+      if (reason === 'empty' || reason === 'too_long' || reason === 'unknown_placeholder') {
+        return formatIssueMessage(
+          reason,
+          body.unknown,
+          BOOK_NAMING_FORMAT_MAX_LENGTH,
+          BOOK_NAMING_PLACEHOLDERS,
+        );
+      }
+      return 'That format is not valid.';
+    }
+    switch (body?.error) {
+      case 'edition_not_found':
+        return 'That edition is no longer tracked.';
+      case 'invalid_request':
+        return 'Check the format.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/**
+ * Maps the books quality-profile API codes (#45/#46) — the same static
+ * codes the TV/movie/music profile mappers cover, with books wording: the
+ * allow-list holds FORMATS, and profiles hang off authors.
+ */
+export function bookQualityProfileErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'duplicate_quality':
+        return 'That format is already in the list — each format can appear only once.';
+      case 'empty_qualities':
+        return 'A profile needs at least one allowed format.';
+      case 'name_conflict':
+        return 'Another profile already uses that name.';
+      case 'default_protected':
+        return 'The default profile cannot be deleted.';
+      case 'not_found':
+        return 'That profile no longer exists.';
+      case 'author_not_found':
+        return 'That author is no longer tracked.';
+      case 'unknown_profile':
+        return 'That profile no longer exists.';
+      case 'invalid_request':
+        return 'Check the inputs — names are 1-100 characters and the format list is not empty.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
 /** Maps the filename-attribution API codes (issue #120). */
 export function filenameAttributionErrorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -560,6 +646,42 @@ export function musicMoveQuality(
   index: number,
   direction: -1 | 1,
 ): MusicQuality[] {
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= list.length) {
+    return list;
+  }
+  const next = [...list];
+  const moved = next.splice(index, 1)[0];
+  if (moved === undefined) {
+    return list;
+  }
+  next.splice(target, 0, moved);
+  return next;
+}
+
+/** Catalog identity for a books format — the allow-list editor's dedupe key. */
+export function bookQualityKey(quality: BookQuality): string {
+  return quality.format;
+}
+
+/** Appends a catalog format to the ordered allow-list; duplicates are ignored. */
+export function bookAddQuality(list: BookQuality[], quality: BookQuality): BookQuality[] {
+  return list.some((existing) => bookQualityKey(existing) === bookQualityKey(quality))
+    ? list
+    : [...list, quality];
+}
+
+/** Removes one format from the allow-list by its catalog format. */
+export function bookRemoveQuality(list: BookQuality[], quality: BookQuality): BookQuality[] {
+  return list.filter((existing) => bookQualityKey(existing) !== bookQualityKey(quality));
+}
+
+/** Reorders the books allow-list one slot up/down; out-of-range moves are no-ops. */
+export function bookMoveQuality(
+  list: BookQuality[],
+  index: number,
+  direction: -1 | 1,
+): BookQuality[] {
   const target = index + direction;
   if (index < 0 || target < 0 || target >= list.length) {
     return list;
@@ -698,6 +820,27 @@ export default function Settings() {
           <MusicNamingManager />
         ) : (
           <p className="text-sm text-zinc-400">Only admins can configure music naming.</p>
+        )}
+      </section>
+
+      {/* Books config (issue #46): the books counterparts of the music
+          profile and naming sections above — parallel managers over the
+          books API surface (#45), sharing the pure naming helpers. */}
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Book quality profiles</h2>
+        {isAdmin ? (
+          <BookQualityProfilesManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage book quality profiles.</p>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Book naming</h2>
+        {isAdmin ? (
+          <BookNamingManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can configure book naming.</p>
         )}
       </section>
 
@@ -3548,6 +3691,487 @@ function MusicNamingManager() {
           type="button"
           className={secondaryButtonClass}
           onClick={() => updateFormat(MUSIC_NAMING_DEFAULT_FORMAT)}
+        >
+          Reset to default
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Books quality-profile management (issue #46): the books counterpart of
+ * MusicQualityProfilesManager above — same allow-list editor over the
+ * books API surface (#45), with the FORMAT vocabulary. The seeded default
+ * ("Any") is protected from deletion; the author detail's picker shares
+ * the ['book-quality-profiles'] cache key.
+ */
+function BookQualityProfilesManager() {
+  const queryClient = useQueryClient();
+  const profiles = useQuery({
+    queryKey: ['book-quality-profiles'],
+    queryFn: api.bookQualityProfiles,
+  });
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<BookQualityProfileDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.deleteBookQualityProfile(id),
+  });
+
+  function closeForm() {
+    setShowForm(false);
+    setEditing(null);
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        A profile is an ordered allow-list of formats. Import grading
+        compares each edition against the profile assigned to its author.
+      </p>
+      {profiles.isError && (
+        <p className="text-sm text-red-400">{bookQualityProfileErrorText(profiles.error)}</p>
+      )}
+
+      <ul className="space-y-2">
+        {profiles.data?.map((profile) => (
+          <li
+            key={profile.id}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-zinc-100">{profile.name}</span>
+                {profile.isDefault && (
+                  <span className="rounded-full bg-indigo-950 px-2 py-0.5 text-xs text-indigo-300">
+                    default
+                  </span>
+                )}
+                {profile.upgradeAllowed && (
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                    upgrades allowed
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  onClick={() => {
+                    setActionError(null);
+                    setShowForm(false);
+                    setEditing(profile);
+                  }}
+                >
+                  Edit
+                </button>
+                {!profile.isDefault && (
+                  <button
+                    type="button"
+                    className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      setActionError(null);
+                      deleteMutation.mutate(profile.id, {
+                        onSuccess: () =>
+                          queryClient.invalidateQueries({
+                            queryKey: ['book-quality-profiles'],
+                          }),
+                        onError: (error) => setActionError(bookQualityProfileErrorText(error)),
+                      });
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {profile.qualities.map((quality) => (
+                <li
+                  key={bookQualityKey(quality)}
+                  className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300"
+                >
+                  {bookFormatLabel(quality.format)}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
+
+      {showForm || editing ? (
+        <BookQualityProfileForm
+          initial={editing}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
+      ) : (
+        <button
+          type="button"
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          onClick={() => {
+            setActionError(null);
+            setShowForm(true);
+          }}
+        >
+          Add book quality profile
+        </button>
+      )}
+    </div>
+  );
+}
+
+function BookQualityProfileForm({
+  initial,
+  onSaved,
+  onCancel,
+}: {
+  initial: BookQualityProfileDto | null;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(initial?.name ?? '');
+  const [qualities, setQualities] = useState<BookQuality[]>(initial?.qualities ?? []);
+  const [upgradeAllowed, setUpgradeAllowed] = useState(initial?.upgradeAllowed ?? true);
+  const [error, setError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: (body: BookQualityProfileRequest) =>
+      initial
+        ? api.updateBookQualityProfile(initial.id, body)
+        : api.createBookQualityProfile(body),
+  });
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    saveMutation.mutate(
+      { name, qualities, upgradeAllowed },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: ['book-quality-profiles'] });
+          onSaved();
+        },
+        onError: (err) => setError(bookQualityProfileErrorText(err)),
+      },
+    );
+  }
+
+  const selected = new Set(qualities.map(bookQualityKey));
+  const available = allBookQualities().filter(
+    (quality) => !selected.has(bookQualityKey(quality)),
+  );
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+    >
+      <h3 className="text-sm font-semibold text-zinc-200">
+        {initial ? `Edit ${initial.name}` : 'Add book quality profile'}
+      </h3>
+
+      <div>
+        <label htmlFor="book-profile-name" className={labelClass}>
+          Name
+        </label>
+        <input
+          id="book-profile-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+          maxLength={100}
+          className={inputClass}
+        />
+      </div>
+
+      <div>
+        <span className={labelClass}>Allowed formats — best first</span>
+        {qualities.length === 0 ? (
+          <p className="text-sm text-amber-400">
+            Add at least one format — grading needs a non-empty allow-list.
+          </p>
+        ) : (
+          <ol className="space-y-1">
+            {qualities.map((quality, index) => {
+              const label = bookFormatLabel(quality.format);
+              return (
+                <li
+                  key={bookQualityKey(quality)}
+                  className="flex items-center justify-between gap-2 rounded-md bg-zinc-800/60 px-3 py-1.5"
+                >
+                  <span className="text-sm text-zinc-200">{label}</span>
+                  <span className="flex gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} up`}
+                      disabled={index === 0}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => bookMoveQuality(list, index, -1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${label} down`}
+                      disabled={index === qualities.length - 1}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => bookMoveQuality(list, index, 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${label}`}
+                      className={secondaryButtonClass}
+                      onClick={() => setQualities((list) => bookRemoveQuality(list, quality))}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {available.map((quality) => (
+            <button
+              key={bookQualityKey(quality)}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => setQualities((list) => bookAddQuality(list, quality))}
+            >
+              + {bookFormatLabel(quality.format)}
+            </button>
+          ))}
+          {available.length === 0 && (
+            <span className="text-xs text-zinc-500">Every catalog format is allowed.</span>
+          )}
+        </div>
+      </div>
+
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={upgradeAllowed}
+          onChange={(event) => setUpgradeAllowed(event.target.checked)}
+          className="size-4 accent-indigo-500"
+        />
+        Allow automatic upgrades within the list
+      </label>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+
+      <div className="flex gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={saveMutation.isPending || qualities.length === 0}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save
+        </button>
+        <button type="button" className={secondaryButtonClass} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Books-naming config + live preview (issue #46): the books counterpart of
+ * MusicNamingManager above, over the {author}/{title}/{year} vocabulary
+ * (#45). The preview renders against the first tracked edition — reached
+ * through the author/book detail chain, since the grid only carries
+ * authors — and the debounce, format-override and dirty-state mechanics
+ * mirror #112 exactly.
+ */
+function BookNamingManager() {
+  const queryClient = useQueryClient();
+  const naming = useQuery({ queryKey: ['books-naming'], queryFn: api.bookNaming });
+  // The preview needs a tracked edition to render against; walk the first
+  // author → first book → first edition chain through the detail reads.
+  const library = useQuery({ queryKey: ['books', 'library'], queryFn: api.booksLibrary });
+  const firstAuthorId = library.data?.authors[0]?.id ?? null;
+  const previewEdition = useQuery({
+    queryKey: ['books', 'naming-preview-edition', firstAuthorId],
+    queryFn: async () => {
+      if (firstAuthorId === null) {
+        return null;
+      }
+      const authorDetail = await api.bookAuthorDetail(firstAuthorId);
+      const book = authorDetail.books[0];
+      if (book === undefined) {
+        return null;
+      }
+      const bookDetail = await api.bookDetail(book.id);
+      return bookDetail.editions[0] ?? null;
+    },
+    enabled: firstAuthorId !== null,
+  });
+  const [editedFormat, setEditedFormat] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [preview, setPreview] = useState<BookNamingPreviewDto | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const storedFormat = naming.data?.format ?? '';
+  // null until the first edit: the editor shows the stored (or default)
+  // format and diverges only when the user types.
+  const effectiveFormat = editedFormat ?? storedFormat;
+  const parsed = parseBookNamingFormat(effectiveFormat);
+  const previewFormat = parsed.ok ? parsed.format : null;
+  const previewEditionId = previewEdition.data?.id ?? null;
+
+  const saveMutation = useMutation({ mutationFn: api.setBookNaming });
+
+  // Live preview: a debounced server-side render of the in-progress format
+  // through the format override, so the client never re-implements the
+  // renderer. Invalid formats skip the call — the inline validation below
+  // already explains why.
+  useEffect(() => {
+    if (previewEditionId === null || previewFormat === null) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      api.previewBookNaming(previewEditionId, previewFormat).then(
+        (result) => {
+          if (active) {
+            setPreview(result);
+            setPreviewError(null);
+          }
+        },
+        (err: unknown) => {
+          if (active) {
+            setPreview(null);
+            setPreviewError(bookNamingErrorText(err));
+          }
+        },
+      );
+    }, NAMING_PREVIEW_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [previewEditionId, previewFormat]);
+
+  function updateFormat(next: string) {
+    setEditedFormat(next);
+    setSaved(false);
+  }
+
+  function handleSave() {
+    if (!parsed.ok) {
+      return;
+    }
+    setError(null);
+    setSaved(false);
+    saveMutation.mutate(parsed.format, {
+      onSuccess: () => {
+        setSaved(true);
+        queryClient.invalidateQueries({ queryKey: ['books-naming'] });
+      },
+      onError: (err) => setError(bookNamingErrorText(err)),
+    });
+  }
+
+  const dirty = parsed.ok && parsed.format !== storedFormat;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-400">
+        The filename template for tracked editions. This configures and
+        previews only — renaming files on disk executes in M10.
+      </p>
+      {naming.isError && (
+        <p className="text-sm text-red-400">{bookNamingErrorText(naming.error)}</p>
+      )}
+
+      <div>
+        <label htmlFor="book-naming-format" className={labelClass}>
+          Format
+        </label>
+        <input
+          id="book-naming-format"
+          value={effectiveFormat}
+          onChange={(event) => updateFormat(event.target.value)}
+          maxLength={BOOK_NAMING_FORMAT_MAX_LENGTH}
+          spellCheck={false}
+          className={`${inputClass} font-mono`}
+        />
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {BOOK_NAMING_PLACEHOLDERS.map((token) => (
+            <button
+              key={token}
+              type="button"
+              className="rounded-full border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300 transition hover:bg-zinc-800"
+              onClick={() => updateFormat(`${effectiveFormat}${token}`)}
+            >
+              {token}
+            </button>
+          ))}
+        </div>
+        {editedFormat !== null && !parsed.ok && (
+          <p className="mt-1.5 text-sm text-amber-400">
+            {bookNamingFormatIssueText(parsed) ?? 'That format is not valid.'}
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+          Live preview
+        </p>
+        {previewEditionId === null ? (
+          <p className="text-sm text-zinc-500">
+            {library.isLoading || previewEdition.isPending
+              ? 'Loading a tracked edition…'
+              : 'No tracked editions yet — import the book library to see a live preview.'}
+          </p>
+        ) : preview !== null ? (
+          <div className="space-y-1">
+            <p className="break-all font-mono text-sm text-zinc-200">
+              {preview.path ?? preview.fileName}
+            </p>
+            {preview.path === null && (
+              <p className="text-xs text-zinc-500">
+                The author has no folder assigned — it previews as the bare filename.
+              </p>
+            )}
+          </div>
+        ) : previewError !== null ? (
+          <p className="text-sm text-red-400">{previewError}</p>
+        ) : (
+          <p className="text-sm text-zinc-500">Rendering…</p>
+        )}
+      </div>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+      {saved && <p className="text-sm text-emerald-400">Format saved.</p>}
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={!dirty || saveMutation.isPending}
+          onClick={handleSave}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save format
+        </button>
+        <button
+          type="button"
+          className={secondaryButtonClass}
+          onClick={() => updateFormat(BOOK_NAMING_DEFAULT_FORMAT)}
         >
           Reset to default
         </button>

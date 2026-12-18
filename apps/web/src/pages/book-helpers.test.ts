@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError } from '../lib/api';
+import {
+  bookFormatLabel,
+  bookManagementErrorText,
+  bookQualityBadgeText,
+  wantedEditionLabel,
+} from './book-helpers';
+
+describe('bookQualityBadgeText', () => {
+  it('renders the format label, uppercased', () => {
+    expect(bookQualityBadgeText({ format: 'epub', gradedFrom: 'filename' })).toBe('EPUB');
+    expect(bookQualityBadgeText({ format: 'pdf', gradedFrom: 'filename' })).toBe('PDF');
+  });
+
+  it('renders no badge for ungraded rows', () => {
+    expect(bookQualityBadgeText(null)).toBeNull();
+  });
+});
+
+describe('bookFormatLabel', () => {
+  it('uppercases the catalog format', () => {
+    expect(bookFormatLabel('mobi')).toBe('MOBI');
+  });
+});
+
+describe('wantedEditionLabel', () => {
+  it('prefers the ISBN-13 identifier', () => {
+    expect(
+      wantedEditionLabel({ isbn13: '9780345418265', isbn10: '034541826X', format: 'epub' }),
+    ).toBe('9780345418265');
+  });
+
+  it('falls back to the ISBN-10 then the raw format token', () => {
+    expect(wantedEditionLabel({ isbn13: null, isbn10: '034541826X', format: 'epub' })).toBe(
+      '034541826X',
+    );
+    expect(wantedEditionLabel({ isbn13: null, isbn10: null, format: 'fb2' })).toBe('fb2');
+  });
+
+  it('renders a placeholder for editions without any identifier', () => {
+    expect(wantedEditionLabel({ isbn13: null, isbn10: null, format: null })).toBe(
+      'Unknown edition',
+    );
+  });
+});
+
+describe('bookManagementErrorText', () => {
+  it('maps the actionable codes to specific sentences', () => {
+    expect(bookManagementErrorText(new ApiError(404, { error: 'author_not_found' }))).toBe(
+      'Author not found.',
+    );
+    expect(bookManagementErrorText(new ApiError(404, { error: 'book_not_found' }))).toBe(
+      'Book not found.',
+    );
+    expect(bookManagementErrorText(new ApiError(400, { error: 'unknown_profile' }))).toBe(
+      'That quality profile no longer exists.',
+    );
+  });
+
+  it('falls back for generic 404s and other statuses', () => {
+    expect(bookManagementErrorText(new ApiError(404, { error: 'not_found' }))).toBe('Not found.');
+    expect(bookManagementErrorText(new ApiError(500, null))).toBe('Request failed (HTTP 500).');
+  });
+
+  it('handles non-API errors', () => {
+    expect(bookManagementErrorText(new Error('boom'))).toBe('Something went wrong.');
+  });
+});
