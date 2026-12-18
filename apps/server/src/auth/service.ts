@@ -5,6 +5,14 @@ import type { UserDto } from '@mediarr/shared';
 import type { SessionStore } from './sessions.js';
 import { createSession, readAuthEpoch } from './sessions.js';
 
+/**
+ * Fixed bcryptjs cost-10 hash of 'mediarr-login-timing-equalizer' — never a
+ * credential. The unknown-user branch compares against it so a missing
+ * account costs the same bcrypt work as a wrong password (issue #53 review
+ * finding A1). If the hashing cost ever changes, this constant changes too.
+ */
+const DUMMY_PASSWORD_HASH = '$2b$10$l38M3Gyb0IkX45j0G/alvuSXRnBY.sUq1XyAR8lSvTJbn3Ew685wO';
+
 export function toUserDto(user: typeof schema.users.$inferSelect): UserDto {
   return {
     id: user.id,
@@ -16,8 +24,9 @@ export function toUserDto(user: typeof schema.users.$inferSelect): UserDto {
 
 /**
  * Verifies credentials and, on success, creates a Redis-backed session.
- * Returns null for unknown users and wrong passwords alike so callers can't
- * enumerate valid usernames.
+ * Returns null for unknown users and wrong passwords alike, and runs the
+ * same bcrypt work for both (issue #53 review finding A1), so neither the
+ * response nor its timing separates the two cases.
  */
 export async function loginUser(
   db: MediarrDb,
@@ -30,7 +39,12 @@ export async function loginUser(
     .from(schema.users)
     .where(eq(schema.users.username, username))
     .limit(1);
-  if (!user) return null;
+  if (!user) {
+    // Constant-work equalizer: the comparison a wrong password would get,
+    // so an unknown username does not answer faster than a valid one.
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+    return null;
+  }
 
   const passwordMatches = await bcrypt.compare(password, user.passwordHash);
   if (!passwordMatches) return null;

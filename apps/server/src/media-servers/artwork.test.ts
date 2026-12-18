@@ -112,13 +112,29 @@ describe('GET /media-servers/items/:mediaItemId/artwork', () => {
     expect(calls[0]?.headers?.Authorization).toContain('Token="jellyfin-token"');
   });
 
-  it('resolves Plex thumbs: server-relative, pseudo-path and absolute forms', async () => {
-    const cases: Array<{ thumbKey: string; expectedUrl: string }> = [
-      { thumbKey: '/library/thumb/9.jpg', expectedUrl: 'http://plex:32400/library/thumb/9.jpg' },
-      { thumbKey: ':/art/r/123', expectedUrl: 'http://plex:32400/:/art/r/123' },
+  it('resolves Plex thumbs and scopes the token to the issuing host (issue #53 C3)', async () => {
+    const cases: Array<{
+      thumbKey: string;
+      expectedUrl: string;
+      sendsToken: boolean;
+    }> = [
       {
+        thumbKey: '/library/thumb/9.jpg',
+        expectedUrl: 'http://plex:32400/library/thumb/9.jpg',
+        sendsToken: true,
+      },
+      { thumbKey: ':/art/r/123', expectedUrl: 'http://plex:32400/:/art/r/123', sendsToken: true },
+      {
+        thumbKey: 'http://plex:32400/library/absolute/9.jpg',
+        expectedUrl: 'http://plex:32400/library/absolute/9.jpg',
+        sendsToken: true,
+      },
+      {
+        // A stored thumb comes from the media server and could point the
+        // proxy anywhere — the token must not ride along to a foreign host.
         thumbKey: 'https://cdn.plex.tv/thumb/9.jpg',
         expectedUrl: 'https://cdn.plex.tv/thumb/9.jpg',
+        sendsToken: false,
       },
     ];
     for (const testCase of cases) {
@@ -136,8 +152,31 @@ describe('GET /media-servers/items/:mediaItemId/artwork', () => {
       const res = await fetch(`${url}/items/${ITEM_ID}/artwork`);
       expect(res.status, testCase.thumbKey).toBe(200);
       expect(calls[0]?.url, testCase.thumbKey).toBe(testCase.expectedUrl);
-      expect(calls[0]?.headers?.['X-Plex-Token'], testCase.thumbKey).toBe('plex-token');
+      if (testCase.sendsToken) {
+        expect(calls[0]?.headers?.['X-Plex-Token'], testCase.thumbKey).toBe('plex-token');
+      } else {
+        expect(calls[0]?.headers?.['X-Plex-Token'], testCase.thumbKey).toBeUndefined();
+      }
     }
+  });
+
+  it('treats an absolute-looking but unparseable thumb as no_artwork', async () => {
+    const { url, calls } = await mount(
+      artworkItemRow({
+        serverType: 'plex',
+        serverUrl: 'http://plex:32400',
+        credential: encryptSecret(CREDENTIAL_KEY, 'plex-token'),
+        externalId: '1234',
+        thumbKey: 'http://',
+      }),
+      async () => jsonResponse(200, 'image/png', IMAGE_BYTES),
+    );
+
+    const res = await fetch(`${url}/items/${ITEM_ID}/artwork`);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'no_artwork' });
+    // The parse failure is caught before any upstream call.
+    expect(calls).toHaveLength(0);
   });
 
   it('answers 404 not_found for unknown items and no_artwork without a thumb', async () => {

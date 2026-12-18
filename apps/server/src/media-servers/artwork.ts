@@ -173,6 +173,11 @@ export function createMediaItemArtworkService(
  * item itself (the synced thumb attribute), which is absolute, server-
  * relative, or a ":/"-prefixed pseudo-path — anything else is not fetchable
  * and reports no_artwork rather than guessing.
+ *
+ * An absolute thumb URL comes from the media server itself, so it could
+ * point the proxy at any host: the token is sent only to the host that
+ * issued it (issue #53 review finding C3). A cross-host target is fetched
+ * anonymously — it cannot be a server-local image, which needs no token.
  */
 function artworkTarget(
   row: ArtworkItemRow,
@@ -189,16 +194,27 @@ function artworkTarget(
   }
   const thumb = row.thumbKey ?? '';
   let url: string;
+  let headers: Record<string, string>;
   if (/^https?:\/\//i.test(thumb)) {
     url = thumb;
+    let sameHost: boolean;
+    try {
+      sameHost = new URL(url).host === new URL(row.serverUrl).host;
+    } catch {
+      // Absolute-looking but unparseable (e.g. "http://") — not fetchable.
+      throw new MediaServerError(404, 'no_artwork');
+    }
+    headers = sameHost ? { 'X-Plex-Token': token } : {};
   } else if (thumb.startsWith('/')) {
     url = `${row.serverUrl}${thumb}`;
+    headers = { 'X-Plex-Token': token };
   } else if (thumb.startsWith(':')) {
     url = `${row.serverUrl}/${thumb}`;
+    headers = { 'X-Plex-Token': token };
   } else {
     throw new MediaServerError(404, 'no_artwork');
   }
-  return { url, headers: { 'X-Plex-Token': token } };
+  return { url, headers };
 }
 
 const ARTWORK_PARAM = z.object({ mediaItemId: z.string().uuid() });
