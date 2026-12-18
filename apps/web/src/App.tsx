@@ -1,10 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, LoginPage, RequireAuth } from './lib/auth';
 import Shell from './pages/Shell';
 import Home from './pages/Home';
 import ModulePage from './pages/ModulePage';
 import Settings from './pages/Settings';
+import BooksTab from './pages/settings/BooksTab';
+import GeneralTab from './pages/settings/GeneralTab';
+import InfrastructureTab from './pages/settings/InfrastructureTab';
+import MoviesTab from './pages/settings/MoviesTab';
+import MusicTab from './pages/settings/MusicTab';
+import TvTab from './pages/settings/TvTab';
+import UsersTab from './pages/settings/UsersTab';
 import Tv from './pages/Tv';
 import TvSeriesDetail from './pages/TvSeriesDetail';
 import Movies from './pages/Movies';
@@ -61,7 +68,22 @@ export default function App() {
                   element={<ModulePage name={mod.name} milestone={mod.milestone} />}
                 />
               ))}
-              <Route path="settings" element={<Settings />} />
+              {/* Tabbed settings area (issue #206, #117 decision): the shell
+                  lives in pages/Settings.tsx, the sections under
+                  pages/settings/. Module tabs derive from the server module
+                  registry, so #166 can hide modules without another
+                  restructure. */}
+              <Route path="settings" element={<Settings />}>
+                <Route index element={<Navigate to="general" replace />} />
+                <Route path="general" element={<GeneralTab />} />
+                <Route path="infrastructure" element={<InfrastructureTab />} />
+                <Route path="users" element={<UsersTab />} />
+                <Route path="tv" element={<TvTab />} />
+                <Route path="movies" element={<MoviesTab />} />
+                <Route path="music" element={<MusicTab />} />
+                <Route path="books" element={<BooksTab />} />
+                <Route path="*" element={<Navigate to="/settings/general" replace />} />
+              </Route>
             </Route>
           </Routes>
         </BrowserRouter>
