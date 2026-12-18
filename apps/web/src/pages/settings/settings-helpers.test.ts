@@ -49,8 +49,8 @@ import {
   syncErrorText,
   testResultText,
   userErrorText,
-} from './Settings';
-import { ApiError } from '../lib/api';
+} from './helpers';
+import { ApiError } from '../../lib/api';
 
 function apiError(status: number, code: string): ApiError {
   return new ApiError(status, { error: code });

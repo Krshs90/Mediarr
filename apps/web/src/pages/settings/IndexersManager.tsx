@@ -1,0 +1,352 @@
+// Indexer management (M4, issues #79/#80) + the indexer form — moved
+// verbatim from the old monolithic Settings.tsx into the Infrastructure
+// tab (issue #206).
+import { useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../../lib/api';
+import type { IndexerDto, IndexerProtocol, IndexerRequest } from '@mediarr/shared';
+import {
+  INDEXER_PROTOCOL_LABEL,
+  indexerCategoriesText,
+  indexerErrorText,
+  indexerHealthText,
+  indexerTestResultText,
+  inputClass,
+  labelClass,
+  parseIndexerCategories,
+  secondaryButtonClass,
+} from './helpers';
+
+export function IndexersManager() {
+  const queryClient = useQueryClient();
+  const indexers = useQuery({ queryKey: ['indexers'], queryFn: api.indexers });
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<IndexerDto | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  // The manual probe's outcome, shown on its row until the next action.
+  const [probeOutcome, setProbeOutcome] = useState<{
+    id: string;
+    text: string;
+    ok: boolean;
+  } | null>(null);
+
+  const unhealthy = (indexers.data ?? []).filter(
+    (indexer) => indexer.enabled && indexer.health !== null && !indexer.health.ok,
+  );
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.deleteIndexer(id),
+  });
+  const testMutation = useMutation({
+    mutationFn: (id: string) => api.testIndexer(id),
+  });
+
+  function closeForm() {
+    setShowForm(false);
+    setEditing(null);
+  }
+
+  return (
+    <div className="space-y-4">
+      {indexers.isError && (
+        <p className="text-sm text-red-400">{indexerErrorText(indexers.error)}</p>
+      )}
+
+      {indexers.data?.length === 0 && !showForm && (
+        <p className="text-sm text-zinc-400">
+          No indexers configured yet. Add a Torznab or Newznab indexer to enable release
+          searches.
+        </p>
+      )}
+
+      {unhealthy.length > 0 && (
+        <div className="rounded-lg border border-red-900 bg-red-950/40 px-4 py-3 text-sm text-red-300">
+          {unhealthy.length === 1
+            ? `${unhealthy[0]?.name} is unhealthy.`
+            : `${unhealthy.length} indexers are unhealthy.`}{' '}
+          Results below are from the last health check — run Test to re-check now.
+        </div>
+      )}
+
+      <ul className="space-y-2">
+        {indexers.data?.map((indexer) => {
+          return (
+            <li
+              key={indexer.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-zinc-100">{indexer.name}</span>
+                  <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                    {INDEXER_PROTOCOL_LABEL[indexer.protocol]}
+                  </span>
+                  {!indexer.enabled && (
+                    <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                      disabled
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-xs text-zinc-500">
+                  {indexer.baseUrl} · {indexerCategoriesText(indexer.categories)}
+                </p>
+                {!indexer.enabled ? (
+                  <p className="text-xs text-zinc-500">
+                    Disabled — skipped by searches and health checks
+                  </p>
+                ) : indexer.health ? (
+                  <p
+                    className={`text-xs ${indexer.health.ok ? 'text-emerald-400' : 'text-red-400'}`}
+                  >
+                    {indexerHealthText(indexer.health)}
+                  </p>
+                ) : (
+                  <p className="text-xs text-zinc-500">Not checked yet</p>
+                )}
+                {probeOutcome !== null && probeOutcome.id === indexer.id && (
+                  <p className={`text-xs ${probeOutcome.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {probeOutcome.text}
+                  </p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  disabled={testMutation.isPending}
+                  onClick={() => {
+                    setActionError(null);
+                    setProbeOutcome(null);
+                    testMutation.mutate(indexer.id, {
+                      // The probe result is persisted server-side; refetch so
+                      // the health line is the single source of truth.
+                      onSuccess: (result) => {
+                        setProbeOutcome({
+                          id: indexer.id,
+                          text: indexerTestResultText(result),
+                          ok: result.ok,
+                        });
+                        queryClient.invalidateQueries({ queryKey: ['indexers'] });
+                      },
+                      onError: (error) => setActionError(indexerErrorText(error)),
+                    });
+                  }}
+                >
+                  Test
+                </button>
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  onClick={() => {
+                    setActionError(null);
+                    setShowForm(false);
+                    setEditing(indexer);
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => {
+                    setActionError(null);
+                    deleteMutation.mutate(indexer.id, {
+                      onSuccess: () =>
+                        queryClient.invalidateQueries({ queryKey: ['indexers'] }),
+                      onError: (error) => setActionError(indexerErrorText(error)),
+                    });
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
+
+      {showForm || editing ? (
+        <IndexerForm initial={editing} onSaved={closeForm} onCancel={closeForm} />
+      ) : (
+        <button
+          type="button"
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          onClick={() => {
+            setActionError(null);
+            setShowForm(true);
+          }}
+        >
+          Add indexer
+        </button>
+      )}
+    </div>
+  );
+}
+
+function IndexerForm({
+  initial,
+  onSaved,
+  onCancel,
+}: {
+  initial: IndexerDto | null;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(initial?.name ?? '');
+  const [protocol, setProtocol] = useState<IndexerProtocol>(initial?.protocol ?? 'torznab');
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
+  const [apiKey, setApiKey] = useState('');
+  const [categoriesInput, setCategoriesInput] = useState(
+    initial !== null ? initial.categories.join(', ') : '',
+  );
+  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [error, setError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: (body: IndexerRequest) =>
+      initial ? api.updateIndexer(initial.id, body) : api.createIndexer(body),
+  });
+
+  // An omitted API key is rejected on create; on edit it keeps the stored one.
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    const parsed = parseIndexerCategories(categoriesInput);
+    if (!parsed.ok) {
+      setError('Category ids must be positive integers, separated by commas.');
+      return;
+    }
+    if (initial === null && apiKey === '') {
+      setError('An API key is required.');
+      return;
+    }
+    const request: IndexerRequest = { name, protocol, baseUrl, categories: parsed.categories, enabled };
+    if (apiKey !== '') {
+      request.apiKey = apiKey;
+    }
+    saveMutation.mutate(request, {
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ['indexers'] });
+        onSaved();
+      },
+      onError: (err) => setError(indexerErrorText(err)),
+    });
+  }
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+    >
+      <h3 className="text-sm font-semibold text-zinc-200">
+        {initial ? `Edit ${initial.name}` : 'Add indexer'}
+      </h3>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor="indexer-name" className={labelClass}>
+            Name
+          </label>
+          <input
+            id="indexer-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            required
+            maxLength={100}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label htmlFor="indexer-protocol" className={labelClass}>
+            Protocol
+          </label>
+          <select
+            id="indexer-protocol"
+            value={protocol}
+            onChange={(event) => setProtocol(event.target.value as IndexerProtocol)}
+            className={inputClass}
+          >
+            <option value="torznab">Torznab</option>
+            <option value="newznab">Newznab</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label htmlFor="indexer-url" className={labelClass}>
+          Base URL
+        </label>
+        <input
+          id="indexer-url"
+          value={baseUrl}
+          onChange={(event) => setBaseUrl(event.target.value)}
+          required
+          type="url"
+          placeholder="https://indexers.example.org/api"
+          className={inputClass}
+        />
+      </div>
+
+      <div>
+        <label htmlFor="indexer-api-key" className={labelClass}>
+          API key {initial !== null ? '(leave blank to keep the stored one)' : ''}
+        </label>
+        <input
+          id="indexer-api-key"
+          value={apiKey}
+          onChange={(event) => setApiKey(event.target.value)}
+          autoComplete="off"
+          required={initial === null}
+          className={inputClass}
+        />
+      </div>
+
+      <div>
+        <label htmlFor="indexer-categories" className={labelClass}>
+          Categories
+        </label>
+        <input
+          id="indexer-categories"
+          value={categoriesInput}
+          onChange={(event) => setCategoriesInput(event.target.value)}
+          placeholder="e.g. 5000, 5030, 5040"
+          className={inputClass}
+        />
+        <p className="mt-1 text-xs text-zinc-500">
+          Torznab/Newznab category ids. Leave empty to search every category of each media
+          type.
+        </p>
+      </div>
+
+      <label className="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(event) => setEnabled(event.target.checked)}
+          className="rounded border-zinc-700 bg-zinc-800"
+        />
+        Enabled — include this indexer in searches and health checks
+      </label>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+
+      <div className="flex gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={saveMutation.isPending}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+        >
+          Save
+        </button>
+        <button type="button" className={secondaryButtonClass} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
