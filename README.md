@@ -96,6 +96,10 @@ From `1.0.0` the variables above are a stability promise — names, meanings,
 and defaults stop changing within a major version. See the
 [stability contract](RELEASE.md#stability-contract).
 
+## Documentation
+
+Full documentation lives at **[brandenk514.github.io/Mediarr](https://brandenk514.github.io/Mediarr/)** — architecture, configuration reference, per-module guides, backups, and upgrades. CI rebuilds and republishes the site on every release; the README stays the front door.
+
 ## Security
 
 Found a vulnerability? **Do not open a public issue.** See [SECURITY.md](SECURITY.md) for private reporting.

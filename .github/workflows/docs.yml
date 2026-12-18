@@ -1,0 +1,50 @@
+name: Docs
+
+# Publishes the VitePress documentation site (issue #51) to GitHub Pages:
+# https://brandenk514.github.io/Mediarr/. Docs and images move together —
+# a v* tag push deploys the site as of that release. A workflow_dispatch
+# run deploys the site from the selected ref WITHOUT cutting a release; use
+# it to exercise the deploy path (same dry-run idea as release.yml). The
+# build also runs on every PR via the `docs` job in ci.yml, so dead links
+# and broken pages never reach release day. Pages must stay enabled with
+# "GitHub Actions" as the build source.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+      - run: npm ci
+      - name: Build the docs site
+        run: npm run build -w @mediarr/docs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
