@@ -37,6 +37,9 @@ address on their GitHub profile instead, and say that it is a security report.
   about key handling, session management, or auth bypass are high priority.
 - Mediarr is **not designed to be exposed directly to the internet**. It should
   run behind a reverse proxy with TLS on a trusted network.
+- Request access logs redact the `cookie` and `authorization` headers, so
+  session tokens never reach `docker logs` or a log aggregator. Tokens logged
+  by deployments updated before this fix expire with the session TTL (7 days).
 
 ## AI assistance disclosure
 
