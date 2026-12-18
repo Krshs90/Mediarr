@@ -92,6 +92,10 @@ npm run preflight   # lint → build → typecheck → test → prod-dependency 
 | `CREDENTIAL_KEY` | yes (compose) | — | 64-hex-char (32-byte) key encrypting stored media-server credentials |
 | `TMDB_API_KEY` | no | — | TMDB API key (v3 key or v4 read token) for TV and movie metadata lookups; metadata routes stay disabled without it |
 
+From `1.0.0` the variables above are a stability promise — names, meanings,
+and defaults stop changing within a major version. See the
+[stability contract](RELEASE.md#stability-contract).
+
 ## Security
 
 Found a vulnerability? **Do not open a public issue.** See [SECURITY.md](SECURITY.md) for private reporting.
