@@ -80,9 +80,10 @@ Standing acceptances from that review (revalidated at each release):
   on a trusted network; revisit if the exposure widens.
 
 Dependency advisories found during the review (the docs-site vite/esbuild
-subtree — dev-only) are tracked in the issue rather than hidden: the
-production gate (`npm audit --omit=dev --audit-level=high`) stays at 0 in
-CI.
+subtree — dev-only) were fixed rather than accepted: a scoped npm override
+pins vitepress's vite to 6.4.6 (issue #53), so a full `npm audit` is clean
+and the production gate (`npm audit --omit=dev --audit-level=high`) stays
+at 0 in CI.
 
 ## AI assistance disclosure
 

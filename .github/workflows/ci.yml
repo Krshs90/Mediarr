@@ -44,15 +44,12 @@ jobs:
       # Production-dependency audit gate. The former dev-only exception
       # (drizzle-kit's @esbuild-kit chain resolving vulnerable esbuild 0.18,
       # GHSA-67mh-4wv8-2f99) is fixed by the scoped npm override in
-      # package.json. A FULL `npm audit` is not clean, by design: the docs
-      # toolchain (issue #51) resolves vitepress 1.6.4 → vite ≤6.4.5 →
-      # esbuild 0.21.5, re-tripping that same advisory (esbuild dev-server
-      # CORS). Exposure is dev-only — `vitepress dev` serves localhost and
-      # the site build never starts a server — and a nested npm override to
-      # esbuild ^0.25.12 under vitepress does not take effect on this npm.
-      # Revisit when vitepress ships a vite with esbuild ≥ 0.24.3 (2.x).
-      # Any future dev-only advisory must be documented here, not silently
-      # gated around.
+      # package.json. The docs toolchain's subtree (issue #51/#53:
+      # vitepress 1.6.4 → vite ≤6.4.5 → esbuild 0.21.5) is fixed the same
+      # way — a scoped override pins vitepress's vite to 6.4.6, which also
+      # brings esbuild ≥ 0.25, so a FULL `npm audit` is clean as of
+      # 2026-12-18. Any future dev-only advisory must be documented here,
+      # not silently gated around.
       - run: npm audit --omit=dev --audit-level=high
       - name: Verify migrations apply to a clean database
         run: npm run db:migrate
