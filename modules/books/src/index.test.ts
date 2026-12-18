@@ -5,17 +5,17 @@ import type { NextFunction, Request, Response, Router } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModuleContext } from '@mediarr/module-api';
 import type {
+  BookAuthorDto,
   BookAuthorMetadata,
+  BookDto,
+  BookEditionDto,
   BookEditionMetadata,
   BookWorkMetadata,
 } from '@mediarr/shared';
 import type { BooksMetadataProvider } from './metadata/types.js';
 import { BooksMetadataError } from './metadata/types.js';
 import type {
-  BookAuthorLibraryRow,
   BookEditionCandidateRow,
-  BookEditionLibraryRow,
-  BookLibraryRow,
   BookQualityProfileRow,
   BooksLibraryStore,
 } from './library/store.js';
@@ -42,8 +42,8 @@ function fakeProvider(overrides: Partial<BooksMetadataProvider> = {}): BooksMeta
 /**
  * Library-store fake for the wanted route (#45) and the library views
  * (#46) — the books counterpart of the music module's fake: tests feed the
- * rows they need (upgradeCandidates/profiles) or override the reads they
- * assert on directly.
+ * rows they need (upgradeCandidates/profiles) or the DTO-shaped library
+ * reads they assert on directly.
  */
 function fakeLibraryStore(
   options: {
@@ -54,14 +54,14 @@ function fakeLibraryStore(
   return {
     listUpgradeCandidateEditions: vi.fn(async () => options.upgradeCandidates ?? []),
     listQualityProfiles: vi.fn(async () => options.profiles ?? []),
-    listAuthors: vi.fn(async () => [] as BookAuthorLibraryRow[]),
+    getAuthors: vi.fn(async () => [] as BookAuthorDto[]),
     getAuthorWithBooks: vi.fn(async () => null),
     getBookWithEditions: vi.fn(async () => null),
     ...options,
   };
 }
 
-function authorRow(overrides: Partial<BookAuthorLibraryRow> = {}): BookAuthorLibraryRow {
+function authorDto(overrides: Partial<BookAuthorDto> = {}): BookAuthorDto {
   return {
     id: AUTHOR_ID,
     authorKey: AUTHOR_KEY,
@@ -70,12 +70,12 @@ function authorRow(overrides: Partial<BookAuthorLibraryRow> = {}): BookAuthorLib
     monitored: true,
     path: null,
     qualityProfileId: null,
-    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    createdAt: '2026-12-15T00:00:00.000Z',
     ...overrides,
   };
 }
 
-function bookRow(overrides: Partial<BookLibraryRow> = {}): BookLibraryRow {
+function bookDto(overrides: Partial<BookDto> = {}): BookDto {
   return {
     id: BOOK_ID,
     authorId: AUTHOR_ID,
@@ -83,12 +83,12 @@ function bookRow(overrides: Partial<BookLibraryRow> = {}): BookLibraryRow {
     workKey: WORK_KEY,
     year: 1937,
     monitored: true,
-    createdAt: new Date('2026-12-15T00:00:00.000Z'),
+    createdAt: '2026-12-15T00:00:00.000Z',
     ...overrides,
   };
 }
 
-function editionRow(overrides: Partial<BookEditionLibraryRow> = {}): BookEditionLibraryRow {
+function editionDto(overrides: Partial<BookEditionDto> = {}): BookEditionDto {
   return {
     id: EDITION_ID,
     bookId: BOOK_ID,
@@ -439,7 +439,7 @@ describe('GET /wanted (issue #45)', () => {
 
 describe('GET /library (issue #46)', () => {
   it('answers with the author grid as DTOs', async () => {
-    const store = fakeLibraryStore({ listAuthors: vi.fn(async () => [authorRow()]) });
+    const store = fakeLibraryStore({ getAuthors: vi.fn(async () => [authorDto()]) });
     const url = await mount(
       createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
     );
@@ -478,7 +478,7 @@ describe('GET /library (issue #46)', () => {
 describe('GET /library/:authorId (issue #46)', () => {
   it('answers with the author and its books', async () => {
     const store = fakeLibraryStore({
-      getAuthorWithBooks: vi.fn(async () => ({ author: authorRow(), books: [bookRow()] })),
+      getAuthorWithBooks: vi.fn(async () => ({ author: authorDto(), books: [bookDto()] })),
     });
     const url = await mount(
       createBooksModule({ metadataProvider: fakeProvider(), libraryStore: store }).createRouter(stubCtx),
@@ -538,11 +538,11 @@ describe('GET /library/:authorId (issue #46)', () => {
 });
 
 describe('GET /books/:bookId (issue #46)', () => {
-  it('answers with the book and its editions, serializing the quality slot', async () => {
+  it('answers with the book and its editions', async () => {
     const store = fakeLibraryStore({
       getBookWithEditions: vi.fn(async () => ({
-        book: bookRow(),
-        editions: [editionRow(), editionRow({ id: 'edition-2', quality: 'garbage' })],
+        book: bookDto(),
+        editions: [editionDto(), editionDto({ id: 'edition-2', quality: null })],
       })),
     });
     const url = await mount(
@@ -582,7 +582,8 @@ describe('GET /books/:bookId (issue #46)', () => {
           format: 'epub',
           mediaItemId: 'mi-1',
           filePath: '/data/media/books/J.R.R. Tolkien/The Hobbit.epub',
-          // The unvalidatable jsonb slot renders as ungraded, never garbage.
+          // The ungraded slot passes through as null — the never-guessed
+          // serialization itself is pinned in library/store.test.ts.
           quality: null,
         },
       ],

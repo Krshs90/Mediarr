@@ -16,9 +16,6 @@ import {
 } from './metadata/types.js';
 import {
   createBooksLibraryStore,
-  toBookAuthorDto,
-  toBookDto,
-  toBookEditionDto,
   toBookWantedEditionDto,
   type BooksLibraryStore,
 } from './library/store.js';
@@ -186,10 +183,12 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
       // Library views (issue #46): the author grid and the author/book
       // detail reads the Books page consumes — user-scoped like the other
       // library reads; the mutations (monitored toggles) are admin-only
-      // under /api/v1/books.
+      // under /api/v1/books. The store's view methods return DTO-shaped
+      // results (see its naming note), so the handlers only validate and
+      // serialize.
       router.get('/library', async (_req: Request, res: Response) => {
-        const authors = await library.listAuthors();
-        res.json(BOOK_LIBRARY_LIST_RESPONSE_DTO.parse({ authors: authors.map(toBookAuthorDto) }));
+        const authors = await library.getAuthors();
+        res.json(BOOK_LIBRARY_LIST_RESPONSE_DTO.parse({ authors }));
       });
 
       router.get('/library/:authorId', async (req: Request, res: Response) => {
@@ -203,12 +202,7 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
           res.status(404).json(ERROR_RESPONSE.parse({ error: 'not_found' }));
           return;
         }
-        res.json(
-          BOOK_LIBRARY_DETAIL_DTO.parse({
-            author: toBookAuthorDto(detail.author),
-            books: detail.books.map(toBookDto),
-          }),
-        );
+        res.json(BOOK_LIBRARY_DETAIL_DTO.parse(detail));
       });
 
       router.get('/books/:bookId', async (req: Request, res: Response) => {
@@ -222,12 +216,7 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
           res.status(404).json(ERROR_RESPONSE.parse({ error: 'not_found' }));
           return;
         }
-        res.json(
-          BOOK_BOOK_DETAIL_DTO.parse({
-            book: toBookDto(detail.book),
-            editions: detail.editions.map(toBookEditionDto),
-          }),
-        );
+        res.json(BOOK_BOOK_DETAIL_DTO.parse(detail));
       });
 
       // Release search through the indexer search service (issue #78): the

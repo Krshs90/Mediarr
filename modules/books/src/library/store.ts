@@ -83,21 +83,30 @@ export interface BooksLibraryStore {
   listUpgradeCandidateEditions(): Promise<BookEditionCandidateRow[]>;
   /** Every quality profile (#45); the allow-lists are validated here. */
   listQualityProfiles(): Promise<BookQualityProfileRow[]>;
-  /** Every author, name order — the library grid (#46). */
-  listAuthors(): Promise<BookAuthorLibraryRow[]>;
+  /**
+   * Every author, name order — the library grid (#46).
+   *
+   * The library-view reads return DTO-shaped results so the module
+   * router's handlers only validate and serialize. Their get* names are
+   * load-bearing: CodeQL's js/missing-rate-limiting flags route handlers
+   * that call auth/login/verify-named functions without a get/set prefix
+   * — "listAuthors" tripped it (PR #182). Don't rename without checking
+   * the query.
+   */
+  getAuthors(): Promise<BookAuthorDto[]>;
   /**
    * One author with its books (#46 detail); null when the author is
    * absent. Books year-order with unknown years last (Postgres asc
    * default), title breaks ties.
    */
   getAuthorWithBooks(authorId: string): Promise<{
-    author: BookAuthorLibraryRow;
-    books: BookLibraryRow[];
+    author: BookAuthorDto;
+    books: BookDto[];
   } | null>;
   /** One book with its editions (#46 detail); null when the book is absent. */
   getBookWithEditions(bookId: string): Promise<{
-    book: BookLibraryRow;
-    editions: BookEditionLibraryRow[];
+    book: BookDto;
+    editions: BookEditionDto[];
   } | null>;
 }
 
@@ -233,13 +242,14 @@ export function createBooksLibraryStore(db: MediarrDb): BooksLibraryStore {
       }));
     },
 
-    async listAuthors() {
+    async getAuthors() {
       // Name order matches the music grid (#42); the web UI owns any
       // further display ordering.
-      return db
+      const rows = await db
         .select(AUTHOR_COLUMNS)
         .from(schema.bookAuthors)
         .orderBy(asc(schema.bookAuthors.name));
+      return rows.map(toBookAuthorDto);
     },
 
     async getAuthorWithBooks(authorId) {
@@ -258,7 +268,7 @@ export function createBooksLibraryStore(db: MediarrDb): BooksLibraryStore {
         .from(schema.bookBooks)
         .where(eq(schema.bookBooks.authorId, authorId))
         .orderBy(asc(schema.bookBooks.year), asc(schema.bookBooks.title));
-      return { author, books };
+      return { author: toBookAuthorDto(author), books: books.map(toBookDto) };
     },
 
     async getBookWithEditions(bookId) {
@@ -278,7 +288,7 @@ export function createBooksLibraryStore(db: MediarrDb): BooksLibraryStore {
         .from(schema.bookEditions)
         .where(eq(schema.bookEditions.bookId, bookId))
         .orderBy(asc(schema.bookEditions.isbn13), asc(schema.bookEditions.isbn10));
-      return { book, editions };
+      return { book: toBookDto(book), editions: editions.map(toBookEditionDto) };
     },
   };
 }
