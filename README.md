@@ -6,19 +6,25 @@ A self-hosted media management suite for **TV, movies, music, books, and games**
 
 ## Status
 
-Early alpha. **v0.1.0** (platform foundation + media-server integration) is released; Docker images are published to [GHCR](https://github.com/brandenk514/Mediarr/pkgs). Milestones are tracked on [GitHub](https://github.com/brandenk514/Mediarr/milestones):
+Early alpha. **v0.7.0** is released — the platform foundation, media-server integration, and the TV, Movies, Music, and Books modules are complete; docs, security hardening, and release tooling are underway (M9), with download clients and the games, audiobooks, podcasts, and subtitles modules queued. Docker images are published to [GHCR](https://github.com/brandenk514/Mediarr/pkgs). Milestones are tracked on [GitHub](https://github.com/brandenk514/Mediarr/milestones):
 
 | Milestone | Scope | Parity goal | Status |
 |---|---|---|---|
 | M1 | Platform foundation: monorepo, CI gates, Docker, auth, module system | — | complete (v0.1.0) |
 | M2 | Plex & Jellyfin integration | — | complete (v0.1.0) |
-| M3 | TV module | [Sonarr](https://github.com/Sonarr/Sonarr) | planned |
-| M4 | Download clients: Transmission & qBittorrent | — | planned |
-| M5 | Movies module | [Radarr](https://github.com/Radarr/Radarr) | planned |
-| M6 | Music module | [Lidarr](https://github.com/Lidarr/Lidarr) | planned |
-| M7 | Books module | [Readarr](https://github.com/Readarr/Readarr) | planned |
-| M8 | Games module (research spike first) | TBD | planned |
-| M9 | Docs, security hardening & stable release | — | planned |
+| M3 | TV module | [Sonarr](https://github.com/Sonarr/Sonarr) | complete (v0.2.0) |
+| M4 | Indexer management: Torznab/Newznab sources and search | [Prowlarr](https://github.com/Prowlarr/Prowlarr) | complete (v0.3.0) |
+| M5 | Movies module | [Radarr](https://github.com/Radarr/Radarr) | complete (v0.4.0) |
+| M6 | Music module | [Lidarr](https://github.com/Lidarr/Lidarr) | complete (v0.5.0) |
+| M7 | Books module | [Readarr](https://github.com/Readarr/Readarr) | complete (v0.7.0) |
+| M8 | Games module research: ROM-library scope and metadata/art source decisions | [RomM](https://github.com/rommapp/romm) | complete (research → M15) |
+| M9 | Docs, security & release | — | in progress |
+| M10 | Download clients (Transmission, qBittorrent) and library import | — | planned |
+| M11 | Audiobooks module | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | planned |
+| M12 | Podcasts module | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | planned |
+| M13 | Subtitles module | [Bazarr](https://github.com/morpheus65535/bazarr) | planned |
+| M14 | Post-release follow-ups | — | planned |
+| M15 | Games module build: ROM library, directory scan + match | [RomM](https://github.com/rommapp/romm) | planned |
 
 ## Stack
 
@@ -26,7 +32,7 @@ Early alpha. **v0.1.0** (platform foundation + media-server integration) is rele
 - **Frontend:** React + Vite + Tailwind — `apps/web`
 - **Database:** PostgreSQL via Drizzle ORM — `packages/db`
 - **Queue/cache:** Redis via BullMQ — `packages/queue`
-- **Modules:** TV, Movies, Music, Books, Games implement [`@mediarr/module-api`](packages/module-api) — `modules/*`
+- **Modules:** TV, Movies, Music, and Books implement [`@mediarr/module-api`](packages/module-api) — `modules/*`
 
 ## Quick start (Docker)
 
@@ -43,7 +49,7 @@ docker compose up -d
 
 Open http://localhost:8080 (or your `MEDIARR_PORT`) and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
 
-To run a build from source instead of the published images, use `docker compose up -d --build`. To pin a specific release, set `MEDIARR_VERSION` in `.env` (e.g. `0.1.0`).
+To run a build from source instead of the published images, use `docker compose up -d --build`. To pin a specific release, set `MEDIARR_VERSION` in `.env` (e.g. `0.7.0`).
 
 ## Development
 
@@ -81,8 +87,8 @@ npm run preflight   # lint → build → typecheck → test → prod-dependency 
 | `LOGIN_LOCKOUT_BASE_SECONDS` | no | `60` | Initial username lockout once the limit is exceeded |
 | `LOGIN_LOCKOUT_MAX_SECONDS` | no | `3600` | Cap for the escalating lockout (doubles per extra attempt) |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | first boot | — | Creates the initial admin when no users exist |
-| `CREDENTIAL_KEY` | for M2+ | — | 64-hex-char (32-byte) key encrypting stored media-server credentials |
-| `TMDB_API_KEY` | no | — | TMDB API key (v3 key or v4 read token) for TV metadata lookups; metadata routes stay disabled without it |
+| `CREDENTIAL_KEY` | yes (compose) | — | 64-hex-char (32-byte) key encrypting stored media-server credentials |
+| `TMDB_API_KEY` | no | — | TMDB API key (v3 key or v4 read token) for TV and movie metadata lookups; metadata routes stay disabled without it |
 
 ## Security
 
