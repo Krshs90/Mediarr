@@ -31,6 +31,12 @@ RUN npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @m
 FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
+# release.yml bakes the pushed tag in here so the server's health endpoint
+# and startup log report the release the image was built from (issue #83).
+# Local builds leave it unset — the server then falls back to its package
+# version, and 'dev' if even that is unreadable.
+ARG MEDIARR_VERSION
+ENV MEDIARR_VERSION=${MEDIARR_VERSION}
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/packages packages
