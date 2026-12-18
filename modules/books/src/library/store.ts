@@ -231,7 +231,10 @@ export function createBooksLibraryStore(db: MediarrDb): BooksLibraryStore {
     },
 
     async listQualityProfiles() {
-      const rows = await db.select().from(schema.bookQualityProfiles);
+      const rows = await db
+        .select()
+        .from(schema.qualityProfiles)
+        .where(eq(schema.qualityProfiles.module, 'books'));
       return rows.map((row) => ({
         id: row.id,
         name: row.name,

@@ -114,23 +114,29 @@ export const rootFolders = pgTable('root_folders', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Quality profiles (issue #109). `qualities` is a jsonb allow-list of
-// {resolution, source} pairs shaped by QUALITY in @mediarr/shared — the db
-// package doesn't depend on shared, so the service layer enforces the shape.
-// The seeded default ("Any", created at startup by the server bootstrap) is
-// protected from deletion and is the fallback whenever qualityProfileId is
-// null or the referenced profile is deleted.
-export const tvQualityProfiles = pgTable(
-  'tv_quality_profiles',
+// Quality profiles (issue #205; consolidates #109/#37/#41/#45): one shared
+// table for every media module. `module` is the module-registry id
+// ('tv'/'movies'/'music'/'books'), so a name may exist once per module —
+// unique(module, name) replaces the old per-table unique(name). `qualities`
+// is a jsonb allow-list shaped by the module's criteria schema in
+// @mediarr/shared (QUALITY for tv/movies, MUSIC_QUALITY, BOOK_QUALITY) —
+// the db package doesn't depend on shared, so the service layer enforces
+// the shape. The per-module seeded defaults ("Any", created at startup by
+// the server bootstrap) are protected from deletion and are the fallback
+// whenever qualityProfileId is null or the referenced profile is deleted;
+// the service keeps "at most one default per module".
+export const qualityProfiles = pgTable(
+  'quality_profiles',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    module: text('module').notNull(),
     name: text('name').notNull(),
     isDefault: boolean('is_default').notNull().default(false),
     qualities: jsonb('qualities').notNull(),
     upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique().on(table.name)],
+  (table) => [unique().on(table.module, table.name)],
 );
 
 // TV module library tables (issue #24). Series are the anchor; seasons and
@@ -155,9 +161,10 @@ export const tvSeries = pgTable(
     // Series folder on disk; assigned later from the root-folder mapping
     // (issue #22). Null until the series has a home.
     path: text('path'),
-    // Quality profile (issue #109); null → the default profile. Deleting a
-    // profile nulls this (set null), falling the series back to the default.
-    qualityProfileId: uuid('quality_profile_id').references(() => tvQualityProfiles.id, {
+    // Quality profile (issue #109, shared table #205); null → the module's
+    // default profile. Deleting a profile nulls this (set null), falling
+    // the series back to the default.
+    qualityProfileId: uuid('quality_profile_id').references(() => qualityProfiles.id, {
       onDelete: 'set null',
     }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -230,26 +237,6 @@ export const movieCollections = pgTable('movie_collections', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [unique().on(table.tmdbId)]);
 
-// Movie quality profiles (issue #37): mirrors tv_quality_profiles — same
-// shape, own seeded default ("Any", created at startup by the server
-// bootstrap), protected from deletion and the fallback whenever
-// qualityProfileId is null or the referenced profile is deleted. The
-// jsonb allow-list is shaped by QUALITY in @mediarr/shared; the db package
-// doesn't depend on shared, so the service layer enforces the shape (same
-// as tv_quality_profiles).
-export const movieQualityProfiles = pgTable(
-  'movie_quality_profiles',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    name: text('name').notNull(),
-    isDefault: boolean('is_default').notNull().default(false),
-    qualities: jsonb('qualities').notNull(),
-    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [unique().on(table.name)],
-);
-
 // Movies module library table (M5, issue #35). Movies are flat — no
 // season/episode hierarchy — so one row carries the provider key, the
 // monitoring flag, and the file state that tv_episodes spreads across its
@@ -268,9 +255,10 @@ export const movies = pgTable('movies', {
   // Movie folder on disk; assigned later from the root-folder mapping
   // (issue #22). Null until the movie has a home.
   path: text('path'),
-  // Quality profile (issue #37); null → the default profile. Deleting a
-  // profile nulls this (set null), falling the movie back to the default.
-  qualityProfileId: uuid('quality_profile_id').references(() => movieQualityProfiles.id, {
+  // Quality profile (issue #37, shared table #205); null → the module's
+  // default profile. Deleting a profile nulls this (set null), falling
+  // the movie back to the default.
+  qualityProfileId: uuid('quality_profile_id').references(() => qualityProfiles.id, {
     onDelete: 'set null',
   }),
   // Set when the movie is matched to a synced media-server item (issue
@@ -294,26 +282,6 @@ export const movies = pgTable('movies', {
   index().on(table.collectionId),
 ]);
 
-// Music quality profiles (issue #41): mirrors movie_quality_profiles —
-// same shape, own seeded default ("Any", created at startup by the server
-// bootstrap), protected from deletion and the fallback whenever
-// qualityProfileId is null or the referenced profile is deleted. The
-// jsonb allow-list is shaped by MUSIC_QUALITY in @mediarr/shared (a
-// format vocabulary — no resolution concept); the db package doesn't
-// depend on shared, so the service layer enforces the shape.
-export const musicQualityProfiles = pgTable(
-  'music_quality_profiles',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    name: text('name').notNull(),
-    isDefault: boolean('is_default').notNull().default(false),
-    qualities: jsonb('qualities').notNull(),
-    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [unique().on(table.name)],
-);
-
 // Music module library tables (M6, issue #40). Lidarr-parity hierarchy:
 // artists anchor albums, albums anchor tracks. MusicBrainz MBIDs are the
 // provider keys from the metadata integration (#39) and stay null until a
@@ -330,11 +298,11 @@ export const musicArtists = pgTable(
     // Artist folder on disk; assigned later from the root-folder mapping
     // (issue #22). Null until the artist has a home.
     path: text('path'),
-    // Quality profile (issue #41); null → the default profile. Lidarr
-    // assigns profiles per artist, so the FK lives here rather than on
-    // albums or tracks. Deleting a profile nulls this (set null), falling
-    // the artist back to the default.
-    qualityProfileId: uuid('quality_profile_id').references(() => musicQualityProfiles.id, {
+    // Quality profile (issue #41, shared table #205); null → the module's
+    // default profile. Lidarr assigns profiles per artist, so the FK lives
+    // here rather than on albums or tracks. Deleting a profile nulls this
+    // (set null), falling the artist back to the default.
+    qualityProfileId: uuid('quality_profile_id').references(() => qualityProfiles.id, {
       onDelete: 'set null',
     }),
     // Set when the artist is matched to a synced media-server item (issue
@@ -416,26 +384,6 @@ export const musicTracks = pgTable(
   ],
 );
 
-// Book quality profiles (issue #45): mirrors music_quality_profiles —
-// same shape, own seeded default ("Any", created at startup by the server
-// bootstrap), protected from deletion and the fallback whenever
-// qualityProfileId is null or the referenced profile is deleted. The
-// jsonb allow-list is shaped by BOOK_QUALITY in @mediarr/shared (a format
-// vocabulary — no resolution concept); the db package doesn't depend on
-// shared, so the service layer enforces the shape.
-export const bookQualityProfiles = pgTable(
-  'book_quality_profiles',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    name: text('name').notNull(),
-    isDefault: boolean('is_default').notNull().default(false),
-    qualities: jsonb('qualities').notNull(),
-    upgradeAllowed: boolean('upgrade_allowed').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [unique().on(table.name)],
-);
-
 // Books module library tables (M7, issue #44). Readarr-parity hierarchy:
 // authors anchor books, books anchor editions/files. OpenLibrary keys are
 // the provider keys from the metadata integration (#43) and stay null
@@ -454,11 +402,11 @@ export const bookAuthors = pgTable(
     // Author folder on disk; assigned later from the root-folder mapping
     // (issue #22). Null until the author has a home.
     path: text('path'),
-    // Quality profile (issue #45); null → the default profile. Readarr
-    // assigns profiles per author, so the FK lives here rather than on
-    // books or editions. Deleting a profile nulls this (set null), falling
-    // the author back to the default.
-    qualityProfileId: uuid('quality_profile_id').references(() => bookQualityProfiles.id, {
+    // Quality profile (issue #45, shared table #205); null → the module's
+    // default profile. Readarr assigns profiles per author, so the FK lives
+    // here rather than on books or editions. Deleting a profile nulls this
+    // (set null), falling the author back to the default.
+    qualityProfileId: uuid('quality_profile_id').references(() => qualityProfiles.id, {
       onDelete: 'set null',
     }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -526,7 +474,7 @@ export const bookEditions = pgTable(
 // service (#78). The API key is AES-256-GCM ciphertext (see
 // apps/server/src/lib/crypto.ts); `categories` is a jsonb array of
 // Torznab/Newznab category ids — the db package doesn't depend on shared,
-// so the service layer enforces the shape (same as tv_quality_profiles).
+// so the service layer enforces the shape (same as quality_profiles).
 export const indexers = pgTable(
   'indexers',
   {

@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type {
   TvEpisodeQuality,
@@ -250,7 +250,7 @@ export function createTvSeriesStore(db: MediarrDb): TvSeriesStore {
         tmdbId: schema.tvSeries.tmdbId,
         monitored: schema.tvSeries.monitored,
         qualityProfileId: schema.tvSeries.qualityProfileId,
-        qualityProfileName: schema.tvQualityProfiles.name,
+        qualityProfileName: schema.qualityProfiles.name,
         overview: schema.tvSeries.overview,
         posterUrl: schema.tvSeries.posterUrl,
         status: schema.tvSeries.status,
@@ -259,9 +259,15 @@ export function createTvSeriesStore(db: MediarrDb): TvSeriesStore {
         path: schema.tvSeries.path,
       })
       .from(schema.tvSeries)
+      // The shared profile table (#205): the join also pins the module, so
+      // a cross-module id — reachable only through manual DB edits — can
+      // never surface another module's profile name.
       .leftJoin(
-        schema.tvQualityProfiles,
-        eq(schema.tvSeries.qualityProfileId, schema.tvQualityProfiles.id),
+        schema.qualityProfiles,
+        and(
+          eq(schema.tvSeries.qualityProfileId, schema.qualityProfiles.id),
+          eq(schema.qualityProfiles.module, 'tv'),
+        ),
       );
   }
 

@@ -260,7 +260,10 @@ export function createMusicLibraryStore(db: MediarrDb): MusicLibraryStore {
     },
 
     async listQualityProfiles() {
-      const rows = await db.select().from(schema.musicQualityProfiles);
+      const rows = await db
+        .select()
+        .from(schema.qualityProfiles)
+        .where(eq(schema.qualityProfiles.module, 'music'));
       return rows.map((row) => ({
         id: row.id,
         name: row.name,

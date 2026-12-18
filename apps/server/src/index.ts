@@ -39,16 +39,16 @@ import { createRedisClient } from './lib/redis.js';
 import { createRedisSessionStore } from './auth/sessions.js';
 import {
   bootstrapAdminUser,
-  bootstrapDefaultBookQualityProfile,
-  bootstrapDefaultMovieQualityProfile,
-  bootstrapDefaultMusicQualityProfile,
   bootstrapDefaultQualityProfile,
 } from './db/bootstrap.js';
 import { createModuleRegistry } from './modules/registry.js';
 import { createQualityProfileStore } from './quality-profiles/store.js';
-import { createMovieQualityProfileStore } from './movie-quality-profiles/store.js';
-import { createMusicQualityProfileStore } from './music-quality-profiles/store.js';
-import { createBookQualityProfileStore } from './book-quality-profiles/store.js';
+import {
+  BOOKS_MODULE,
+  MOVIES_MODULE,
+  MUSIC_MODULE,
+  TV_MODULE,
+} from './quality-profiles/modules.js';
 import { createFilenameAttributionStore } from './filename-attribution/store.js';
 import { createApp } from './app.js';
 import {
@@ -88,12 +88,16 @@ async function main(): Promise<void> {
   logger.info('Redis connection established');
 
   await bootstrapAdminUser(db, config, logger);
-  await bootstrapDefaultQualityProfile(createQualityProfileStore(db), logger);
-  // Each module seeds its own default "Any" profile (#109, #37, #41, #45);
-  // the tables are independent, so all run unconditionally.
-  await bootstrapDefaultMovieQualityProfile(createMovieQualityProfileStore(db), logger);
-  await bootstrapDefaultMusicQualityProfile(createMusicQualityProfileStore(db), logger);
-  await bootstrapDefaultBookQualityProfile(createBookQualityProfileStore(db), logger);
+  // Each module seeds its own default "Any" profile as an is_default row of
+  // the shared quality_profiles table (#205; management was #109/#37/#41/#45).
+  // The rows are module-scoped, so all four seeds run unconditionally.
+  for (const definition of [TV_MODULE, MOVIES_MODULE, MUSIC_MODULE, BOOKS_MODULE]) {
+    await bootstrapDefaultQualityProfile(
+      createQualityProfileStore(db, definition.moduleId),
+      logger,
+      definition.allQualities(),
+    );
+  }
 
   const connection = connectionOptionsFromUrl(config.redisUrl);
   const queue = createQueue(connection);

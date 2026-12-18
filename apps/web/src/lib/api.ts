@@ -246,19 +246,19 @@ export const api = {
   // Movie quality profiles (issue #37) + movie naming (issue #37): the
   // settings sections for both land with issue #38. The movie naming
   // preview accepts an in-progress format override like the episode one.
-  movieQualityProfiles: () => request<MovieQualityProfileDto[]>('/api/v1/movie-quality-profiles'),
+  movieQualityProfiles: () => request<MovieQualityProfileDto[]>('/api/v1/movies/quality-profiles'),
   createMovieQualityProfile: (body: QualityProfileRequest) =>
-    request<MovieQualityProfileDto>('/api/v1/movie-quality-profiles', {
+    request<MovieQualityProfileDto>('/api/v1/movies/quality-profiles', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   updateMovieQualityProfile: (id: string, body: QualityProfileRequest) =>
-    request<MovieQualityProfileDto>(`/api/v1/movie-quality-profiles/${id}`, {
+    request<MovieQualityProfileDto>(`/api/v1/movies/quality-profiles/${id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   deleteMovieQualityProfile: (id: string) =>
-    request<void>(`/api/v1/movie-quality-profiles/${id}`, { method: 'DELETE' }),
+    request<void>(`/api/v1/movies/quality-profiles/${id}`, { method: 'DELETE' }),
   movieNaming: () => request<MovieNamingDto>('/api/v1/movies/naming'),
   setMovieNaming: (format: string) =>
     request<MovieNamingDto>('/api/v1/movies/naming', {
@@ -313,19 +313,19 @@ export const api = {
   // Music quality profiles (issue #41) + music naming (issue #41): the
   // settings sections for both land with issue #42. The music naming
   // preview accepts an in-progress format override like the movie one.
-  musicQualityProfiles: () => request<MusicQualityProfileDto[]>('/api/v1/music-quality-profiles'),
+  musicQualityProfiles: () => request<MusicQualityProfileDto[]>('/api/v1/music/quality-profiles'),
   createMusicQualityProfile: (body: MusicQualityProfileRequest) =>
-    request<MusicQualityProfileDto>('/api/v1/music-quality-profiles', {
+    request<MusicQualityProfileDto>('/api/v1/music/quality-profiles', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   updateMusicQualityProfile: (id: string, body: MusicQualityProfileRequest) =>
-    request<MusicQualityProfileDto>(`/api/v1/music-quality-profiles/${id}`, {
+    request<MusicQualityProfileDto>(`/api/v1/music/quality-profiles/${id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   deleteMusicQualityProfile: (id: string) =>
-    request<void>(`/api/v1/music-quality-profiles/${id}`, { method: 'DELETE' }),
+    request<void>(`/api/v1/music/quality-profiles/${id}`, { method: 'DELETE' }),
   musicNaming: () => request<MusicNamingDto>('/api/v1/music/naming'),
   setMusicNaming: (format: string) =>
     request<MusicNamingDto>('/api/v1/music/naming', {
@@ -380,19 +380,19 @@ export const api = {
   // Books quality profiles (issue #45) + books naming (issue #45): the
   // settings sections for both land with issue #46. The books naming
   // preview accepts an in-progress format override like the music one.
-  bookQualityProfiles: () => request<BookQualityProfileDto[]>('/api/v1/books-quality-profiles'),
+  bookQualityProfiles: () => request<BookQualityProfileDto[]>('/api/v1/books/quality-profiles'),
   createBookQualityProfile: (body: BookQualityProfileRequest) =>
-    request<BookQualityProfileDto>('/api/v1/books-quality-profiles', {
+    request<BookQualityProfileDto>('/api/v1/books/quality-profiles', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   updateBookQualityProfile: (id: string, body: BookQualityProfileRequest) =>
-    request<BookQualityProfileDto>(`/api/v1/books-quality-profiles/${id}`, {
+    request<BookQualityProfileDto>(`/api/v1/books/quality-profiles/${id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   deleteBookQualityProfile: (id: string) =>
-    request<void>(`/api/v1/books-quality-profiles/${id}`, { method: 'DELETE' }),
+    request<void>(`/api/v1/books/quality-profiles/${id}`, { method: 'DELETE' }),
   bookNaming: () => request<BookNamingDto>('/api/v1/books/naming'),
   setBookNaming: (format: string) =>
     request<BookNamingDto>('/api/v1/books/naming', {
@@ -407,19 +407,19 @@ export const api = {
   // Quality profiles (issue #109) + episode naming (issue #111); the settings
   // UI for both lands with issue #112. The preview accepts an in-progress
   // format override so the editor can render live without storing anything.
-  qualityProfiles: () => request<TvQualityProfileDto[]>('/api/v1/quality-profiles'),
+  qualityProfiles: () => request<TvQualityProfileDto[]>('/api/v1/tv/quality-profiles'),
   createQualityProfile: (body: QualityProfileRequest) =>
-    request<TvQualityProfileDto>('/api/v1/quality-profiles', {
+    request<TvQualityProfileDto>('/api/v1/tv/quality-profiles', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   updateQualityProfile: (id: string, body: QualityProfileRequest) =>
-    request<TvQualityProfileDto>(`/api/v1/quality-profiles/${id}`, {
+    request<TvQualityProfileDto>(`/api/v1/tv/quality-profiles/${id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
   deleteQualityProfile: (id: string) =>
-    request<void>(`/api/v1/quality-profiles/${id}`, { method: 'DELETE' }),
+    request<void>(`/api/v1/tv/quality-profiles/${id}`, { method: 'DELETE' }),
   episodeNaming: () => request<EpisodeNamingDto>('/api/v1/tv/naming'),
   setEpisodeNaming: (format: string) =>
     request<EpisodeNamingDto>('/api/v1/tv/naming', {
