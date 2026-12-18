@@ -17,6 +17,9 @@
   "overrides": {
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"
+    },
+    "vitepress": {
+      "vite": "6.4.6"
     }
   },
   "scripts": {
@@ -45,7 +48,6 @@
     "vitest": "^5.1.2"
   },
   "allowScripts": {
-    "esbuild@0.21.5": true,
     "esbuild@0.25.12": true,
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true,

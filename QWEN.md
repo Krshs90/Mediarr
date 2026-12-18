@@ -67,16 +67,15 @@ Build order matters: `shared` → `db` → `module-api` → `queue` → `module-
   Qwen Code hook (`scripts/push-gate.sh` via `.qwen/settings.json`) enforce
   it — pushes that fail gates are blocked by design; fix, don't bypass.
 - Dependency audits: prod deps are audited at high severity in CI and must
-  stay clean (currently 0). The former drizzle-kit `@esbuild-kit` esbuild
-  vulnerability (GHSA-67mh-4wv8-2f99) is fixed by a scoped npm override in
-  the root `package.json` (forces `esbuild ^0.25.12` under
-  `@esbuild-kit/core-utils`) — keep that override. A full `npm audit` is
-  NOT clean: the docs-site toolchain (vitepress 1.6.4 → vite → esbuild
-  0.21.5) re-trips the same dev-server advisory; exposure is dev-only
-  (`vitepress dev` serves localhost; the site build never starts a server)
-  and it is documented in the `ci.yml` audit comment. It goes away when
-  vitepress ships a vite with esbuild ≥ 0.24.3. If drizzle-kit later drops
-  `@esbuild-kit`, the override can be removed.
+  stay clean; a full `npm audit` is clean too as of 2026-12-18. Two scoped
+  npm overrides in the root `package.json` keep it that way — keep both:
+  `esbuild ^0.25.12` under `@esbuild-kit/core-utils` (the former
+  drizzle-kit GHSA-67mh-4wv8-2f99 exposure) and `vite 6.4.6` under
+  `vitepress` (the docs-site vite/esbuild subtree from issue #53 —
+  vitepress 1.6.4 declares `vite ^5.4.14` but builds fine on 6.4.6, and
+  its `@vitejs/plugin-vue` 5.x peers allow vite 6). If drizzle-kit later
+  drops `@esbuild-kit`, or vitepress ships a vite with esbuild ≥ 0.24.3
+  natively, the corresponding override can be removed.
 
 ## Deployment
 
