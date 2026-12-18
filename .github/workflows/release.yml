@@ -45,7 +45,10 @@ jobs:
       # layers succeed). A plain image manifest pushes cleanly.
       - name: Build and push server image
         run: |
+          # The tag is baked into the image so /health and the startup log
+          # report it (issue #83); the web image surfaces no version.
           docker build --provenance=false -f Dockerfile.server \
+            --build-arg "MEDIARR_VERSION=${{ steps.vars.outputs.version }}" \
             -t "${{ steps.vars.outputs.server_image }}:${{ steps.vars.outputs.version }}" \
             -t "${{ steps.vars.outputs.server_image }}:latest" .
           docker push --all-tags "${{ steps.vars.outputs.server_image }}"
