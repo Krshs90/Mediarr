@@ -126,6 +126,15 @@ describe('validateTorrentLink', () => {
       expect(() => validateTorrentLink(link)).toThrow(DownloadClientError);
     }
   });
+
+  it('rejects links carrying raw line breaks', () => {
+    for (const link of [
+      `magnet:?xt=urn:btih:${HASH}\r\ninjected: 1`,
+      'http://host/a\r\nb.torrent',
+    ]) {
+      expect(() => validateTorrentLink(link)).toThrow(DownloadClientError);
+    }
+  });
 });
 
 describe('download-client CRUD', () => {
@@ -416,5 +425,88 @@ describe('download-client torrent operations', () => {
     await service.resumeTorrent(store.rows[0]!.id, HASH);
     await service.removeTorrent(store.rows[0]!.id, HASH);
     expect(methods).toEqual(['torrent-stop', 'torrent-start', 'torrent-remove']);
+  });
+});
+
+describe('qBittorrent dispatch', () => {
+  const QB_URL = 'http://qbittorrent.example.org:8080';
+
+  it('probes a stored qBittorrent client through login + app/version', async () => {
+    const store = createFakeStore([
+      seedRow({
+        type: 'qbittorrent',
+        url: QB_URL,
+        username: 'admin',
+        password: encryptSecret(TEST_KEY, SECRET),
+      }),
+    ]);
+    const urls: string[] = [];
+    const fetchImpl: HttpFetch = async (url) => {
+      urls.push(url);
+      if (url.endsWith('/api/v2/auth/login')) {
+        return {
+          status: 200,
+          headers: {
+            get: (name) => (name.toLowerCase() === 'set-cookie' ? 'SID=abc123; Path=/' : null),
+          },
+          json: async () => undefined,
+          text: async () => 'Ok.',
+        } satisfies FetchResponse;
+      }
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => undefined,
+        text: async () => 'v5.0.2',
+      } satisfies FetchResponse;
+    };
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const result = await service.test(store.rows[0]!.id);
+    expect(result).toEqual({ ok: true, version: 'v5.0.2' });
+    expect(urls).toEqual([`${QB_URL}/api/v2/auth/login`, `${QB_URL}/api/v2/app/version`]);
+    expect(store.rows[0]!.health).toMatchObject({ ok: true, version: 'v5.0.2' });
+  });
+
+  it('tests an unsaved qBittorrent configuration without touching the store', async () => {
+    const store = createFakeStore();
+    const fetchImpl: HttpFetch = async () => ({
+      status: 200,
+      headers: { get: () => null },
+      json: async () => undefined,
+      text: async () => 'v5.0.2',
+    } satisfies FetchResponse);
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const result = await service.testRequest({
+      name: 'Home qBittorrent',
+      type: 'qbittorrent',
+      url: QB_URL,
+    });
+    expect(result).toEqual({ ok: true, version: 'v5.0.2' });
+    expect(store.rows).toHaveLength(0);
+  });
+
+  it('rejects add-torrent fields carrying raw line breaks', async () => {
+    const store = createFakeStore([seedRow()]);
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: rpcOk(),
+    });
+    expect(
+      await errorCode(
+        service.addTorrent(store.rows[0]!.id, {
+          link: `magnet:?xt=urn:btih:${HASH}`,
+          category: 'tv\ninjected',
+        }),
+      ),
+    ).toBe('400:invalid_request');
+    expect(
+      await errorCode(
+        service.addTorrent(store.rows[0]!.id, {
+          link: `magnet:?xt=urn:btih:${HASH}`,
+          path: '/downloads\r\ninjected',
+        }),
+      ),
+    ).toBe('400:invalid_request');
   });
 });

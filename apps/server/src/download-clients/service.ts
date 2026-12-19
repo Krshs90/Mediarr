@@ -17,6 +17,7 @@ import {
   type DownloadClient,
   type DownloadClientOptions,
 } from './clients.js';
+import { createQbittorrentClient } from './qbittorrent.js';
 import type { DownloadClientRow, DownloadClientStore } from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
@@ -53,11 +54,12 @@ export interface DownloadClientService {
 }
 
 /**
- * Per-type client factories. The Record is keyed by DOWNLOAD_CLIENT_TYPE so
- * adding qBittorrent (#31) is a compile error until its factory exists.
+ * Per-type client factories. The Record is keyed by DOWNLOAD_CLIENT_TYPE,
+ * so a new enum value is a compile error until its factory exists.
  */
 const CLIENT_FACTORIES: Record<DownloadClientType, (options: DownloadClientOptions) => DownloadClient> = {
   transmission: createTransmissionClient,
+  qbittorrent: createQbittorrentClient,
 };
 
 function toDto(row: DownloadClientRow): DownloadClientDto {
@@ -101,12 +103,23 @@ export function normalizeClientUrl(raw: string): string {
 }
 
 /**
+ * Raw CR/LF would split qBittorrent's multi-URL add form and corrupt its
+ * multipart encoding; no legitimate link, category or path carries them.
+ */
+function rejectLineBreaks(value: string): void {
+  if (/[\r\n]/.test(value)) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+}
+
+/**
  * Validates the add-torrent link: a magnet URI, or an http(s) URL without
  * userinfo (the client fetches the URL itself; a path on its host is not
  * meaningful from here). Query and fragment are legitimate torrent-URL
  * parts (tracker announce params) and stay allowed.
  */
 export function validateTorrentLink(link: string): void {
+  rejectLineBreaks(link);
   if (link.startsWith('magnet:')) {
     if (link.length <= 'magnet:'.length) {
       throw new DownloadClientError(400, 'invalid_request');
@@ -298,6 +311,12 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
 
     async addTorrent(clientId, request) {
       validateTorrentLink(request.link);
+      if (request.category !== undefined) {
+        rejectLineBreaks(request.category);
+      }
+      if (request.path !== undefined) {
+        rejectLineBreaks(request.path);
+      }
       return withClient(clientId, (client) =>
         client.addTorrent({
           link: request.link,

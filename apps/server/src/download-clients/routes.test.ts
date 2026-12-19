@@ -156,6 +156,24 @@ describe('download-client routes', () => {
     expect(await half.json()).toEqual({ error: 'credential_required' });
   });
 
+  it('accepts the qBittorrent type on create', async () => {
+    const store = createFakeStore();
+    const base = await mount(store);
+    const res = await fetch(`${base}/download-clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Home qBittorrent',
+        type: 'qbittorrent',
+        url: 'http://qbittorrent.example.org:8080',
+      }),
+    });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as Record<string, unknown>;
+    expect(created.type).toBe('qbittorrent');
+    expect('password' in created).toBe(false);
+  });
+
   it('tests unsaved configurations without persisting', async () => {
     const store = createFakeStore();
     const base = await mount(store);

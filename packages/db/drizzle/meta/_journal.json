@@ -141,6 +141,13 @@
       "when": 1797636173137,
       "tag": "0019_cold_angel",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797638126280,
+      "tag": "0020_pale_ego",
+      "breakpoints": true
     }
   ]
 }

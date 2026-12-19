@@ -1,0 +1,385 @@
+import { describe, expect, it } from 'vitest';
+import type { FetchResponse, HttpFetch } from '../media-servers/clients.js';
+import { DownloadClientRpcError, type DownloadClientOptions } from './clients.js';
+import { createQbittorrentClient, mapQbittorrentState } from './qbittorrent.js';
+
+const BASE = 'http://qbittorrent.example.org:8080';
+const HASH = '0123456789abcdef0123456789abcdef01234567';
+const OTHER_HASH = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const MAGNET = `magnet:?xt=urn:btih:${HASH}&tr=http%3A%2F%2Ftracker.example.org%2Fannounce`;
+const AUTHED = { username: 'mediarr', password: 's3cret' };
+
+interface Call {
+  url: string;
+  headers: Record<string, string>;
+  body: string | undefined;
+}
+
+function response(
+  status: number,
+  init: { text?: string; json?: unknown; headers?: Record<string, string> } = {},
+): FetchResponse {
+  const lower = Object.fromEntries(
+    Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  return {
+    status,
+    headers: { get: (name) => lower[name.toLowerCase()] ?? null },
+    json: async () => init.json,
+    text: async () => init.text ?? '',
+  };
+}
+
+/** Scripted fetch: each entry is consumed by one request. */
+function scriptedFetch(responses: FetchResponse[]): { fetchImpl: HttpFetch; calls: Call[] } {
+  const calls: Call[] = [];
+  let count = 0;
+  const fetchImpl: HttpFetch = async (url, init) => {
+    const next = responses.shift();
+    if (!next) {
+      throw new Error(`Unexpected extra API call #${count + 1}`);
+    }
+    count += 1;
+    calls.push({ url, headers: init?.headers ?? {}, body: init?.body });
+    return next;
+  };
+  return { fetchImpl, calls };
+}
+
+function loginOk(cookie = 'SID=abc123session'): FetchResponse {
+  return response(200, {
+    text: 'Ok.',
+    headers: { 'Set-Cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict` },
+  });
+}
+
+function versionOk(version = 'v5.0.2'): FetchResponse {
+  return response(200, { text: version });
+}
+
+function options(
+  fetchImpl: HttpFetch,
+  overrides: Partial<DownloadClientOptions> = {},
+): DownloadClientOptions {
+  return { url: BASE, username: null, password: null, fetchImpl, ...overrides };
+}
+
+async function rpcCode(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+    return 'no-error';
+  } catch (error) {
+    if (error instanceof DownloadClientRpcError) {
+      return error.code;
+    }
+    throw error;
+  }
+}
+
+describe('qBittorrent login', () => {
+  it('exchanges credentials for the session cookie and echoes it back', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), versionOk()]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).probe();
+    expect(outcome).toEqual({ ok: true, version: 'v5.0.2' });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.url).toBe(`${BASE}/api/v2/auth/login`);
+    expect(calls[0]!.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+    expect(calls[0]!.body).toBe('username=mediarr&password=s3cret');
+    // Every request carries the Origin the daemon checks against its Host.
+    expect(calls[0]!.headers.Origin).toBe(BASE);
+    expect(calls[0]!.headers.Cookie).toBeUndefined();
+    expect(calls[1]!.url).toBe(`${BASE}/api/v2/app/version`);
+    expect(calls[1]!.headers.Cookie).toBe('SID=abc123session');
+    expect(calls[1]!.headers.Origin).toBe(BASE);
+  });
+
+  it('accepts the 5.2+ no-content login', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      response(204, { headers: { 'Set-Cookie': 'SID=x1; Path=/' } }),
+      versionOk('v5.2.1'),
+    ]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).probe();
+    expect(outcome).toEqual({ ok: true, version: 'v5.2.1' });
+    expect(calls[1]!.headers.Cookie).toBe('SID=x1');
+  });
+
+  it('echoes a configurable cookie name back verbatim', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk('QBT_SID_8080=zz9'), versionOk()]);
+    await createQbittorrentClient(options(fetchImpl, AUTHED)).probe();
+    expect(calls[1]!.headers.Cookie).toBe('QBT_SID_8080=zz9');
+  });
+
+  it('maps Fails., 401 and 403 logins to unauthorized without a second call', async () => {
+    for (const bad of [response(200, { text: 'Fails.' }), response(401), response(403)]) {
+      const { fetchImpl, calls } = scriptedFetch([bad]);
+      const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).probe();
+      expect(outcome).toEqual({ ok: false, message: 'unauthorized' });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it('skips login without a credential pair and surfaces a challenged probe', async () => {
+    const direct = scriptedFetch([versionOk()]);
+    const outcome = await createQbittorrentClient(options(direct.fetchImpl)).probe();
+    expect(outcome).toEqual({ ok: true, version: 'v5.0.2' });
+    expect(direct.calls).toHaveLength(1);
+    expect(direct.calls[0]!.url).toBe(`${BASE}/api/v2/app/version`);
+    expect(direct.calls[0]!.headers.Cookie).toBeUndefined();
+
+    const challenged = scriptedFetch([response(401)]);
+    expect(await createQbittorrentClient(options(challenged.fetchImpl)).probe()).toEqual({
+      ok: false,
+      message: 'unauthorized',
+    });
+  });
+});
+
+describe('qBittorrent error mapping', () => {
+  it('maps timeouts and unreachable daemons to static codes', async () => {
+    const timeout: HttpFetch = async () => {
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    };
+    expect(await createQbittorrentClient(options(timeout)).probe()).toEqual({
+      ok: false,
+      message: 'timeout',
+    });
+    const unreachable: HttpFetch = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    expect(await createQbittorrentClient(options(unreachable)).probe()).toEqual({
+      ok: false,
+      message: 'unreachable',
+    });
+  });
+
+  it('maps non-2xx statuses and malformed bodies to static codes', async () => {
+    const fiveHundred = scriptedFetch([loginOk(), response(500, { text: 'oops' })]);
+    expect(
+      await rpcCode(createQbittorrentClient(options(fiveHundred.fetchImpl, AUTHED)).listTorrents()),
+    ).toBe('unexpected_status_500');
+
+    const notArray = scriptedFetch([loginOk(), response(200, { json: { torrents: [] } })]);
+    expect(
+      await rpcCode(createQbittorrentClient(options(notArray.fetchImpl, AUTHED)).listTorrents()),
+    ).toBe('unexpected_response');
+
+    // Without credentials the first call is torrents/info itself.
+    const brokenJson: HttpFetch = async () => ({
+      status: 200,
+      headers: { get: () => null },
+      json: async () => {
+        throw new Error('not json');
+      },
+      text: async () => '<html>',
+    });
+    expect(await rpcCode(createQbittorrentClient(options(brokenJson)).listTorrents())).toBe(
+      'unexpected_response',
+    );
+  });
+});
+
+describe('qBittorrent add', () => {
+  it('posts the multipart add form and parses the magnet hash', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200)]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+      category: 'tv',
+      path: '/downloads/tv',
+      paused: true,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: false });
+    expect(calls[1]!.url).toBe(`${BASE}/api/v2/torrents/add`);
+    const contentType = calls[1]!.headers['Content-Type'] ?? '';
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+    const boundary = contentType.slice('multipart/form-data; boundary='.length);
+    const body = calls[1]!.body ?? '';
+    expect(body).toContain(`name="urls"\r\n\r\n${MAGNET}\r\n`);
+    expect(body).toContain('name="savepath"\r\n\r\n/downloads/tv\r\n');
+    expect(body).toContain('name="category"\r\n\r\ntv\r\n');
+    expect(body).toContain('name="stopped"\r\n\r\ntrue\r\n');
+    expect(body.endsWith(`--${boundary}--\r\n`)).toBe(true);
+  });
+
+  it('omits optional fields and reports duplicates on 409', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(409)]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: 'http://indexer.example.org/file.torrent',
+    });
+    expect(outcome).toEqual({ id: null, name: null, duplicate: true });
+    const body = calls[1]!.body ?? '';
+    expect(body).toContain('name="urls"');
+    expect(body).not.toContain('name="savepath"');
+    expect(body).not.toContain('name="category"');
+    expect(body).not.toContain('name="stopped"');
+  });
+
+  it('accepts the 5.2+ 202 add and lowercases upper-case magnet hashes', async () => {
+    const { fetchImpl } = scriptedFetch([loginOk(), response(202)]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: `magnet:?xt=urn:btih:${HASH.toUpperCase()}`,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: false });
+  });
+
+  it('maps 415 to invalid_torrent_file', async () => {
+    const { fetchImpl } = scriptedFetch([loginOk(), response(415)]);
+    expect(
+      await rpcCode(
+        createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+          link: 'http://indexer.example.org/bad.torrent',
+        }),
+      ),
+    ).toBe('invalid_torrent_file');
+  });
+});
+
+describe('qBittorrent list', () => {
+  it('maps info entries onto the normalized torrent shape', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200, {
+        json: [
+          {
+            hash: HASH,
+            name: 'Seeding.Release',
+            state: 'uploading',
+            progress: 1,
+            save_path: '/downloads/seeds',
+            category: 'movies',
+            added_on: 1765000000,
+            completion_on: 1765003600,
+          },
+          {
+            hash: OTHER_HASH,
+            name: 'Downloading.Release',
+            state: 'downloading',
+            progress: 0.525,
+            save_path: '/downloads/tv',
+            category: '',
+            added_on: 1765000100,
+            completion_on: 0,
+          },
+        ],
+      }),
+    ]);
+    const torrents = await createQbittorrentClient(options(fetchImpl, AUTHED)).listTorrents();
+    expect(calls[1]!.url).toBe(`${BASE}/api/v2/torrents/info`);
+    expect(torrents).toEqual([
+      {
+        id: HASH,
+        name: 'Seeding.Release',
+        status: 'seeding',
+        progress: 1,
+        downloadPath: '/downloads/seeds',
+        category: 'movies',
+        addedAt: new Date(1765000000 * 1000).toISOString(),
+        completedAt: new Date(1765003600 * 1000).toISOString(),
+      },
+      {
+        id: OTHER_HASH,
+        name: 'Downloading.Release',
+        status: 'downloading',
+        progress: 0.525,
+        downloadPath: '/downloads/tv',
+        category: null,
+        addedAt: new Date(1765000100 * 1000).toISOString(),
+        completedAt: null,
+      },
+    ]);
+  });
+
+  it('clamps out-of-range progress', async () => {
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, {
+        json: [
+          { hash: HASH, name: 'Over', state: 'downloading', progress: 1.5 },
+          { hash: OTHER_HASH, name: 'Under', state: 'downloading', progress: -0.2 },
+        ],
+      }),
+    ]);
+    const torrents = await createQbittorrentClient(options(fetchImpl, AUTHED)).listTorrents();
+    expect(torrents.map((torrent) => torrent.progress)).toEqual([1, 0]);
+  });
+
+  it('fails the list when an entry lacks the core fields', async () => {
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, { json: [{ name: 'no-hash' }] }),
+    ]);
+    expect(
+      await rpcCode(createQbittorrentClient(options(fetchImpl, AUTHED)).listTorrents()),
+    ).toBe('unexpected_response');
+  });
+});
+
+describe('mapQbittorrentState', () => {
+  it('maps every documented state onto the normalized set', () => {
+    expect(mapQbittorrentState('downloading')).toBe('downloading');
+    expect(mapQbittorrentState('metaDL')).toBe('downloading');
+    expect(mapQbittorrentState('forcedDL')).toBe('downloading');
+    expect(mapQbittorrentState('stalledDL')).toBe('downloading');
+    expect(mapQbittorrentState('allocating')).toBe('downloading');
+    expect(mapQbittorrentState('uploading')).toBe('seeding');
+    expect(mapQbittorrentState('forcedUP')).toBe('seeding');
+    expect(mapQbittorrentState('stalledUP')).toBe('seeding');
+    expect(mapQbittorrentState('pausedUP')).toBe('paused');
+    expect(mapQbittorrentState('pausedDL')).toBe('paused');
+    expect(mapQbittorrentState('queuedUP')).toBe('queued');
+    expect(mapQbittorrentState('queuedDL')).toBe('queued');
+    expect(mapQbittorrentState('moving')).toBe('queued');
+    expect(mapQbittorrentState('checkingUP')).toBe('verifying');
+    expect(mapQbittorrentState('checkingDL')).toBe('verifying');
+    expect(mapQbittorrentState('checkingResumeData')).toBe('verifying');
+    expect(mapQbittorrentState('error')).toBe('error');
+    expect(mapQbittorrentState('missingFiles')).toBe('error');
+    // 'unknown' — and anything unnameable — surfaces as an error.
+    expect(mapQbittorrentState('unknown')).toBe('error');
+    expect(mapQbittorrentState(undefined)).toBe('error');
+    expect(mapQbittorrentState(42)).toBe('error');
+  });
+});
+
+describe('qBittorrent pause/resume/remove', () => {
+  it('posts pipe-joined hashes to stop, start and delete', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200),
+      response(200),
+      response(200),
+    ]);
+    const client = createQbittorrentClient(options(fetchImpl, AUTHED));
+    await client.pause([HASH, OTHER_HASH]);
+    await client.resume([HASH]);
+    await client.remove([HASH]);
+    expect(calls.slice(1).map((call) => call.url)).toEqual([
+      `${BASE}/api/v2/torrents/stop`,
+      `${BASE}/api/v2/torrents/start`,
+      `${BASE}/api/v2/torrents/delete`,
+    ]);
+    expect(new URLSearchParams(calls[1]!.body ?? '').get('hashes')).toBe(`${HASH}|${OTHER_HASH}`);
+    expect(new URLSearchParams(calls[2]!.body ?? '').get('hashes')).toBe(HASH);
+    // No deleteFiles: the import pipeline (#32) moves data out first.
+    expect(new URLSearchParams(calls[3]!.body ?? '').get('deleteFiles')).toBeNull();
+    for (const call of calls.slice(1)) {
+      expect(call.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+    }
+  });
+});
+
+describe('qBittorrent URL resolution', () => {
+  it('resolves the API under the base, trailing slashes normalized', async () => {
+    const { fetchImpl, calls } = scriptedFetch([versionOk()]);
+    await createQbittorrentClient(options(fetchImpl, { url: `${BASE}//` })).probe();
+    expect(calls[0]!.url).toBe(`${BASE}/api/v2/app/version`);
+  });
+
+  it('keeps a proxy path prefix and sends the bare origin', async () => {
+    const { fetchImpl, calls } = scriptedFetch([versionOk()]);
+    await createQbittorrentClient(
+      options(fetchImpl, { url: 'https://proxy.example.org/qbt' }),
+    ).probe();
+    expect(calls[0]!.url).toBe('https://proxy.example.org/qbt/api/v2/app/version');
+    expect(calls[0]!.headers.Origin).toBe('https://proxy.example.org');
+  });
+});
