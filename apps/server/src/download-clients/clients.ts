@@ -56,6 +56,14 @@ export interface TorrentAddSpec {
   category?: string;
   path?: string;
   paused?: boolean;
+  /**
+   * Per-torrent seed limits (#29's apply-at-grab half): the grab service
+   * fills them from the client's stored limits. Each client maps them to
+   * its own dialect — best-effort, per-torrent where the RPC supports it.
+   */
+  seedRatioLimit?: number;
+  /** Per-torrent idle-seeding limit, in minutes. */
+  seedLimitMinutes?: number;
 }
 
 export interface TorrentAddOutcome {
@@ -230,6 +238,38 @@ export function createTransmissionClient(options: DownloadClientOptions): Downlo
     }
   }
 
+  /**
+   * The per-torrent seed limits (#29): torrent-add never accepted them —
+   * they live on torrent-set (verified against 4.0's rpcimpl). Mode 1 is
+   * TR_RATIOLIMIT_SINGLE / TR_IDLELIMIT_SINGLE, the per-torrent override
+   * (0 follows the session default, 2 seeds regardless of the limit); the
+   * idle limit is in minutes, which is the unit Mediarr stores. A failed
+   * set is swallowed: the torrent is downloading, and failing the add
+   * would desynchronize the grab record from the client.
+   */
+  async function applySeedLimits(spec: TorrentAddSpec, id: string): Promise<void> {
+    if (spec.seedRatioLimit === undefined && spec.seedLimitMinutes === undefined) {
+      return;
+    }
+    const args: Record<string, unknown> = { ids: [id] };
+    if (spec.seedRatioLimit !== undefined) {
+      args.seedRatioLimit = spec.seedRatioLimit;
+      args.seedRatioMode = 1;
+    }
+    if (spec.seedLimitMinutes !== undefined) {
+      args.seedIdleLimit = spec.seedLimitMinutes;
+      args.seedIdleMode = 1;
+    }
+    try {
+      await rpc('torrent-set', args);
+    } catch (error) {
+      if (error instanceof DownloadClientRpcError) {
+        return;
+      }
+      throw error;
+    }
+  }
+
   return {
     async probe() {
       try {
@@ -264,7 +304,13 @@ export function createTransmissionClient(options: DownloadClientOptions): Downlo
       if (typeof id !== 'string' || id.length === 0 || typeof name !== 'string') {
         throw new DownloadClientRpcError('unexpected_response');
       }
-      return { id, name, duplicate: Object.keys(duplicate).length > 0 };
+      const isDuplicate = Object.keys(duplicate).length > 0;
+      if (!isDuplicate) {
+        // A duplicate already carries its own configuration — the limits
+        // apply to what Mediarr adds, not to pre-existing torrents.
+        await applySeedLimits(spec, id);
+      }
+      return { id, name, duplicate: isDuplicate };
     },
 
     async listTorrents() {

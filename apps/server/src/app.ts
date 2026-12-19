@@ -32,6 +32,9 @@ import { downloadClientRoutes } from './download-clients/routes.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
+import { createDownloadGrabStore } from './grabs/store.js';
+import { createGrabService } from './grabs/service.js';
+import { tvGrabRoutes } from './grabs/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -567,6 +570,33 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     tvSeriesRoutes({
       service: createTvSeriesService({ store: createTvSeriesAdminStore(deps.db) }),
+    }),
+  );
+  // TV grabs (#29): the manual half of the acquisition chain — push a
+  // release from the series' release search into a download client, and
+  // read the series' grab history. Admin-only like the rest of the /tv
+  // mutation surface; the wanted-episode sweep (#29) runs the same grab
+  // service worker-side, with the sweep's episode scope attached.
+  const grabDefaultsStore = createDownloadDefaultsStore(deps.db);
+  const grabTvSeriesStore = createTvSeriesAdminStore(deps.db);
+  app.use(
+    `${API_PREFIX}/tv/grabs`,
+    requireAuthMiddleware,
+    requireAdmin,
+    tvGrabRoutes({
+      service: createGrabService({
+        moduleId: 'tv',
+        grabStore: createDownloadGrabStore(deps.db),
+        clientService: createDownloadClientService({
+          store: createDownloadClientStore(deps.db),
+          credentialKey: deps.config.credentialKey,
+          defaultsStore: grabDefaultsStore,
+        }),
+        defaultsStore: grabDefaultsStore,
+        rootFolderStore: createRootFolderStore(deps.db),
+        scopeExists: async (seriesId) =>
+          (await grabTvSeriesStore.getSeries(seriesId)) !== null,
+      }),
     }),
   );
   // Episode naming (issue #111): settings-level TV configuration and its

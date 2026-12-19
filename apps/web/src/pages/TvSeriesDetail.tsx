@@ -6,9 +6,14 @@ import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { ReleaseSearchPanel } from './ReleaseSearchPanel';
 import {
+  formatReleaseSize,
   formatSeasonEpisode,
+  grabErrorText,
+  grabStatusBadgeClass,
+  grabStatusText,
   needsIdentifyLabel,
   qualityBadgeText,
+  seedersLabel,
   seriesFileCountLabel,
   seriesInitial,
   seriesManagementErrorText,
@@ -29,7 +34,9 @@ const monitoredButtonClass =
  * plus the manual TMDB identify flow #107 reserved for "a future manual flow
  * with F" and its fix-wrong-match sibling (#132): the same search panel
  * replaces an existing match behind an explicit confirmation. Episode
- * monitoring stays read-only for now.
+ * monitoring stays read-only for now. The acquisition half (#29) wires the
+ * release search's grab button for admins and renders the series' grab
+ * history beneath it.
  */
 export default function TvSeriesDetail() {
   const { id } = useParams<{ id: string }>();
@@ -86,6 +93,14 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
   const profiles = useQuery({
     queryKey: ['quality-profiles'],
     queryFn: api.qualityProfiles,
+    enabled: isAdmin,
+  });
+
+  // The series' grab history (#29) — admin-only like the rest of the
+  // acquisition surface; a successful grab invalidates it.
+  const grabs = useQuery({
+    queryKey: ['tv', 'grabs', detail.id],
+    queryFn: () => api.tvSeriesGrabs(detail.id),
     enabled: isAdmin,
   });
 
@@ -258,7 +273,63 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
         placeholder="Series title SxxExx…"
         guidance={`Searches your configured indexers. Edit the query for a specific episode — e.g. “${detail.title} S01E02”.`}
         search={(q) => api.tvReleasesSearch(q)}
+        grab={
+          isAdmin
+            ? {
+                grab: (release) =>
+                  api.tvGrabRelease({
+                    title: release.title,
+                    downloadUrl: release.downloadUrl,
+                    guid: release.guid,
+                    size: release.size,
+                    seeders: release.seeders,
+                    category: release.category,
+                    seriesId: detail.id,
+                  }),
+                errorText: grabErrorText,
+                onGrabbed: () => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ['tv', 'grabs', detail.id],
+                  });
+                },
+              }
+            : undefined
+        }
       />
+
+      {isAdmin && grabs.data !== undefined && grabs.data.grabs.length > 0 && (
+        <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+          <div>
+            <h2 className="text-lg font-semibold">Grabs</h2>
+            <p className="text-sm text-zinc-500">
+              Releases pushed to download clients — manual grabs and the
+              wanted-episode sweep alike. The import pipeline stamps each one
+              once it places the files.
+            </p>
+          </div>
+          <ul className="divide-y divide-zinc-800">
+            {grabs.data.grabs.map((grab) => (
+              <li key={grab.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-zinc-200">{grab.title}</p>
+                  <p className="text-xs text-zinc-500">
+                    {grab.clientName} · {formatReleaseSize(grab.size)} ·{' '}
+                    {seedersLabel(grab.seeders)} · {grab.createdAt.slice(0, 16).replace('T', ' ')}
+                  </p>
+                  {grab.status === 'failed' && grab.reason !== null && (
+                    <p className="text-xs text-red-400">Import failed: {grab.reason}</p>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${grabStatusBadgeClass(grab.status)}`}
+                >
+                  {grabStatusText(grab.status)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {isAdmin && panelMode !== null && (
         <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">

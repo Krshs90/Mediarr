@@ -51,6 +51,9 @@ import type {
   SyncJobDto,
   TvCalendarResponse,
   TvFilenameAttributionDto,
+  TvGrabDto,
+  TvGrabListResponse,
+  TvGrabRequest,
   TvMetadataSearchHit,
   TvMissingResponse,
   TvQualityProfileDto,
@@ -236,6 +239,17 @@ export const api = {
     request<IndexerSearchResponse>(
       `/api/v1/modules/tv/releases/search?q=${encodeURIComponent(q)}` +
         (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // TV grabs (issue #29): push a release from the search into the module's
+  // acquisition-default download client, and read the series' grab history.
+  // Both admin-only under /api/v1/tv; the grab answers 400 not_grabbable
+  // for links no torrent client can take (NZB, comments pages) and 400
+  // no_default_client when no TV client is configured.
+  tvGrabRelease: (body: TvGrabRequest) =>
+    request<TvGrabDto>('/api/v1/tv/grabs', { method: 'POST', body: JSON.stringify(body) }),
+  tvSeriesGrabs: (seriesId: string) =>
+    request<TvGrabListResponse>(
+      `/api/v1/tv/grabs?seriesId=${encodeURIComponent(seriesId)}`,
     ),
   setSeriesMonitored: (id: string, monitored: boolean) =>
     request<{ seriesId: string; monitored: boolean }>(

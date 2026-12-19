@@ -419,6 +419,119 @@ describe('download-client torrent operations', () => {
     expect(args.paused).toBe(true);
   });
 
+  it('applies seed limits with a torrent-set follow-up in per-torrent mode (#29)', async () => {
+    const store = createFakeStore([seedRow()]);
+    const calls: Array<{ method: string; arguments: Record<string, unknown> }> = [];
+    const fetchImpl: HttpFetch = async (_url, init) => {
+      const envelope = JSON.parse(String(init?.body)) as {
+        method: string;
+        arguments: Record<string, unknown>;
+      };
+      calls.push(envelope);
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          result: 'success',
+          arguments:
+            envelope.method === 'torrent-add'
+              ? { 'torrent-added': { id: 1, name: 'Release', hashString: HASH } }
+              : {},
+        }),
+        text: async () => '{}',
+      } satisfies FetchResponse;
+    };
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+      fetchImpl,
+    });
+    const result = await service.addTorrent(store.rows[0]!.id, {
+      link: `magnet:?xt=urn:btih:${HASH}`,
+      seedRatioLimit: 2.5,
+      seedLimitMinutes: 300,
+    });
+    expect(result).toEqual({ id: HASH, name: 'Release', duplicate: false });
+    // torrent-add never carries the limits — the follow-up torrent-set
+    // does, with mode 1 (the per-torrent override in both enums).
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.method).toBe('torrent-set');
+    expect(calls[1]!.arguments).toEqual({
+      ids: [HASH],
+      seedRatioLimit: 2.5,
+      seedRatioMode: 1,
+      seedIdleLimit: 300,
+      seedIdleMode: 1,
+    });
+  });
+
+  it('sends no torrent-set follow-up without limits or on a duplicate add', async () => {
+    const store = createFakeStore([seedRow()]);
+    const methods: string[] = [];
+    const fetchImpl: HttpFetch = async (_url, init) => {
+      const envelope = JSON.parse(String(init?.body)) as { method: string };
+      methods.push(envelope.method);
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          result: 'success',
+          arguments: { 'torrent-duplicate': { id: 1, name: 'Release', hashString: HASH } },
+        }),
+        text: async () => '{}',
+      } satisfies FetchResponse;
+    };
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+      fetchImpl,
+    });
+    // A duplicate carries its own configuration: even with limits set, the
+    // add is the only call.
+    const duplicate = await service.addTorrent(store.rows[0]!.id, {
+      link: `magnet:?xt=urn:btih:${HASH}`,
+      seedRatioLimit: 2,
+    });
+    expect(duplicate.duplicate).toBe(true);
+    expect(methods).toEqual(['torrent-add']);
+    // No limits: no follow-up either.
+    methods.length = 0;
+    await service.addTorrent(store.rows[0]!.id, { link: `magnet:?xt=urn:btih:${HASH}` });
+    expect(methods).toEqual(['torrent-add']);
+  });
+
+  it('keeps the add outcome when the limit follow-up fails (best-effort)', async () => {
+    const store = createFakeStore([seedRow()]);
+    let calls = 0;
+    const fetchImpl: HttpFetch = async () => {
+      calls += 1;
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () =>
+          calls === 1
+            ? { result: 'success', arguments: { 'torrent-added': { id: 1, name: 'Release', hashString: HASH } } }
+            : { result: 'error' },
+        text: async () => '{}',
+      } satisfies FetchResponse;
+    };
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+      fetchImpl,
+    });
+    // The torrent is downloading — a failed limit-set never fails the add.
+    const result = await service.addTorrent(store.rows[0]!.id, {
+      link: `magnet:?xt=urn:btih:${HASH}`,
+      seedRatioLimit: 2,
+    });
+    expect(result).toEqual({ id: HASH, name: 'Release', duplicate: false });
+    expect(calls).toBe(2);
+  });
+
   it('rejects malformed links and torrent ids before any RPC', async () => {
     const store = createFakeStore([seedRow()]);
     const service = createDownloadClientService({

@@ -5,6 +5,7 @@ import type {
   RootFolderModule,
   TorrentDto,
 } from '@mediarr/shared';
+import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow } from '../root-folders/store.js';
 import type { FsOps } from './fsops.js';
 import type { DownloadImportDeps, DownloadImportSweepSummary } from './pipeline.js';
@@ -214,6 +215,38 @@ function rootFolder(moduleId: RootFolderModule, path: string): RootFolderRow {
   };
 }
 
+/** A second root folder for the same module — the override target (#29). */
+function secondRootFolder(moduleId: RootFolderModule, path: string): RootFolderRow {
+  return {
+    id: `rf2-${moduleId}`,
+    moduleId,
+    path,
+    // Later than rootFolder's creation date: the fallback rule picks the
+    // earliest, so a placed file here proves the override won.
+    createdAt: new Date('2026-06-01T00:00:00Z'),
+  };
+}
+
+function grabRow(overrides: Partial<DownloadGrabRow> & { id: string }): DownloadGrabRow {
+  return {
+    moduleId: 'tv',
+    seriesId: null,
+    title: `grab-${overrides.id}`,
+    downloadUrl: `magnet:?xt=urn:btih:${'0'.repeat(40)}`,
+    guid: null,
+    size: null,
+    seeders: null,
+    category: null,
+    clientId: 'c1',
+    torrentId: null,
+    status: 'sent',
+    reason: null,
+    rootFolderId: null,
+    createdAt: new Date('2026-12-18T00:00:00Z'),
+    ...overrides,
+  };
+}
+
 interface FakeClient {
   id: string;
   torrents: TorrentDto[];
@@ -229,6 +262,8 @@ interface HarnessOptions {
   namingFormats?: Partial<Record<RootFolderModule, string>>;
   /** Pre-existing tracking rows (the untracked filter's input). */
   tracked?: DownloadImportRow[];
+  /** Initial grab records (#29): the attribution input. */
+  grabs?: DownloadGrabRow[];
   insertFails?: boolean;
   syncFails?: boolean;
 }
@@ -299,11 +334,68 @@ function createHarness(options: HarnessOptions = {}) {
     },
   };
 
+  // The grab-store fake (#29): mirrors the real store's semantics — the
+  // latest grab per client+torrent wins, stamps only touch `sent` rows.
+  const grabs = [...(options.grabs ?? [])];
+  const grabStore: Pick<
+    DownloadGrabStore,
+    'listSentUnattributed' | 'stampTorrentIdByName' | 'findByTorrent' | 'stampStatusByTorrent'
+  > = {
+    async listSentUnattributed(clientId) {
+      return grabs
+        .filter(
+          (grab) =>
+            grab.clientId === clientId && grab.status === 'sent' && grab.torrentId === null,
+        )
+        .map(({ id, title }) => ({ id, title }));
+    },
+    async stampTorrentIdByName(clientId, title, torrentId) {
+      let changed = 0;
+      for (const grab of grabs) {
+        if (
+          grab.clientId === clientId &&
+          grab.title === title &&
+          grab.status === 'sent' &&
+          grab.torrentId === null
+        ) {
+          grab.torrentId = torrentId;
+          changed += 1;
+        }
+      }
+      return changed;
+    },
+    async findByTorrent(clientId, torrentId) {
+      const matches = grabs.filter(
+        (grab) => grab.clientId === clientId && grab.torrentId === torrentId,
+      );
+      if (matches.length === 0) {
+        return null;
+      }
+      return matches.reduce((latest, grab) => (grab.createdAt > latest.createdAt ? grab : latest));
+    },
+    async stampStatusByTorrent(clientId, torrentId, status, reason) {
+      let changed = 0;
+      for (const grab of grabs) {
+        if (
+          grab.clientId === clientId &&
+          grab.torrentId === torrentId &&
+          grab.status === 'sent'
+        ) {
+          grab.status = status;
+          grab.reason = reason;
+          changed += 1;
+        }
+      }
+      return changed;
+    },
+  };
+
   let syncCalls = 0;
   const deps: DownloadImportDeps = {
     clientService,
     importStore,
     settingsStore,
+    grabStore,
     rootFolderStore: {
       async list() {
         return rootFolders;
@@ -332,6 +424,7 @@ function createHarness(options: HarnessOptions = {}) {
     deps,
     logger,
     rows,
+    grabs,
     get syncCalls(): number {
       return syncCalls;
     },
@@ -902,5 +995,136 @@ describe('runDownloadImport — module coverage', () => {
     // skipped and counted — never guessed.
     expect(harness.fs.get('/library/Show/Season 01/random.mkv')).toBeUndefined();
     expect(harness.rows[0]).toMatchObject({ filesImported: 2, filesSkipped: 1 });
+  });
+});
+
+describe('runDownloadImport — grab attribution (#29)', () => {
+  function tvClientHarness(options: {
+    rootFolders: RootFolderRow[];
+    grabs?: DownloadGrabRow[];
+  }): ReturnType<typeof createHarness> {
+    return createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      ...options,
+    });
+  }
+
+  it('honors the grab root-folder override over the earliest-folder fallback', async () => {
+    const harness = tvClientHarness({
+      // The override folder is created later: the #32 fallback rule would
+      // pick '/library' — the override must win.
+      rootFolders: [rootFolder('tv', '/library'), secondRootFolder('tv', '/other')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1', rootFolderId: 'rf2-tv' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/other/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeUndefined();
+    // The sweep's verdict stamps the grab record.
+    expect(harness.grabs[0]).toMatchObject({ status: 'imported', reason: null });
+  });
+
+  it('falls back to the earliest folder when the override folder is gone', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library')],
+      // The set-null FK covers deletion; a stale id resolves the same way.
+      grabs: [grabRow({ id: 'g1', torrentId: 't1', rootFolderId: 'rf-deleted' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+  });
+
+  it('falls back when the override points at another module folder', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library'), rootFolder('movies', '/movies')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1', rootFolderId: 'rf-movies' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+    expect(harness.fs.get('/movies/Show/Season 01/Show - S01E02.mkv')).toBeUndefined();
+  });
+
+  it('backfills the torrent id by title so a .torrent add attributes to its grab', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library')],
+      // qBittorrent's .torrent add returns no id: the grab waits with a
+      // null torrentId until the sweep name-matches it against the client.
+      grabs: [grabRow({ id: 'g1', title: 'torrent-t1', torrentId: null })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.grabs[0]).toMatchObject({ torrentId: 't1', status: 'imported' });
+  });
+
+  it('stamps a failed import reason onto the grab', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1' })],
+    });
+    // An empty save path: the torrent fails with no_files.
+    harness.fs.addDir('/dl');
+
+    const summary = await harness.run();
+
+    expect(summary.failed).toBe(1);
+    expect(harness.grabs[0]).toMatchObject({ status: 'failed', reason: 'no_files' });
+  });
+
+  it('leaves the import intact when the attribution lookup fails', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.deps.grabStore.findByTorrent = async () => {
+      throw new Error('database down');
+    };
+
+    const summary = await harness.run();
+
+    // Attribution degrades to the fallback rule; the library outcome holds.
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', torrentId: 't1', code: 'internal_error' },
+      'Grab attribution lookup failed',
+    );
+  });
+
+  it('logs and continues when the verdict stamp fails', async () => {
+    const harness = tvClientHarness({
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.deps.grabStore.stampStatusByTorrent = async () => {
+      throw new Error('database down');
+    };
+
+    const summary = await harness.run();
+
+    // The import outcome is durably recorded regardless of the stamp.
+    expect(summary.imported).toBe(1);
+    expect(harness.rows[0]).toMatchObject({ status: 'imported' });
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', torrentId: 't1' },
+      'Grab status stamp failed',
+    );
   });
 });

@@ -1389,6 +1389,12 @@ export const TORRENT_ADD_REQUEST = z.object({
   category: z.string().trim().min(1).max(100).optional(),
   path: z.string().trim().min(1).max(1024).optional(),
   paused: z.boolean().optional(),
+  // Seed limits (#33 store-now/apply-at-grab, enforced by the grab slices):
+  // the grab service fills these from the client's stored limits. A client
+  // applies them per-torrent where its RPC supports it — see the client
+  // implementations for what Transmission and qBittorrent actually accept.
+  seedRatioLimit: z.number().finite().positive().optional(),
+  seedLimitMinutes: z.number().int().positive().optional(),
 });
 export type TorrentAddRequest = z.infer<typeof TORRENT_ADD_REQUEST>;
 
@@ -1485,6 +1491,67 @@ export const DOWNLOAD_IMPORT_LIST_RESPONSE = z.object({
   imports: z.array(DOWNLOAD_IMPORT_DTO),
 });
 export type DownloadImportListResponse = z.infer<typeof DOWNLOAD_IMPORT_LIST_RESPONSE>;
+
+/**
+ * Grab records (#29): a release pushed to a download client. The status
+ * lifecycle is the import pipeline's verdict stamped onto the grab —
+ * `sent` until the sweep processes the torrent, then `imported` or
+ * `failed` with the same static reason vocabulary as download imports.
+ */
+export const TV_GRAB_STATUS = z.enum(['sent', 'imported', 'failed']);
+export type TvGrabStatus = z.infer<typeof TV_GRAB_STATUS>;
+
+/**
+ * Grab request (#29): the release snapshot from an indexer search — search
+ * results are not persisted, so the grab carries what the search produced
+ * — plus the series it targets. `clientId` overrides the module's default
+ * client; `rootFolderId` overrides where the import sweep places the files
+ * (#32 deferred root-folder-at-grab-time to the grab pipelines); both are
+ * optional.
+ */
+export const TV_GRAB_REQUEST = z.object({
+  title: z.string().trim().min(1).max(500),
+  downloadUrl: z.string().trim().min(1).max(8192),
+  guid: z.string().trim().min(1).max(500).nullable().optional(),
+  size: z.number().int().nonnegative().nullable().optional(),
+  seeders: z.number().int().nonnegative().nullable().optional(),
+  /** The release's Torznab/Newznab category id, when the feed carried one. */
+  category: z.number().int().nonnegative().nullable().optional(),
+  seriesId: z.string().uuid(),
+  rootFolderId: z.string().uuid().nullable().optional(),
+  clientId: z.string().uuid().optional(),
+});
+export type TvGrabRequest = z.infer<typeof TV_GRAB_REQUEST>;
+
+/**
+ * One grab (#29). `clientName` is joined server-side so the history
+ * surface never needs the client list; `torrentId` is null until the
+ * client reports the torrent's identity (qBittorrent .torrent adds return
+ * no id up front).
+ */
+export const TV_GRAB_DTO = z.object({
+  id: z.string(),
+  seriesId: z.string(),
+  title: z.string(),
+  downloadUrl: z.string(),
+  guid: z.string().nullable(),
+  size: z.number().nullable(),
+  seeders: z.number().nullable(),
+  category: z.number().nullable(),
+  clientId: z.string(),
+  clientName: z.string(),
+  torrentId: z.string().nullable(),
+  status: TV_GRAB_STATUS,
+  reason: DOWNLOAD_IMPORT_REASON.nullable(),
+  rootFolderId: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type TvGrabDto = z.infer<typeof TV_GRAB_DTO>;
+
+export const TV_GRAB_LIST_RESPONSE = z.object({
+  grabs: z.array(TV_GRAB_DTO),
+});
+export type TvGrabListResponse = z.infer<typeof TV_GRAB_LIST_RESPONSE>;
 
 /**
  * Search fan-out outcome: merged, deduplicated releases plus per-indexer

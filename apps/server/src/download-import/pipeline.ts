@@ -2,6 +2,7 @@ import type { DownloadImportMode, DownloadImportSettings, RootFolderModule, Torr
 import { parseBookFormat } from '@mediarr/module-books';
 import { parseMusicQuality } from '@mediarr/module-music';
 import type { DownloadClientService } from '../download-clients/service.js';
+import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow, RootFolderStore } from '../root-folders/store.js';
 import type { Logger } from '../lib/logger.js';
 import { classifyCategory } from './categories.js';
@@ -20,6 +21,11 @@ import type { DownloadImportStore } from './store.js';
  * static reasons and are reported, never silently dropped. On ≥1 placed
  * file the sweep enqueues a module.sync job so the library catches up as
  * soon as the media server has scanned.
+ *
+ * Grab attribution (#29): a torrent the grab pipeline pushed carries its
+ * grab record — the record's root-folder override steers placement when
+ * it still applies, and the sweep stamps the record with its verdict so
+ * the wanted-episode sweep's dedupe reflects reality.
  */
 
 /**
@@ -69,6 +75,14 @@ export interface DownloadImportDeps {
   fsOps: FsOps;
   /** Enqueues a module.sync sweep after successful placements. */
   enqueueModuleSync: () => Promise<string>;
+  /**
+   * Grab records (#29): the sweep reads the root-folder override a grab
+   * recorded for the torrent and stamps the grab with its verdict.
+   */
+  grabStore: Pick<
+    DownloadGrabStore,
+    'listSentUnattributed' | 'stampTorrentIdByName' | 'findByTorrent' | 'stampStatusByTorrent'
+  >;
 }
 
 export type DownloadImportLogger = Pick<Logger, 'warn' | 'error'>;
@@ -157,10 +171,9 @@ async function walkMediaFiles(
 }
 
 /**
- * Picks the module's root folder: the earliest-created row, id as
- * tie-break — deterministic while no per-grab selection concept exists
- * (#32); root-folder choice at grab time belongs to the grab pipelines
- * (#29 and friends).
+ * The fallback root-folder rule (#32): the earliest-created row, id as
+ * tie-break — deterministic. A grab's recorded override is checked first
+ * by resolveRootFolder.
  */
 function pickRootFolder(
   rows: RootFolderRow[],
@@ -180,6 +193,26 @@ function pickRootFolder(
     }
   }
   return best;
+}
+
+/**
+ * Resolves the placement root folder (#29): a grab's recorded override
+ * wins when the folder still exists and matches the torrent's module —
+ * the set-null FK covers deletion, the module check covers a row that no
+ * longer fits. Otherwise the #32 fallback rule applies.
+ */
+function resolveRootFolder(
+  rows: RootFolderRow[],
+  moduleId: RootFolderModule,
+  grab: DownloadGrabRow | null,
+): RootFolderRow | null {
+  if (grab !== null && grab.rootFolderId !== null) {
+    const override = rows.find((row) => row.id === grab.rootFolderId);
+    if (override !== undefined && override.moduleId === moduleId) {
+      return override;
+    }
+  }
+  return pickRootFolder(rows, moduleId);
 }
 
 async function placeFile(
@@ -208,6 +241,7 @@ async function importTorrent(
   clientId: string,
   torrent: TorrentDto,
   context: TorrentImportContext,
+  grab: DownloadGrabRow | null,
 ): Promise<TorrentOutcome> {
   const classification = classifyCategory(torrent.category);
   if (classification.kind === 'unclassified') {
@@ -229,7 +263,7 @@ async function importTorrent(
       filesSkipped: 0,
     };
   }
-  const rootFolder = pickRootFolder(context.rootFolders, moduleId);
+  const rootFolder = resolveRootFolder(context.rootFolders, moduleId, grab);
   if (rootFolder === null) {
     return {
       status: 'failed',
@@ -371,15 +405,43 @@ export async function runDownloadImport(
       );
       continue;
     }
+    // Sent grabs without a torrent id (#29): the name-match candidates
+    // for this client's torrents — a .torrent add through qBittorrent
+    // returns no id, so the record is backfilled by title before
+    // attribution can read it. A failure degrades attribution, never the
+    // sweep.
+    let unattributed: Array<{ id: string; title: string }> = [];
+    try {
+      unattributed = await deps.grabStore.listSentUnattributed(client.id);
+    } catch {
+      logger.warn({ clientId: client.id }, 'Grab attribution list failed');
+    }
     const tracked = await deps.importStore.existingTorrentIds(client.id);
     for (const torrent of torrents) {
       if (tracked.has(torrent.id) || !isCompleted(torrent)) {
         continue;
       }
       summary.checked += 1;
+      // Attribution (#29): best-effort enrichment — when the lookup
+      // fails, the torrent imports with the fallback root folder and the
+      // record goes unstamped; the library outcome is what matters.
+      let grab: DownloadGrabRow | null = null;
+      try {
+        for (const row of unattributed) {
+          if (row.title === torrent.name) {
+            await deps.grabStore.stampTorrentIdByName(client.id, row.title, torrent.id);
+          }
+        }
+        grab = await deps.grabStore.findByTorrent(client.id, torrent.id);
+      } catch (error) {
+        logger.warn(
+          { clientId: client.id, torrentId: torrent.id, code: rpcErrorCode(error) },
+          'Grab attribution lookup failed',
+        );
+      }
       let outcome: TorrentOutcome;
       try {
-        outcome = await importTorrent(client.id, torrent, context);
+        outcome = await importTorrent(client.id, torrent, context, grab);
       } catch (error) {
         // A safety net: importTorrent reports its own IO failures, so
         // reaching here means an unexpected fault. Record it (never
@@ -421,6 +483,23 @@ export async function runDownloadImport(
       }
       summary.filesImported += outcome.filesImported;
       summary.filesSkipped += outcome.filesSkipped;
+      // The sweep's verdict stamps the grab record (#29): idempotent
+      // (already-stamped rows are left alone) and a no-op when the
+      // torrent wasn't grabbed. A failed stamp is logged, never fatal —
+      // the import outcome is durably recorded above.
+      try {
+        await deps.grabStore.stampStatusByTorrent(
+          client.id,
+          torrent.id,
+          outcome.status === 'imported' ? 'imported' : 'failed',
+          outcome.reason,
+        );
+      } catch {
+        logger.warn(
+          { clientId: client.id, torrentId: torrent.id },
+          'Grab status stamp failed',
+        );
+      }
     }
   }
 
