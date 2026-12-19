@@ -13,6 +13,7 @@ import {
   type TvQuality,
 } from '@mediarr/shared';
 import {
+  DOWNLOAD_CLIENT_TYPE_LABEL,
   addQuality,
   apiErrorText,
   bookAddQuality,
@@ -22,6 +23,12 @@ import {
   bookQualityKey,
   bookQualityProfileErrorText,
   bookRemoveQuality,
+  downloadClientErrorText,
+  downloadClientHealthText,
+  downloadClientProbeMessageText,
+  downloadClientTestResultText,
+  downloadDefaultsErrorText,
+  downloadImportSettingsErrorText,
   episodeNamingErrorText,
   filenameAttributionErrorText,
   healthText,
@@ -614,5 +621,66 @@ describe('books quality allow-list editing helpers (issue #46)', () => {
     expect(bookMoveQuality([epub, mobi], 1, -1)).toEqual([mobi, epub]);
     expect(bookMoveQuality([epub, mobi], 0, -1)).toEqual([epub, mobi]);
     expect(bookMoveQuality([epub, mobi], 1, 1)).toEqual([epub, mobi]);
+  });
+});
+
+describe('download-client settings helpers (issue #33)', () => {
+  it('labels the client types', () => {
+    expect(DOWNLOAD_CLIENT_TYPE_LABEL).toEqual({
+      transmission: 'Transmission',
+      qbittorrent: 'qBittorrent',
+    });
+  });
+
+  it('maps the download-client probe codes', () => {
+    expect(downloadClientProbeMessageText('rpc_error')).toContain('rejected the request');
+    // The shared network codes delegate to the media-server mapper.
+    expect(downloadClientProbeMessageText('unreachable')).toContain('Could not reach');
+    expect(downloadClientProbeMessageText('timeout')).toContain('did not respond in time');
+    expect(downloadClientProbeMessageText('unexpected_status_503')).toContain('503');
+    expect(downloadClientProbeMessageText(undefined)).toBe('Connection failed.');
+  });
+
+  it('renders probe and health outcomes', () => {
+    expect(downloadClientTestResultText({ ok: true, version: '4.0.6' })).toBe(
+      'Connected — 4.0.6',
+    );
+    expect(downloadClientTestResultText({ ok: true })).toBe('Connected');
+    expect(downloadClientTestResultText({ ok: false, message: 'unauthorized' })).toContain(
+      'not valid',
+    );
+    expect(
+      downloadClientHealthText({ ok: true, version: 'v5.0.2', checkedAt: '2026-12-18T00:00:00Z' }),
+    ).toContain('Healthy — v5.0.2');
+    expect(downloadClientHealthText({ ok: true, checkedAt: '2026-12-18T00:00:00Z' })).toContain(
+      'Healthy',
+    );
+    expect(
+      downloadClientHealthText({ ok: false, message: 'timeout', checkedAt: '2026-12-18T00:00:00Z' }),
+    ).toContain('Unhealthy');
+  });
+
+  it('maps the download-client API codes', () => {
+    expect(downloadClientErrorText(apiError(400, 'credential_required'))).toContain(
+      'both required',
+    );
+    expect(downloadClientErrorText(apiError(503, 'credential_key_required'))).toContain(
+      'CREDENTIAL_KEY',
+    );
+    expect(downloadClientErrorText(apiError(404, 'not_found'))).toContain('no longer exists');
+    expect(downloadClientErrorText(apiError(400, 'invalid_request'))).toContain('plain http(s)');
+    expect(downloadClientErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+    expect(downloadClientErrorText('nope')).toBe('Something went wrong.');
+  });
+
+  it('maps the acquisition-defaults API codes', () => {
+    expect(downloadDefaultsErrorText(apiError(400, 'not_found'))).toContain('no longer exists');
+    expect(downloadDefaultsErrorText(apiError(400, 'invalid_request'))).toContain('sonarr');
+    expect(downloadDefaultsErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
+  });
+
+  it('maps the download-import settings API codes', () => {
+    expect(downloadImportSettingsErrorText(apiError(400, 'invalid_request'))).toContain('0644');
+    expect(downloadImportSettingsErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
   });
 });

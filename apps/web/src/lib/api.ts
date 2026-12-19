@@ -10,6 +10,13 @@ import type {
   ChangePasswordRequest,
   ChangeRoleRequest,
   CreateUserRequest,
+  DownloadAcquisitionDefaults,
+  DownloadAcquisitionDefaultsRequest,
+  DownloadClientDto,
+  DownloadClientRequest,
+  DownloadClientTestResult,
+  DownloadImportSettings,
+  DownloadImportSettingsRequest,
   EpisodeNamingDto,
   EpisodeNamingPreviewDto,
   HealthResponse,
@@ -155,6 +162,49 @@ export const api = {
   // The probe result is persisted server-side as the row's health.
   testIndexer: (id: string) =>
     request<IndexerTestResult>(`/api/v1/indexers/${id}/test`, { method: 'POST' }),
+  // Download-client management (M10, issue #33): admin-only torrent-client
+  // configuration. Passwords are write-only — the DTO never carries one, and
+  // an update that omits the pair keeps the stored credential. Probe results
+  // are persisted server-side as the row's health.
+  downloadClients: () => request<DownloadClientDto[]>('/api/v1/download-clients'),
+  createDownloadClient: (body: DownloadClientRequest) =>
+    request<DownloadClientDto>('/api/v1/download-clients', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateDownloadClient: (id: string, body: DownloadClientRequest) =>
+    request<DownloadClientDto>(`/api/v1/download-clients/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteDownloadClient: (id: string) =>
+    request<void>(`/api/v1/download-clients/${id}`, { method: 'DELETE' }),
+  testDownloadClient: (id: string) =>
+    request<DownloadClientTestResult>(`/api/v1/download-clients/${id}/test`, { method: 'POST' }),
+  // Tests an unsaved configuration without persisting anything.
+  testDownloadClientConfig: (body: DownloadClientRequest) =>
+    request<DownloadClientTestResult>('/api/v1/download-clients/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  // Acquisition defaults (issue #33): the per-module default download client
+  // and category. GET returns the effective settings (unset categories read
+  // as their module id); PUT is partial — null clears.
+  downloadClientDefaults: () =>
+    request<DownloadAcquisitionDefaults>('/api/v1/download-clients/defaults'),
+  setDownloadClientDefaults: (body: DownloadAcquisitionDefaultsRequest) =>
+    request<DownloadAcquisitionDefaults>('/api/v1/download-clients/defaults', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  // Download-import settings (issue #32; the UI lands with #33).
+  downloadImportSettings: () =>
+    request<DownloadImportSettings>('/api/v1/download-imports/settings'),
+  setDownloadImportSettings: (body: DownloadImportSettingsRequest) =>
+    request<DownloadImportSettings>('/api/v1/download-imports/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   // Sync triggers answer 202 with the job that will run; repeated triggers
   // for the same target deduplicate server-side via BullMQ jobIds.
   triggerLibrarySync: (id: string) =>

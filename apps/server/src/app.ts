@@ -27,6 +27,7 @@ import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createDownloadClientStore } from './download-clients/store.js';
 import { createDownloadClientService } from './download-clients/service.js';
+import { createDownloadDefaultsStore } from './download-clients/settings.js';
 import { downloadClientRoutes } from './download-clients/routes.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
@@ -276,6 +277,7 @@ export function createApp(deps: AppDeps): Express {
       service: createDownloadClientService({
         store: createDownloadClientStore(deps.db),
         credentialKey: deps.config.credentialKey,
+        defaultsStore: createDownloadDefaultsStore(deps.db),
       }),
     }),
   );

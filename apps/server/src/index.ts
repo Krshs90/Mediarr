@@ -59,6 +59,10 @@ import {
   INDEXER_HEALTH_INTERVAL_MS,
   runIndexerHealthCheck,
 } from './jobs/indexer-health.js';
+import {
+  DOWNLOAD_CLIENT_HEALTH_INTERVAL_MS,
+  runDownloadClientHealthCheck,
+} from './jobs/download-client-health.js';
 import { LIBRARY_SYNC_INTERVAL_MS, runLibrarySync } from './jobs/library-sync.js';
 import {
   DOWNLOAD_IMPORT_INTERVAL_MS,
@@ -70,6 +74,7 @@ import { createDownloadImportSettingsStore } from './download-import/settings.js
 import { createFsOps } from './download-import/fsops.js';
 import { createDownloadClientStore } from './download-clients/store.js';
 import { createDownloadClientService } from './download-clients/service.js';
+import { createDownloadDefaultsStore } from './download-clients/settings.js';
 import { createRootFolderStore } from './root-folders/store.js';
 import { createEpisodeNamingStore } from './episode-naming/store.js';
 import { createMovieNamingStore } from './movie-naming/store.js';
@@ -149,11 +154,15 @@ async function main(): Promise<void> {
   const movieNamingStore = createMovieNamingStore(db);
   const musicNamingStore = createMusicNamingStore(db);
   const bookNamingStore = createBookNamingStore(db);
+  // One download-client service instance backs the import sweep and the
+  // health sweep (#33); the admin API builds its own in app.ts.
+  const downloadClientService = createDownloadClientService({
+    store: createDownloadClientStore(db),
+    credentialKey: config.credentialKey,
+    defaultsStore: createDownloadDefaultsStore(db),
+  });
   const downloadImportDeps: DownloadImportDeps = {
-    clientService: createDownloadClientService({
-      store: createDownloadClientStore(db),
-      credentialKey: config.credentialKey,
-    }),
+    clientService: downloadClientService,
     importStore: createDownloadImportStore(db),
     settingsStore: createDownloadImportSettingsStore(db),
     rootFolderStore: createRootFolderStore(db),
@@ -181,6 +190,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.indexerHealth]: async () => {
       const sweep = await runIndexerHealthCheck(indexerHealthService, logger);
       logger.info(sweep, 'Indexer health sweep completed');
+    },
+    [JOB_NAMES.downloadClientHealth]: async () => {
+      const sweep = await runDownloadClientHealthCheck(downloadClientService, logger);
+      logger.info(sweep, 'Download client health sweep completed');
     },
     [JOB_NAMES.downloadImport]: async () => {
       const summary = await runDownloadImportSweep(downloadImportDeps, logger);
@@ -259,6 +272,17 @@ async function main(): Promise<void> {
     { every: INDEXER_HEALTH_INTERVAL_MS },
     {
       name: JOB_NAMES.indexerHealth,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
+  // Download-client health sweep (#33 — the sweep #30 deferred): same
+  // cadence and posture; manual trigger: POST /download-clients/:id/test.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.downloadClientHealth,
+    { every: DOWNLOAD_CLIENT_HEALTH_INTERVAL_MS },
+    {
+      name: JOB_NAMES.downloadClientHealth,
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },

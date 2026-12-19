@@ -19,6 +19,9 @@ export interface DownloadClientRow {
   createdAt: Date;
   /** Last health-check outcome (jsonb); validated against DOWNLOAD_CLIENT_HEALTH on read. */
   health: unknown;
+  /** Seed limits applied at add time (#33); null = no limit. */
+  seedRatioLimit: number | null;
+  seedLimitMinutes: number | null;
 }
 
 export interface DownloadClientStore {
@@ -30,6 +33,8 @@ export interface DownloadClientStore {
     url: string;
     username: string | null;
     password: string | null;
+    seedRatioLimit: number | null;
+    seedLimitMinutes: number | null;
   }): Promise<DownloadClientRow>;
   update(
     id: string,
@@ -39,6 +44,8 @@ export interface DownloadClientStore {
       url?: string;
       username?: string | null;
       password?: string | null;
+      seedRatioLimit?: number | null;
+      seedLimitMinutes?: number | null;
     },
   ): Promise<DownloadClientRow | null>;
   remove(id: string): Promise<boolean>;

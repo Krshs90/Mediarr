@@ -5,6 +5,7 @@ import {
   index,
   integer,
   jsonb,
+  real,
   text,
   timestamp,
   unique,
@@ -544,6 +545,11 @@ export const downloadClients = pgTable('download_clients', {
   // Last health-check outcome (DOWNLOAD_CLIENT_HEALTH shape from
   // @mediarr/shared), null until the first check runs.
   health: jsonb('health'),
+  // Seed limits applied when a grab adds this client's torrents (#33);
+  // null = no limit. Enforcement ships with the grab slices — the clients
+  // differ in what they can apply per torrent.
+  seedRatioLimit: real('seed_ratio_limit'),
+  seedLimitMinutes: integer('seed_limit_minutes'),
 });
 
 // Download import tracking (M10, issue #32): one row per processed

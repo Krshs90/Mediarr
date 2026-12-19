@@ -16,6 +16,9 @@ import {
 import type {
   BookNamingFormatParse,
   BookQuality,
+  DownloadClientHealth,
+  DownloadClientTestResult,
+  DownloadClientType,
   EpisodeNamingFormatParse,
   IndexerHealth,
   IndexerProtocol,
@@ -256,6 +259,98 @@ export function parseIndexerCategories(input: string): IndexerCategoriesParse {
 /** Short label for an indexer's category restriction on a list row. */
 export function indexerCategoriesText(categories: number[]): string {
   return categories.length === 0 ? 'All categories' : `Categories: ${categories.join(', ')}`;
+}
+
+export const DOWNLOAD_CLIENT_TYPE_LABEL: Record<DownloadClientType, string> = {
+  transmission: 'Transmission',
+  qbittorrent: 'qBittorrent',
+};
+
+/**
+ * Maps the download-client probe codes (#30/#31) to user-facing text. The
+ * shared network codes delegate to the media-server probe mapper; rpc_error
+ * means the client answered but rejected the request.
+ */
+export function downloadClientProbeMessageText(message: string | undefined): string {
+  switch (message) {
+    case 'rpc_error':
+      return 'The client accepted the connection but rejected the request — check its configuration.';
+    default:
+      return probeMessageText(message);
+  }
+}
+
+/** User-facing text for a manual probe outcome (POST /download-clients/:id/test). */
+export function downloadClientTestResultText(result: DownloadClientTestResult): string {
+  if (result.ok) {
+    return result.version !== undefined ? `Connected — ${result.version}` : 'Connected';
+  }
+  return downloadClientProbeMessageText(result.message);
+}
+
+/** User-facing text for the persisted health outcome shown on each row. */
+export function downloadClientHealthText(health: DownloadClientHealth): string {
+  if (!health.ok) {
+    return `Unhealthy — ${downloadClientProbeMessageText(health.message)}`;
+  }
+  const when = new Date(health.checkedAt).toLocaleString();
+  return health.version !== undefined
+    ? `Healthy — ${health.version} · checked ${when}`
+    : `Healthy · checked ${when}`;
+}
+
+/** Maps the static download-client API codes to user-facing text (#33). */
+export function downloadClientErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'credential_required':
+        return 'A username and password are both required — or neither.';
+      case 'credential_key_required':
+        return 'Mediarr has no CREDENTIAL_KEY configured, so credentials cannot be stored.';
+      case 'not_found':
+        return 'That download client no longer exists.';
+      case 'invalid_request':
+        return 'Check the inputs — the URL must be a plain http(s) address, and names are 1-100 characters.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/**
+ * Maps the acquisition-defaults API codes (#33). A not_found here means the
+ * chosen default client no longer exists; invalid_request covers a category
+ * that does not classify to its own module.
+ */
+export function downloadDefaultsErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'not_found':
+        return 'That default download client no longer exists — pick another or clear it.';
+      case 'invalid_request':
+        return 'Check the defaults — a category must classify to its own module (the module ids and their app-name aliases: tv, sonarr, movies, radarr, music, lidarr, books, readarr).';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/** Maps the download-import settings API codes (#33). */
+export function downloadImportSettingsErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'invalid_request':
+        return 'Check the settings — the placement mode must be hardlink or move, and the file mode a 3-4 digit octal permission like 0644.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
 }
 
 /** Maps the static quality-profile API codes to user-facing text (issue #112). */

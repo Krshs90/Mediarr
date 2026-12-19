@@ -9,6 +9,14 @@ import type { HttpFetch } from '../media-servers/clients.js';
 import { createDownloadClientService } from './service.js';
 import { downloadClientRoutes } from './routes.js';
 import type { DownloadClientRow, DownloadClientStore } from './store.js';
+import type { DownloadAcquisitionDefaults } from '@mediarr/shared';
+import {
+  DOWNLOAD_DEFAULT_CLIENT_KEY_PREFIX,
+  categoryKey,
+  defaultCategoryFor,
+  defaultClientKey,
+  type DownloadDefaultsStore,
+} from './settings.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
 const SECRET = '***';
@@ -42,6 +50,8 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
         password: row.password,
         createdAt: new Date('2026-12-18T00:00:00Z'),
         health: null,
+        seedRatioLimit: row.seedRatioLimit,
+        seedLimitMinutes: row.seedLimitMinutes,
       };
       rows.push(created);
       return { ...created };
@@ -54,6 +64,8 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
       if (patch.url !== undefined) row.url = patch.url;
       if (patch.username !== undefined) row.username = patch.username;
       if (patch.password !== undefined) row.password = patch.password;
+      if (patch.seedRatioLimit !== undefined) row.seedRatioLimit = patch.seedRatioLimit;
+      if (patch.seedLimitMinutes !== undefined) row.seedLimitMinutes = patch.seedLimitMinutes;
       return { ...row };
     },
     async remove(id) {
@@ -79,7 +91,54 @@ function seedRow(overrides: Partial<DownloadClientRow> = {}): DownloadClientRow 
     password: null,
     createdAt: new Date('2026-12-18T00:00:00Z'),
     health: null,
+    seedRatioLimit: null,
+    seedLimitMinutes: null,
     ...overrides,
+  };
+}
+
+/** In-memory stand-in for the settings-table acquisition-defaults store. */
+function createFakeDefaultsStore(): DownloadDefaultsStore {
+  const rows = new Map<string, string>();
+  return {
+    async getDefaults(): Promise<DownloadAcquisitionDefaults> {
+      const defaultClients: DownloadAcquisitionDefaults['defaultClients'] = {
+        tv: rows.get(defaultClientKey('tv')) ?? null,
+        movies: rows.get(defaultClientKey('movies')) ?? null,
+        music: rows.get(defaultClientKey('music')) ?? null,
+        books: rows.get(defaultClientKey('books')) ?? null,
+      };
+      const categories: DownloadAcquisitionDefaults['categories'] = {
+        tv: rows.get(categoryKey('tv')) ?? defaultCategoryFor('tv'),
+        movies: rows.get(categoryKey('movies')) ?? defaultCategoryFor('movies'),
+        music: rows.get(categoryKey('music')) ?? defaultCategoryFor('music'),
+        books: rows.get(categoryKey('books')) ?? defaultCategoryFor('books'),
+      };
+      return { defaultClients, categories };
+    },
+    async setDefaultClient(moduleId, clientId) {
+      const key = defaultClientKey(moduleId);
+      if (clientId === null) {
+        rows.delete(key);
+      } else {
+        rows.set(key, clientId);
+      }
+    },
+    async setCategory(moduleId, category) {
+      const key = categoryKey(moduleId);
+      if (category === null) {
+        rows.delete(key);
+      } else {
+        rows.set(key, category);
+      }
+    },
+    async clearClientReferences(clientId) {
+      for (const [key, value] of [...rows]) {
+        if (key.startsWith(DOWNLOAD_DEFAULT_CLIENT_KEY_PREFIX) && value === clientId) {
+          rows.delete(key);
+        }
+      }
+    },
   };
 }
 
@@ -94,7 +153,12 @@ const rpcOk: HttpFetch = async () => ({
 const servers: Server[] = [];
 
 async function mount(store: DownloadClientStore, fetchImpl: HttpFetch = rpcOk): Promise<string> {
-  const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+  const service = createDownloadClientService({
+    store,
+    credentialKey: TEST_KEY,
+    defaultsStore: createFakeDefaultsStore(),
+    fetchImpl,
+  });
   const app = express();
   app.use(express.json());
   app.use('/download-clients', downloadClientRoutes({ service }));
@@ -323,5 +387,109 @@ describe('download-client torrent routes', () => {
     const res = await fetch(`${base}/download-clients/${store.rows[0]!.id}/torrents`);
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: 'unreachable' });
+  });
+});
+
+describe('download-client defaults + seed routes (#33)', () => {
+  it('round-trips seed limits through create, list and update', async () => {
+    const store = createFakeStore();
+    const base = await mount(store);
+    const created = await fetch(`${base}/download-clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, seedRatioLimit: 2.5, seedLimitMinutes: 300 }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as Record<string, unknown>;
+    expect(createdBody.seedRatioLimit).toBe(2.5);
+    expect(createdBody.seedLimitMinutes).toBe(300);
+
+    const listed = (await (await fetch(`${base}/download-clients`)).json()) as Array<
+      Record<string, unknown>
+    >;
+    expect(listed[0]!.seedRatioLimit).toBe(2.5);
+    expect(listed[0]!.seedLimitMinutes).toBe(300);
+
+    // Omitted fields keep the stored limits; null clears them.
+    const kept = await fetch(`${base}/download-clients/${createdBody.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, name: 'Renamed' }),
+    });
+    expect(((await kept.json()) as Record<string, unknown>).seedRatioLimit).toBe(2.5);
+    const cleared = await fetch(`${base}/download-clients/${createdBody.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, seedRatioLimit: null, seedLimitMinutes: null }),
+    });
+    const clearedBody = (await cleared.json()) as Record<string, unknown>;
+    expect(clearedBody.seedRatioLimit).toBeNull();
+    expect(clearedBody.seedLimitMinutes).toBeNull();
+  });
+
+  it('reads effective acquisition defaults', async () => {
+    const base = await mount(createFakeStore());
+    const res = await fetch(`${base}/download-clients/defaults`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      defaultClients: { tv: null, movies: null, music: null, books: null },
+      categories: { tv: 'tv', movies: 'movies', music: 'music', books: 'books' },
+    });
+  });
+
+  it('PUT /defaults is not captured by the client-update route', async () => {
+    // If route ordering regressed, PUT /defaults would hit PUT /:id with
+    // id 'defaults' and fail DOWNLOAD_CLIENT_REQUEST parsing with 400.
+    const store = createFakeStore([seedRow()]);
+    const base = await mount(store);
+    const res = await fetch(`${base}/download-clients/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ categories: { tv: 'sonarr' } }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { categories: { tv: string } }).categories.tv).toBe('sonarr');
+    // The client row is untouched — the update route never saw the id.
+    expect(store.rows[0]!.name).toBe('Home Transmission');
+  });
+
+  it('validates defaults bodies with the shared codes', async () => {
+    const store = createFakeStore([seedRow()]);
+    const base = await mount(store);
+    const id = store.rows[0]!.id;
+
+    const set = await fetch(`${base}/download-clients/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultClients: { tv: id } }),
+    });
+    expect(set.status).toBe(200);
+    expect(
+      ((await set.json()) as { defaultClients: { tv: string | null } }).defaultClients.tv,
+    ).toBe(id);
+
+    const unknownClient = await fetch(`${base}/download-clients/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultClients: { tv: randomUUID() } }),
+    });
+    expect(unknownClient.status).toBe(400);
+    expect(await unknownClient.json()).toEqual({ error: 'not_found' });
+
+    const badCategory = await fetch(`${base}/download-clients/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ categories: { tv: 'movies' } }),
+    });
+    expect(badCategory.status).toBe(400);
+    expect(await badCategory.json()).toEqual({ error: 'invalid_request' });
+
+    const badBody = await fetch(`${base}/download-clients/defaults`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultClients: { tv: 42 } }),
+    });
+    expect(badBody.status).toBe(400);
+    expect(await badBody.json()).toEqual({ error: 'invalid_request' });
   });
 });

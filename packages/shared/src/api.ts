@@ -1255,6 +1255,15 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
   createdAt: z.string(),
   /** Last health-check outcome, or null when never checked. */
   health: DOWNLOAD_CLIENT_HEALTH.nullable(),
+  /**
+   * Seed limits stored for this client (#33): null = no limit. Enforcement
+   * ships with the grab slices that add torrents — the clients differ in
+   * what they can apply per torrent (qBittorrent's Web API has no
+   * per-torrent limit at all).
+   */
+  seedRatioLimit: z.number().nullable(),
+  /** Maximum seeding time in minutes (#33); null = no limit. */
+  seedLimitMinutes: z.number().nullable(),
 });
 export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
 
@@ -1271,8 +1280,66 @@ export const DOWNLOAD_CLIENT_REQUEST = z.object({
   url: z.url(),
   username: z.string().trim().min(1).max(100).optional(),
   password: z.string().min(1).max(1024).optional(),
+  // Seed limits (#33). On update: omitted keeps the stored value, null
+  // clears it. Both are optional everywhere — a client without limits is
+  // the common case.
+  seedRatioLimit: z.number().finite().positive().nullable().optional(),
+  seedLimitMinutes: z.number().int().positive().nullable().optional(),
 });
 export type DownloadClientRequest = z.infer<typeof DOWNLOAD_CLIENT_REQUEST>;
+
+/**
+ * Acquisition defaults (#33): which download client each module grabs
+ * through by default, and the category grabs tag torrents with. Stored in
+ * the settings table under download.default-client.<module> /
+ * download.category.<module>. The GET view is the EFFECTIVE settings: an
+ * unset category reads as its module id (the default — it classifies back
+ * to the module in the import pipeline's map, #32), and an unset default
+ * client reads as null ("pick one at grab time").
+ */
+export const DOWNLOAD_ACQUISITION_DEFAULTS = z.object({
+  defaultClients: z.object({
+    tv: z.string().nullable(),
+    movies: z.string().nullable(),
+    music: z.string().nullable(),
+    books: z.string().nullable(),
+  }),
+  categories: z.object({
+    tv: z.string(),
+    movies: z.string(),
+    music: z.string(),
+    books: z.string(),
+  }),
+});
+export type DownloadAcquisitionDefaults = z.infer<typeof DOWNLOAD_ACQUISITION_DEFAULTS>;
+
+/**
+ * Partial update: an omitted module keeps its stored value. A null default
+ * client clears it; a null category restores the module-id default. A
+ * default client must name an existing client, and a category must classify
+ * to its OWN module (#32's map) — so every grab stays importable.
+ */
+export const DOWNLOAD_ACQUISITION_DEFAULTS_REQUEST = z.object({
+  defaultClients: z
+    .object({
+      tv: z.string().nullable().optional(),
+      movies: z.string().nullable().optional(),
+      music: z.string().nullable().optional(),
+      books: z.string().nullable().optional(),
+    })
+    .optional(),
+  categories: z
+    .object({
+      tv: z.string().nullable().optional(),
+      movies: z.string().nullable().optional(),
+      music: z.string().nullable().optional(),
+      books: z.string().nullable().optional(),
+    })
+    .optional(),
+});
+export type DownloadAcquisitionDefaultsRequest = z.infer<
+  typeof DOWNLOAD_ACQUISITION_DEFAULTS_REQUEST
+>;
 
 /**
  * Normalized torrent state across download clients — Transmission reports
