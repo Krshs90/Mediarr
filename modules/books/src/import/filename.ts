@@ -33,6 +33,15 @@ export interface BookPathParse {
   author: string | null;
   /** Year from the book directory's trailing "(YYYY)"; null when absent. */
   bookYear: number | null;
+  /**
+   * Title from the filename (#32 download import): the title group of the
+   * two-token "<author> - <title>" shape, falling back to the book
+   * directory's name with the year suffix removed. Null when neither
+   * carries one — the download import renders the placeholder empty in
+   * that case. The import engine never uses this field; it attributes
+   * titles from server-reported data (#175).
+   */
+  title: string | null;
 }
 
 /**
@@ -132,10 +141,12 @@ export function parseBookPath(path: string): BookPathParse {
 
   let author: string | null = null;
   let bookYear: number | null = null;
+  let title: string | null = null;
 
   const twoToken = TWO_TOKEN_PATTERN.exec(fileName);
   if (twoToken !== null && twoToken.groups !== undefined) {
     author = trimToNull(twoToken.groups.author);
+    title = trimToNull(twoToken.groups.title);
   }
 
   // Directory fallback: "<...>/<author>/<book dir> (<year>)/<file>". The
@@ -151,8 +162,13 @@ export function parseBookPath(path: string): BookPathParse {
   if (author === null) {
     author = trimToNull(authorDir);
   }
+  // The book directory doubles as the title when the filename carries no
+  // two-token shape ("Author/Book Title (2020)/file.epub").
+  if (title === null && bookDir !== '') {
+    title = trimToNull(bookDir.replace(YEAR_SUFFIX_PATTERN, ''));
+  }
 
-  return { author, bookYear };
+  return { author, bookYear, title };
 }
 
 function trimToNull(value: string | undefined): string | null {

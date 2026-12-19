@@ -30,6 +30,14 @@ export interface MusicPathParse {
   albumYear: number | null;
   /** Track position from a leading number token; null when absent. */
   trackNumber: number | null;
+  /**
+   * Track title from the filename token (#32 download import): the title
+   * group of the four-token shape, or of "<NN> - <title>". Null when the
+   * filename carries no title token — the download import renders the
+   * placeholder empty in that case. The import engine never uses this
+   * field; it attributes titles from server-reported data (#160).
+   */
+  title: string | null;
 }
 
 /**
@@ -119,16 +127,19 @@ export function parseMusicTrackPath(path: string): MusicPathParse {
   let album: string | null = null;
   let albumYear: number | null = null;
   let trackNumber: number | null = null;
+  let title: string | null = null;
 
   const fourToken = FOUR_TOKEN_PATTERN.exec(fileName);
   if (fourToken !== null && fourToken.groups !== undefined) {
     artist = trimToNull(fourToken.groups.artist);
     album = trimToNull(fourToken.groups.album);
     trackNumber = Number(fourToken.groups.track);
+    title = trimToNull(fourToken.groups.title);
   } else {
     const leading = LEADING_TRACK_PATTERN.exec(fileName);
     if (leading !== null && leading.groups !== undefined) {
       trackNumber = Number(leading.groups.track);
+      title = trimToNull(leading.groups.title);
     }
   }
 
@@ -151,7 +162,7 @@ export function parseMusicTrackPath(path: string): MusicPathParse {
     artist = trimToNull(artistDir);
   }
 
-  return { artist, album, albumYear, trackNumber };
+  return { artist, album, albumYear, trackNumber, title };
 }
 
 function trimToNull(value: string | undefined): string | null {

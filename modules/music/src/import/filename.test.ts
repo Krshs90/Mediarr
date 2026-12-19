@@ -10,6 +10,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: 'Please Please Me',
       albumYear: null,
       trackNumber: 1,
+      title: 'Love Me Do',
     });
   });
 
@@ -19,6 +20,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: '1975',
       albumYear: null,
       trackNumber: 1,
+      title: 'The 1975',
     });
   });
 
@@ -28,6 +30,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      title: 'One More Time',
     });
   });
 
@@ -37,6 +40,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: null,
+      title: null,
     });
   });
 });
@@ -50,6 +54,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Discovery',
       albumYear: 2001,
       trackNumber: 1,
+      title: 'One More Time',
     });
   });
 
@@ -59,6 +64,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'OK Computer',
       albumYear: null,
       trackNumber: 3,
+      title: 'Airbag',
     });
   });
 
@@ -72,6 +78,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Some Album',
       albumYear: null,
       trackNumber: 12,
+      title: 'Track',
     });
   });
 
@@ -81,6 +88,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      title: 'Song',
     });
   });
 
@@ -104,7 +112,25 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Discovery',
       albumYear: 2001,
       trackNumber: 1,
+      title: 'One More Time',
     });
+  });
+});
+
+describe('parseMusicTrackPath — title token (#32 download import)', () => {
+  it('extracts the title from the four-token shape', () => {
+    expect(
+      parseMusicTrackPath('The Beatles - Please Please Me - 01 - Love Me Do.flac').title,
+    ).toBe('Love Me Do');
+  });
+
+  it('extracts the title from the leading-track shape', () => {
+    expect(parseMusicTrackPath('01 - One More Time.mp3').title).toBe('One More Time');
+  });
+
+  it('reports null when the filename carries no title token — directories never invent one', () => {
+    expect(parseMusicTrackPath('/m/Artist/Album (2001)/song.mp3').title).toBeNull();
+    expect(parseMusicTrackPath('/m/Artist/Album/song.flac').title).toBeNull();
   });
 });
 
