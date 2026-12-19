@@ -18,6 +18,7 @@
     "@mediarr/module-tv": "^0.1.0",
     "@mediarr/queue": "^0.1.0",
     "@mediarr/shared": "^0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "drizzle-orm": "^0.45.4",

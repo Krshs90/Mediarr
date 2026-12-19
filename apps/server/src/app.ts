@@ -88,6 +88,8 @@ import { userRoutes } from './users/routes.js';
 import { createApiTokenStore } from './api-tokens/store.js';
 import { createApiTokenService } from './api-tokens/service.js';
 import { apiTokenRoutes } from './api-tokens/routes.js';
+import { mcpAuthContext } from './mcp/auth.js';
+import { mcpRoutes } from './mcp/routes.js';
 import type { ModuleRegistry } from './modules/registry.js';
 import type { ModuleContext } from '@mediarr/module-api';
 import type { ServerConfig } from './config.js';
@@ -193,6 +195,12 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     apiTokenRoutes({ service: apiTokenService }),
   );
+  // MCP endpoint (issue #216): stateless Streamable HTTP for agents. It
+  // reuses the exact bearer chain above — a token that works on REST works
+  // here — and the global express.json() has already parsed POST bodies,
+  // which the SDK transport consumes through its documented pre-parsed-body
+  // path, so no raw-body middleware is needed on this mount.
+  app.use(`${API_PREFIX}/mcp`, requireAuthMiddleware, mcpAuthContext(), mcpRoutes());
   app.get(`${API_PREFIX}/modules`, requireAuthMiddleware, (_req, res) => {
     res.json(deps.registry.list());
   });
