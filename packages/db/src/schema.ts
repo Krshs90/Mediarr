@@ -31,6 +31,34 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+// API tokens for programmatic access (M16, issue #215): the bearer
+// credentials agents (and the MCP endpoint) authenticate with. The plaintext
+// is never stored — only its SHA-256 hex digest, the right tool for
+// high-entropy machine secrets (bcrypt stays reserved for low-entropy human
+// passwords). token_prefix is the token's first 8 characters, enough to tell
+// tokens apart in listings without exposing them. Deleting a row is the
+// revocation; the cascade removes tokens with their user. Tokens deliberately
+// survive auth-epoch bumps (password/role changes): the service synthesizes
+// each request's session from the live user row, so only revocation or user
+// deletion ever ends a token.
+export const apiTokens = pgTable(
+  'api_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    tokenPrefix: text('token_prefix').notNull(),
+    // Throttled usage marker, updated when a request authenticates with the
+    // token; null until first use.
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index().on(table.userId)],
+);
+
 // Populated in M2 (Plex & Jellyfin integration). Credentials are stored as
 // AES-256-GCM ciphertext (base64, see apps/server/src/lib/crypto.ts).
 export const mediaServers = pgTable('media_servers', {

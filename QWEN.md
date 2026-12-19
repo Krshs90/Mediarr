@@ -34,6 +34,13 @@ Build order matters: `shared` → `db` → `module-api` → `queue` → `module-
   (`session:<token>` → JSON, 7-day TTL), sent as the `mediarr_session`
   httpOnly cookie. `apps/server/src/auth/sessions.ts` defines a `SessionStore`
   interface so session logic is testable without Redis.
+- **API tokens (M16, #215)**: agents and programmatic clients authenticate
+  with `Authorization: Bearer` tokens from the `api_tokens` table (SHA-256
+  hashed at rest — high-entropy machine secrets, not bcrypt; plaintext shown
+  once at creation). Bearer is accepted on every authenticated REST route and
+  the MCP endpoint (`/api/v1/mcp`, slices #216+); tokens survive
+  password/role changes and auth-epoch bumps — only explicit revocation or
+  user deletion ends them. `apps/server/src/api-tokens/`.
 - **Admin bootstrap**: first boot creates an admin from `ADMIN_USERNAME` /
   `ADMIN_PASSWORD` env when the users table is empty
   (`apps/server/src/db/bootstrap.ts`).

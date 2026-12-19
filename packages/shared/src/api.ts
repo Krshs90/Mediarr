@@ -63,6 +63,40 @@ export type CreateUserRequest = z.infer<typeof CREATE_USER_REQUEST>;
 export const CHANGE_ROLE_REQUEST = z.object({ role: USER_ROLE });
 export type ChangeRoleRequest = z.infer<typeof CHANGE_ROLE_REQUEST>;
 
+/**
+ * API token for programmatic access (M16, issue #215) — the bearer
+ * credential agents use for the MCP endpoint and the REST API. The
+ * plaintext is returned exactly once at creation and never stored or shown
+ * again; `tokenPrefix` is the token's first 8 characters (e.g. "mdr_x7Qa1B"),
+ * enough to identify a token in listings without exposing it. Listings never
+ * carry the hash.
+ */
+export const API_TOKEN_DTO = z.object({
+  id: z.string(),
+  userId: z.string(),
+  name: z.string(),
+  tokenPrefix: z.string(),
+  createdAt: z.string(),
+  lastUsedAt: z.string().nullable(),
+});
+export type ApiTokenDto = z.infer<typeof API_TOKEN_DTO>;
+
+/** API token creation request: name is the user-chosen label (issue #215). */
+export const CREATE_API_TOKEN_REQUEST = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+export type CreateApiTokenRequest = z.infer<typeof CREATE_API_TOKEN_REQUEST>;
+
+/** Creation response — `plaintext` appears here and nowhere else, ever. */
+export const CREATE_API_TOKEN_RESPONSE = z.object({
+  token: API_TOKEN_DTO,
+  plaintext: z.string(),
+});
+export type CreateApiTokenResponse = z.infer<typeof CREATE_API_TOKEN_RESPONSE>;
+
+/** Hard cap on tokens per user — bounds a runaway script's row creation. */
+export const API_TOKEN_LIMIT_PER_USER = 25;
+
 export const MODULE_DTO = z.object({
   id: z.string(),
   name: z.string(),
