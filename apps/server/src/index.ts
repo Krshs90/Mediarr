@@ -85,6 +85,12 @@ import {
   runTvWantedSearch,
   type TvWantedSearchDeps,
 } from './tv-wanted/search.js';
+import { createMovieWantedStore } from './movie-wanted/store.js';
+import {
+  MOVIE_WANTED_SEARCH_INTERVAL_MS,
+  runMovieWantedSearch,
+  type MovieWantedSearchDeps,
+} from './movie-wanted/search.js';
 import { createEpisodeNamingStore } from './episode-naming/store.js';
 import { createMovieNamingStore } from './movie-naming/store.js';
 import { createMusicNamingStore } from './music-naming/store.js';
@@ -196,6 +202,23 @@ async function main(): Promise<void> {
       return row !== undefined;
     },
   });
+  // The worker-side movie grab service (#145) for the wanted-movie sweep —
+  // the admin API builds its own in app.ts.
+  const movieGrabService = createGrabService({
+    moduleId: 'movies',
+    grabStore: downloadGrabStore,
+    clientService: downloadClientService,
+    defaultsStore: createDownloadDefaultsStore(db),
+    rootFolderStore: createRootFolderStore(db),
+    scopeExists: async (movieId) => {
+      const [row] = await db
+        .select({ id: schema.movies.id })
+        .from(schema.movies)
+        .where(eq(schema.movies.id, movieId))
+        .limit(1);
+      return row !== undefined;
+    },
+  });
   const downloadImportDeps: DownloadImportDeps = {
     clientService: downloadClientService,
     importStore: createDownloadImportStore(db),
@@ -221,6 +244,14 @@ async function main(): Promise<void> {
     indexerSearch: indexerSearchService,
     indexerStore,
     profileStore: createQualityProfileStore(db, 'tv'),
+  };
+  const movieWantedSearchDeps: MovieWantedSearchDeps = {
+    wantedStore: createMovieWantedStore(db),
+    grabStore: downloadGrabStore,
+    grabService: movieGrabService,
+    indexerSearch: indexerSearchService,
+    indexerStore,
+    profileStore: createQualityProfileStore(db, 'movies'),
   };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
@@ -271,6 +302,10 @@ async function main(): Promise<void> {
         filenameSeriesAttribution,
       });
       logger.info(summary, 'TV import completed');
+    },
+    [JOB_NAMES.movieWantedSearch]: async () => {
+      const summary = await runMovieWantedSearch(movieWantedSearchDeps, logger);
+      logger.info(summary, 'Movie wanted search completed');
     },
     [JOB_NAMES.movieImport]: async () => {
       const summary = await runMovieImport(createMovieImportStore(db));
@@ -371,6 +406,18 @@ async function main(): Promise<void> {
     { every: TV_WANTED_SEARCH_INTERVAL_MS },
     {
       name: JOB_NAMES.tvWantedSearch,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
+  // Wanted-movie auto-search (#145): the movie-side mirror — searches
+  // missing movies through the indexer fan-out and auto-grabs compliant
+  // releases; same cadence and budget posture as the episode sweep.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.movieWantedSearch,
+    { every: MOVIE_WANTED_SEARCH_INTERVAL_MS },
+    {
+      name: JOB_NAMES.movieWantedSearch,
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },

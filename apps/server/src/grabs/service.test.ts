@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import type {
   DownloadAcquisitionDefaults,
   DownloadClientDto,
+  MovieGrabRequest,
   TorrentAddRequest,
   TvGrabRequest,
 } from '@mediarr/shared';
 import type { RootFolderRow } from '../root-folders/store.js';
 import type { DownloadGrabNewRow, DownloadGrabStore } from './store.js';
+import type { GrabModule } from './service.js';
 import {
   createGrabService,
   GrabError,
@@ -16,16 +18,18 @@ import {
 } from './service.js';
 
 /**
- * The grab service (#29) against fakes — no Postgres, no download clients.
- * The link rules, the magnet-hash parsing, the client/category resolution
- * (#33 defaults), the root-folder override validation, the seed-limit
- * pass-through (#33's apply-at-grab half), and the torrentId fallback for
- * clients that report no identity at add time (qBittorrent).
+ * The grab service (#29, movie scope #145) against fakes — no Postgres, no
+ * download clients. The link rules, the magnet-hash parsing, the
+ * client/category resolution (#33 defaults), the root-folder override
+ * validation, the seed-limit pass-through (#33's apply-at-grab half), the
+ * torrentId fallback for clients that report no identity at add time
+ * (qBittorrent), and the per-module scope-column parameterization (#145).
  */
 
 const HASH = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
 const MAGNET = `magnet:?xt=urn:btih:${HASH}&tr=http://tracker.example/announce`;
 const SERIES_ID = '11111111-1111-4111-8111-111111111111';
+const MOVIE_ID = '22222222-2222-4222-8222-222222222222';
 
 function clientDto(overrides: Partial<DownloadClientDto> = {}): DownloadClientDto {
   return {
@@ -51,15 +55,26 @@ function grabRequest(overrides: Partial<TvGrabRequest> = {}): TvGrabRequest {
   };
 }
 
+function movieGrabRequest(overrides: Partial<MovieGrabRequest> = {}): MovieGrabRequest {
+  return {
+    title: 'Ocean\'s.Eleven.2001.1080p.BluRay',
+    downloadUrl: MAGNET,
+    movieId: MOVIE_ID,
+    ...overrides,
+  };
+}
+
 interface FakeGrabStore {
   store: DownloadGrabStore;
   inserts: Array<{ row: DownloadGrabNewRow; episodeIds: string[] }>;
   listCalls: Array<{ seriesId: string; limit: number }>;
+  listMovieCalls: Array<{ movieId: string; limit: number }>;
 }
 
 function createFakeGrabStore(): FakeGrabStore {
   const inserts: FakeGrabStore['inserts'] = [];
   const listCalls: FakeGrabStore['listCalls'] = [];
+  const listMovieCalls: FakeGrabStore['listMovieCalls'] = [];
   const store: DownloadGrabStore = {
     async insert(row, episodeIds) {
       inserts.push({ row, episodeIds });
@@ -71,6 +86,10 @@ function createFakeGrabStore(): FakeGrabStore {
     },
     async listBySeries(seriesId, limit) {
       listCalls.push({ seriesId, limit });
+      return [];
+    },
+    async listByMovie(movieId, limit) {
+      listMovieCalls.push({ movieId, limit });
       return [];
     },
     async findByTorrent() {
@@ -91,11 +110,15 @@ function createFakeGrabStore(): FakeGrabStore {
     async inFlightEpisodeIds() {
       return new Set<string>();
     },
+    async inFlightMovieIds() {
+      return new Set<string>();
+    },
   };
-  return { store, inserts, listCalls };
+  return { store, inserts, listCalls, listMovieCalls };
 }
 
 interface ServiceHarnessOptions {
+  moduleId?: GrabModule;
   clients?: DownloadClientDto[];
   addResult?: { id: string | null; name: string | null; duplicate: boolean };
   defaults?: Partial<DownloadAcquisitionDefaults>;
@@ -115,7 +138,7 @@ function createHarness(options: ServiceHarnessOptions = {}) {
     (options.rootFolders ?? []).map((row) => [row.id, row] as const),
   );
   const service = createGrabService({
-    moduleId: 'tv',
+    moduleId: options.moduleId ?? 'tv',
     grabStore: grabStore.store,
     clientService: {
       async list() {
@@ -333,5 +356,63 @@ describe('createGrabService — listBySeries', () => {
     const { service, grabStore } = createHarness();
     await service.listBySeries(SERIES_ID);
     expect(grabStore.listCalls).toEqual([{ seriesId: SERIES_ID, limit: 100 }]);
+  });
+});
+
+describe('createGrabService — movie scope (#145)', () => {
+  /** The movies-module instance: its own acquisition default, its own scope check. */
+  function movieHarness(options: ServiceHarnessOptions = {}) {
+    return createHarness({
+      moduleId: 'movies',
+      defaults: {
+        defaultClients: { tv: null, movies: 'c1', music: null, books: null },
+      },
+      ...options,
+    });
+  }
+
+  it('records the grab under the movie scope column with the movies category', async () => {
+    const { service, grabStore, addCalls } = movieHarness();
+    const result = await service.grab(movieGrabRequest({ guid: 'guid-9', size: 8192 }));
+    expect(addCalls[0]!.request).toEqual({ link: MAGNET, category: 'movies' });
+    expect(grabStore.inserts).toHaveLength(1);
+    expect(grabStore.inserts[0]!.row).toMatchObject({
+      moduleId: 'movies',
+      seriesId: null,
+      movieId: MOVIE_ID,
+      title: 'Ocean\'s.Eleven.2001.1080p.BluRay',
+      downloadUrl: MAGNET,
+      guid: 'guid-9',
+      size: 8192,
+      clientId: 'c1',
+      torrentId: `added-${HASH}`,
+      status: 'sent',
+      reason: null,
+      rootFolderId: null,
+    });
+    expect(grabStore.inserts[0]!.episodeIds).toEqual([]);
+    expect(result.clientName).toBe('Home Transmission');
+    expect(result.status).toBe('sent');
+  });
+
+  it('404s a movie that no longer exists', async () => {
+    const { service } = movieHarness({ scopeExists: false });
+    expect(await grabErrorCode(service.grab(movieGrabRequest()))).toBe('404:not_found');
+  });
+
+  it('does not fall back to another module\'s default client', async () => {
+    const { service } = createHarness({
+      moduleId: 'movies',
+      defaults: {
+        defaultClients: { tv: 'c1', movies: null, music: null, books: null },
+      },
+    });
+    expect(await grabErrorCode(service.grab(movieGrabRequest()))).toBe('400:no_default_client');
+  });
+
+  it('delegates listByMovie to the store with the history cap', async () => {
+    const { service, grabStore } = movieHarness();
+    await service.listByMovie(MOVIE_ID);
+    expect(grabStore.listMovieCalls).toEqual([{ movieId: MOVIE_ID, limit: 100 }]);
   });
 });

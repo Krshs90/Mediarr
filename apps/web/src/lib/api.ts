@@ -38,6 +38,9 @@ import type {
   MusicQualityProfileDto,
   MusicQualityProfileRequest,
   MusicWantedResponse,
+  MovieGrabDto,
+  MovieGrabListResponse,
+  MovieGrabRequest,
   MovieLibraryDetailDto,
   MovieLibraryListResponse,
   MovieMetadataSearchHit,
@@ -287,6 +290,18 @@ export const api = {
     request<IndexerSearchResponse>(
       `/api/v1/modules/movies/releases/search?q=${encodeURIComponent(q)}` +
         (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // Movie grabs (issue #145): push a release from the search into the
+  // module's acquisition-default download client, and read the movie's
+  // grab history. Both admin-only under /api/v1/movies; the same error
+  // vocabulary as the TV grabs (#29) — 400 not_grabbable for links no
+  // torrent client can take, 400 no_default_client when no movie client
+  // is configured.
+  movieGrabRelease: (body: MovieGrabRequest) =>
+    request<MovieGrabDto>('/api/v1/movies/grabs', { method: 'POST', body: JSON.stringify(body) }),
+  movieGrabs: (movieId: string) =>
+    request<MovieGrabListResponse>(
+      `/api/v1/movies/grabs?movieId=${encodeURIComponent(movieId)}`,
     ),
   // Movie management (issue #38): admin-only mutations under /api/v1/movies.
   // Identify replaces a wrong match directly — movies are flat, so there is

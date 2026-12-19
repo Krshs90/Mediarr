@@ -8,9 +8,6 @@ import { ReleaseSearchPanel } from './ReleaseSearchPanel';
 import {
   formatReleaseSize,
   formatSeasonEpisode,
-  grabErrorText,
-  grabStatusBadgeClass,
-  grabStatusText,
   needsIdentifyLabel,
   qualityBadgeText,
   seedersLabel,
@@ -20,6 +17,14 @@ import {
   seriesReplaceConfirmLabel,
   seriesReplaceSummaryLabel,
 } from './tv-helpers';
+import {
+  grabErrorText,
+  grabStatusBadgeClass,
+  grabStatusText,
+  type GrabErrorLabels,
+} from '../lib/grab-helpers';
+
+const grabErrorLabels: GrabErrorLabels = { module: 'TV', scope: 'series' };
 
 const secondaryButtonClass =
   'rounded-lg border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40';
@@ -286,7 +291,7 @@ function SeriesDetailBody({ detail, isAdmin }: { detail: TvSeriesDetailDto; isAd
                     category: release.category,
                     seriesId: detail.id,
                   }),
-                errorText: grabErrorText,
+                errorText: (error) => grabErrorText(error, grabErrorLabels),
                 onGrabbed: () => {
                   void queryClient.invalidateQueries({
                     queryKey: ['tv', 'grabs', detail.id],

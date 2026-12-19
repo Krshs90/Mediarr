@@ -1,8 +1,17 @@
-import type { RootFolderModule, TorrentAddRequest, TvGrabRequest } from '@mediarr/shared';
+import type {
+  MovieGrabRequest,
+  RootFolderModule,
+  TorrentAddRequest,
+  TvGrabRequest,
+} from '@mediarr/shared';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadDefaultsStore } from '../download-clients/settings.js';
 import type { RootFolderStore } from '../root-folders/store.js';
-import type { DownloadGrabRowWithClient, DownloadGrabStore } from './store.js';
+import type {
+  DownloadGrabNewRow,
+  DownloadGrabRowWithClient,
+  DownloadGrabStore,
+} from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
 export class GrabError extends Error {
@@ -15,17 +24,24 @@ export class GrabError extends Error {
   }
 }
 
+/**
+ * Modules with a grab surface (#29 ships TV, #145 adds movies). The union
+ * is the compile-checked boundary: a module joins it — and the scope-column
+ * switch below gains its case — exactly when its grab slice ships (#161/#176).
+ */
+export type GrabModule = Extract<RootFolderModule, 'tv' | 'movies'>;
+
 export interface GrabServiceDeps {
   /** The module this instance grabs for; the scope check is injected per module. */
-  moduleId: RootFolderModule;
+  moduleId: GrabModule;
   grabStore: DownloadGrabStore;
   clientService: Pick<DownloadClientService, 'list' | 'addTorrent'>;
   defaultsStore: Pick<DownloadDefaultsStore, 'getDefaults'>;
   rootFolderStore: Pick<RootFolderStore, 'getById'>;
   /**
    * The module's scope existence check — TV injects a tv_series lookup
-   * (#29); #145/#161/#176 inject their own entity checks when they wire
-   * their grab routes.
+   * (#29), movies a movies lookup (#145); #161/#176 inject theirs when
+   * they wire their grab routes.
    */
   scopeExists: (scopeId: string) => Promise<boolean>;
 }
@@ -34,17 +50,49 @@ export interface GrabService {
   /**
    * Pushes a release to a download client and records the grab, returning
    * the record with the client's name attached — the routes map it to the
-   * wire DTO the same way the download-import surface does.
-   * `options.episodeIds` is the wanted sweep's in-flight scope — manual
-   * grabs carry none (the user picks the release; the import's filename
+   * wire DTO the same way the download-import surface does. The request
+   * carries its module's scope id (`seriesId`/`movieId`); the service
+   * writes it to the matching scope column. `options.episodeIds` is the
+   * wanted sweep's in-flight scope (TV-only — #29's mapping table); movie
+   * grabs carry their scope on the row itself (#145), and manual grabs
+   * carry none (the user picks the release; the import's filename
    * attribution decides what landed).
    */
   grab(
-    request: TvGrabRequest,
+    request: TvGrabRequest | MovieGrabRequest,
     options?: { episodeIds?: string[] },
   ): Promise<DownloadGrabRowWithClient>;
   /** The series' grab history, newest first. */
   listBySeries(seriesId: string): Promise<DownloadGrabRowWithClient[]>;
+  /** The movie's grab history, newest first (#145). */
+  listByMovie(movieId: string): Promise<DownloadGrabRowWithClient[]>;
+}
+
+/**
+ * The scope id a request carries (#29/#145): the module-explicit wire
+ * shapes never mix, and `in` narrows the union at compile time.
+ */
+function scopeIdOf(request: TvGrabRequest | MovieGrabRequest): string {
+  return 'seriesId' in request ? request.seriesId : request.movieId;
+}
+
+/**
+ * The scope columns a module's grab row writes (#29 anticipated these as
+ * additive per-module columns; #145 adds movies'). The exhaustive switch
+ * over the grabbable union is the compile-checked mapping: a module wired
+ * without its case is a type error, never a silent wrong-column write.
+ * #161/#176 add their cases when their slices ship.
+ */
+function insertScopeFields(
+  moduleId: GrabModule,
+  scopeId: string,
+): Pick<DownloadGrabNewRow, 'seriesId' | 'movieId'> {
+  switch (moduleId) {
+    case 'tv':
+      return { seriesId: scopeId, movieId: null };
+    case 'movies':
+      return { seriesId: null, movieId: scopeId };
+  }
 }
 
 /**
@@ -92,16 +140,17 @@ export function torrentIdFromMagnet(link: string): string | null {
   return hash === undefined ? null : hash.toLowerCase();
 }
 
-/** History cap — the per-series surface shows recent activity, not everything. */
+/** History cap — the per-module surfaces show recent activity, not everything. */
 const HISTORY_LIMIT = 100;
 
 /**
- * The grab service (#29): validates a release, resolves the client (request
- * override → the module's acquisition default from #33), tags the torrent
- * with the module's default category, applies the client's stored seed
- * limits (#33's apply-at-grab half), and records the grab. Built as a
- * per-module factory — the module id and the scope check are injected, so
- * the other modules' grab slices reuse the machinery.
+ * The grab service (#29, movie scope #145): validates a release, resolves
+ * the client (request override → the module's acquisition default from
+ * #33), tags the torrent with the module's default category, applies the
+ * client's stored seed limits (#33's apply-at-grab half), and records the
+ * grab. Built as a per-module factory — the module id and the scope check
+ * are injected, so the other modules' grab slices reuse the machinery
+ * (#145 already does).
  */
 export function createGrabService(deps: GrabServiceDeps): GrabService {
   /**
@@ -109,7 +158,7 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
    * and the category to tag with, from one acquisition-defaults read.
    */
   async function resolveClient(
-    request: TvGrabRequest,
+    request: TvGrabRequest | MovieGrabRequest,
   ): Promise<{
     client: { id: string; name: string; seedRatioLimit: number | null; seedLimitMinutes: number | null };
     category: string;
@@ -131,7 +180,8 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
       if (!isGrabbableLink(request.downloadUrl)) {
         throw new GrabError(400, 'not_grabbable');
       }
-      if (!(await deps.scopeExists(request.seriesId))) {
+      const scopeId = scopeIdOf(request);
+      if (!(await deps.scopeExists(scopeId))) {
         throw new GrabError(404, 'not_found');
       }
 
@@ -171,7 +221,7 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
       const row = await deps.grabStore.insert(
         {
           moduleId: deps.moduleId,
-          seriesId: request.seriesId,
+          ...insertScopeFields(deps.moduleId, scopeId),
           title: request.title,
           downloadUrl: request.downloadUrl,
           guid: request.guid ?? null,
@@ -191,6 +241,10 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
 
     async listBySeries(seriesId) {
       return deps.grabStore.listBySeries(seriesId, HISTORY_LIMIT);
+    },
+
+    async listByMovie(movieId) {
+      return deps.grabStore.listByMovie(movieId, HISTORY_LIMIT);
     },
   };
 }

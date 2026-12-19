@@ -1,25 +1,27 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, Response, Router } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { TvGrabRequest } from '@mediarr/shared';
+import type { MovieGrabRequest, TvGrabRequest } from '@mediarr/shared';
 import { DownloadClientError } from '../download-clients/service.js';
 import { GrabError, type GrabService } from './service.js';
-import { tvGrabRoutes } from './routes.js';
+import { movieGrabRoutes, tvGrabRoutes } from './routes.js';
 import type { DownloadGrabRowWithClient } from './store.js';
 
 /**
- * The TV grab routes (#29) against a fake service — the wire contract only:
- * request validation (the shared TV_GRAB_REQUEST / LIST_QUERY schemas), the
- * 201/200 status codes, the row→DTO boundary mapping (loose rows, the DTO
- * enforcing the static vocabularies), and the error mapping (GrabError and
- * DownloadClientError answer with their own static codes; anything else is
- * an internal fault). The auth chain (requireAuth + requireAdmin) is the
- * mount's concern and is covered in auth/middleware.test.ts.
+ * The grab routes (#29 TV, #145 movies) against a fake service — the wire
+ * contract only: request validation (the shared GRAB_REQUEST / LIST_QUERY
+ * schemas), the 201/200 status codes, the row→DTO boundary mapping (loose
+ * rows, the DTO enforcing the static vocabularies), and the error mapping
+ * (GrabError and DownloadClientError answer with their own static codes;
+ * anything else is an internal fault). The auth chain (requireAuth +
+ * requireAdmin) is the mount's concern and is covered in
+ * auth/middleware.test.ts.
  */
 
 const SERIES_ID = '33333333-3333-4333-8333-333333333333';
+const MOVIE_ID = '44444444-4444-4444-8444-444444444444';
 const CLIENT_ID = '66666666-6666-4666-8666-666666666666';
 const MAGNET =
   'magnet:?xt=urn:btih:ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12&tr=http://tracker.example/announce';
@@ -29,6 +31,7 @@ function grabRow(overrides: Partial<DownloadGrabRowWithClient> = {}): DownloadGr
     id: 'grab-1',
     moduleId: 'tv',
     seriesId: SERIES_ID,
+    movieId: null,
     title: 'Abbott.Elementary.S01E02.1080p.WEB-DL.x264',
     downloadUrl: MAGNET,
     guid: 'guid-1',
@@ -46,6 +49,22 @@ function grabRow(overrides: Partial<DownloadGrabRowWithClient> = {}): DownloadGr
   };
 }
 
+function movieGrabRow(
+  overrides: Partial<DownloadGrabRowWithClient> = {},
+): DownloadGrabRowWithClient {
+  return {
+    ...grabRow(),
+    moduleId: 'movies',
+    seriesId: null,
+    movieId: MOVIE_ID,
+    title: "Ocean's.Eleven.2001.1080p.BluRay.x264",
+    size: 8192,
+    seeders: 3,
+    category: 2070,
+    ...overrides,
+  };
+}
+
 interface FakeServiceOptions {
   grabResult?: DownloadGrabRowWithClient;
   grabError?: Error;
@@ -54,14 +73,20 @@ interface FakeServiceOptions {
 }
 
 function createFakeService(options: FakeServiceOptions = {}): GrabService & {
-  grabCalls: Array<{ request: TvGrabRequest; episodeIds?: string[] }>;
+  grabCalls: Array<{ request: TvGrabRequest | MovieGrabRequest; episodeIds?: string[] }>;
   listCalls: string[];
+  listMovieCalls: string[];
 } {
-  const grabCalls: Array<{ request: TvGrabRequest; episodeIds?: string[] }> = [];
+  const grabCalls: Array<{
+    request: TvGrabRequest | MovieGrabRequest;
+    episodeIds?: string[];
+  }> = [];
   const listCalls: string[] = [];
+  const listMovieCalls: string[] = [];
   return {
     grabCalls,
     listCalls,
+    listMovieCalls,
     async grab(request, grabOptions) {
       grabCalls.push({ request, episodeIds: grabOptions?.episodeIds });
       if (options.grabError) {
@@ -76,17 +101,24 @@ function createFakeService(options: FakeServiceOptions = {}): GrabService & {
       }
       return options.listResult ?? [];
     },
+    async listByMovie(movieId) {
+      listMovieCalls.push(movieId);
+      if (options.listError) {
+        throw options.listError;
+      }
+      return options.listResult ?? [];
+    },
   };
 }
 
 const servers: Server[] = [];
 
-async function mount(service: GrabService): Promise<string> {
+async function mountRouter(mountPath: string, router: Router): Promise<string> {
   const app = express();
   app.use(express.json());
   // Mirrors the app.ts mount shape (minus the auth chain, which the
-  // middleware tests own): the router owns the /tv/grabs paths.
-  app.use('/tv/grabs', tvGrabRoutes({ service }));
+  // middleware tests own): the router owns its module's /grabs paths.
+  app.use(mountPath, router);
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: 'internal_error' });
   });
@@ -95,6 +127,14 @@ async function mount(service: GrabService): Promise<string> {
   const { port } = server.address() as AddressInfo;
   servers.push(server);
   return `http://127.0.0.1:${port}`;
+}
+
+async function mount(service: GrabService): Promise<string> {
+  return mountRouter('/tv/grabs', tvGrabRoutes({ service }));
+}
+
+async function mountMovie(service: GrabService): Promise<string> {
+  return mountRouter('/movies/grabs', movieGrabRoutes({ service }));
 }
 
 afterAll(async () => {
@@ -233,5 +273,104 @@ describe('POST /tv/grabs', () => {
     });
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'internal_error' });
+  });
+});
+
+describe('GET /movies/grabs (#145)', () => {
+  it('returns the movie history mapped through the DTO boundary', async () => {
+    const service = createFakeService({ listResult: [movieGrabRow()] });
+    const base = await mountMovie(service);
+    const res = await fetch(`${base}/movies/grabs?movieId=${MOVIE_ID}`);
+    expect(res.status).toBe(200);
+    expect(service.listMovieCalls).toEqual([MOVIE_ID]);
+    const body = (await res.json()) as { grabs: Array<Record<string, unknown>> };
+    expect(body.grabs).toHaveLength(1);
+    expect(body.grabs[0]).toMatchObject({
+      id: 'grab-1',
+      movieId: MOVIE_ID,
+      title: "Ocean's.Eleven.2001.1080p.BluRay.x264",
+      clientId: CLIENT_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      reason: null,
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    // The TV scope id never rides the movie DTO — the mappers are separate.
+    expect(body.grabs[0]).not.toHaveProperty('seriesId');
+  });
+
+  it('rejects a missing or non-uuid movieId with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountMovie(service);
+    for (const query of ['', '?movieId=not-a-uuid', '?movieId=', `?seriesId=${SERIES_ID}`]) {
+      const res = await fetch(`${base}/movies/grabs${query}`);
+      expect(res.status, query).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.listMovieCalls).toHaveLength(0);
+  });
+});
+
+describe('POST /movies/grabs (#145)', () => {
+  it('grabs a release and answers 201 with the movie DTO', async () => {
+    const service = createFakeService({ grabResult: movieGrabRow() });
+    const base = await mountMovie(service);
+    const res = await post(base + '/movies/grabs', {
+      title: "Ocean's.Eleven.2001.1080p.BluRay.x264",
+      downloadUrl: MAGNET,
+      movieId: MOVIE_ID,
+    });
+    expect(res.status).toBe(201);
+    expect(service.grabCalls).toHaveLength(1);
+    expect(service.grabCalls[0]!.request).toMatchObject({
+      title: "Ocean's.Eleven.2001.1080p.BluRay.x264",
+      downloadUrl: MAGNET,
+      movieId: MOVIE_ID,
+    });
+    // A movie grab carries no episode scope — the scope rides the row itself.
+    expect(service.grabCalls[0]!.episodeIds).toBeUndefined();
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      id: 'grab-1',
+      movieId: MOVIE_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    expect(body).not.toHaveProperty('seriesId');
+  });
+
+  it('rejects TV-shaped or malformed bodies with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountMovie(service);
+    const invalidBodies: unknown[] = [
+      {},
+      // The TV scope id is not the movie scope id — the module-explicit
+      // wire shapes never mix.
+      { title: 'Movie', downloadUrl: MAGNET, seriesId: SERIES_ID },
+      { title: 'Movie', downloadUrl: MAGNET, movieId: 'not-a-uuid' },
+      { downloadUrl: MAGNET, movieId: MOVIE_ID },
+      { title: 'Movie', movieId: MOVIE_ID },
+      { title: '', downloadUrl: MAGNET, movieId: MOVIE_ID },
+    ];
+    for (const body of invalidBodies) {
+      const res = await post(base + '/movies/grabs', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.grabCalls).toHaveLength(0);
+  });
+
+  it('maps GrabError to its own status and static code', async () => {
+    const base = await mountMovie(
+      createFakeService({ grabError: new GrabError(404, 'not_found') }),
+    );
+    const res = await post(base + '/movies/grabs', {
+      title: 'Movie',
+      downloadUrl: MAGNET,
+      movieId: MOVIE_ID,
+    });
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
   });
 });
