@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMovieQuality, parseMovieYear } from './filename.js';
+import { parseMovieQuality, parseMovieTitle, parseMovieYear } from './filename.js';
 
 describe('parseMovieQuality', () => {
   it('grades a fully-tokened scene filename', () => {
@@ -84,5 +84,43 @@ describe('parseMovieYear', () => {
 
   it('handles Windows-style paths', () => {
     expect(parseMovieYear('C:\\movies\\Some Movie 1998.mkv')).toBe(1998);
+  });
+});
+
+describe('parseMovieTitle (#32 download import)', () => {
+  it('cuts the release name at the year token and strips quality tokens', () => {
+    expect(parseMovieTitle('/movies/The.Matrix.1999.1080p.BluRay.x264.mkv')).toBe('The Matrix');
+    expect(parseMovieTitle('Movie 2020 WEB-DL.mkv')).toBe('Movie');
+  });
+
+  it('handles the parenthesized-year convention', () => {
+    expect(parseMovieTitle('/movies/The Matrix (1999)/The Matrix (1999).mkv')).toBe('The Matrix');
+  });
+
+  it('strips quality tokens when there is no year', () => {
+    expect(parseMovieTitle('Movie.Name.1080p.WEB-DL.mkv')).toBe('Movie Name');
+  });
+
+  it('keeps interior hyphens and strips pixel counts', () => {
+    expect(parseMovieTitle('Spider-Man.1080p.mkv')).toBe('Spider-Man');
+    expect(parseMovieTitle('Movie.1920x1080.1080p.mkv')).toBe('Movie');
+  });
+
+  it('keeps a title that IS the year', () => {
+    expect(parseMovieTitle('2012.mkv')).toBe('2012');
+  });
+
+  it('preserves original case', () => {
+    expect(parseMovieTitle('/movies/The.Matrix.Reloaded.2003.1080p.mkv')).toBe(
+      'The Matrix Reloaded',
+    );
+  });
+
+  it('returns null when nothing survives cleanup', () => {
+    expect(parseMovieTitle('1080p.WEB-DL.mkv')).toBeNull();
+  });
+
+  it('handles Windows-style paths', () => {
+    expect(parseMovieTitle('C:\\movies\\Some Movie 1998 1080p.mkv')).toBe('Some Movie');
   });
 });

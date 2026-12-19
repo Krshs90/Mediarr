@@ -28,6 +28,9 @@ import { indexerRoutes } from './indexers/routes.js';
 import { createDownloadClientStore } from './download-clients/store.js';
 import { createDownloadClientService } from './download-clients/service.js';
 import { downloadClientRoutes } from './download-clients/routes.js';
+import { createDownloadImportStore } from './download-import/store.js';
+import { createDownloadImportSettingsStore } from './download-import/settings.js';
+import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -245,6 +248,20 @@ export function createApp(deps: AppDeps): Express {
         store: createDownloadClientStore(deps.db),
         credentialKey: deps.config.credentialKey,
       }),
+    }),
+  );
+  // Download→library import pipeline (issue #32): the report surface and
+  // settings for the job that places completed torrents' files into module
+  // root folders. Admin-only global infrastructure like the download
+  // clients; the settings UI (#33) builds on the same surface.
+  app.use(
+    `${API_PREFIX}/download-imports`,
+    requireAuthMiddleware,
+    requireAdmin,
+    downloadImportRoutes({
+      store: createDownloadImportStore(deps.db),
+      settings: createDownloadImportSettingsStore(deps.db),
+      triggerSweep: createDownloadImportTrigger(deps.enqueueJob),
     }),
   );
   // TV library import (issue #88): a whole-library operation like sync, so

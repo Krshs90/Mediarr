@@ -1307,6 +1307,85 @@ export const TORRENT_ADD_RESULT = z.object({
 export type TorrentAddResult = z.infer<typeof TORRENT_ADD_RESULT>;
 
 /**
+ * Import placement mode (#32). `hardlink` keeps the download in the client
+ * so seeding continues — the default posture; `move` transfers ownership.
+ * A cross-device hardlink (EXDEV) falls back to move: files always arrive,
+ * the mode describes the intent, not a hard guarantee.
+ */
+export const DOWNLOAD_IMPORT_MODE = z.enum(['hardlink', 'move']);
+export type DownloadImportMode = z.infer<typeof DOWNLOAD_IMPORT_MODE>;
+
+/** One processed torrent's outcome — success or a static failure reason. */
+export const DOWNLOAD_IMPORT_STATUS = z.enum(['imported', 'failed']);
+export type DownloadImportStatus = z.infer<typeof DOWNLOAD_IMPORT_STATUS>;
+
+/**
+ * Static failure reasons (#32) — the same never-derive-from-upstream-text
+ * posture as every other reason code surface. Failed imports are reported,
+ * never silently dropped; the row survives until a retry surface exists.
+ */
+export const DOWNLOAD_IMPORT_REASON = z.enum([
+  'no_category',
+  'unknown_category',
+  'no_save_path',
+  'no_files',
+  'no_root_folder',
+  'unparseable',
+  'target_conflict',
+  'io_error',
+]);
+export type DownloadImportReason = z.infer<typeof DOWNLOAD_IMPORT_REASON>;
+
+/**
+ * Import settings (#32): the placement mode and the optional file mode
+ * (octal, applied via chmod after placement; null leaves permissions
+ * untouched). Ownership/chown is deliberately absent — it needs root and
+ * uid configuration and follows as its own issue.
+ */
+export const DOWNLOAD_IMPORT_SETTINGS = z.object({
+  mode: DOWNLOAD_IMPORT_MODE,
+  fileMode: z.string().nullable(),
+});
+export type DownloadImportSettings = z.infer<typeof DOWNLOAD_IMPORT_SETTINGS>;
+
+/** 3–4 octal digits, leading zero optional ("644", "0644", "0755"). */
+export const DOWNLOAD_IMPORT_FILE_MODE_PATTERN = /^0?[0-7]{3,4}$/;
+
+/** Settings edit request; omitted fields keep their stored value. */
+export const DOWNLOAD_IMPORT_SETTINGS_REQUEST = z.object({
+  mode: DOWNLOAD_IMPORT_MODE.optional(),
+  fileMode: z.string().regex(DOWNLOAD_IMPORT_FILE_MODE_PATTERN).nullable().optional(),
+});
+export type DownloadImportSettingsRequest = z.infer<typeof DOWNLOAD_IMPORT_SETTINGS_REQUEST>;
+
+/**
+ * One tracked download import (#32): the outcome of processing one
+ * completed torrent. `moduleId` is null when the torrent carried no
+ * category or one that maps to no module — the row still exists so the
+ * failure is reported, never dropped.
+ */
+export const DOWNLOAD_IMPORT_DTO = z.object({
+  id: z.string(),
+  clientId: z.string(),
+  torrentId: z.string(),
+  /** The torrent's name at import time. */
+  name: z.string(),
+  moduleId: ROOT_FOLDER_MODULE.nullable(),
+  status: DOWNLOAD_IMPORT_STATUS,
+  reason: DOWNLOAD_IMPORT_REASON.nullable(),
+  filesImported: z.number().int().min(0),
+  /** Media files skipped: unparseable, or already present with equal size. */
+  filesSkipped: z.number().int().min(0),
+  createdAt: z.string(),
+});
+export type DownloadImportDto = z.infer<typeof DOWNLOAD_IMPORT_DTO>;
+
+export const DOWNLOAD_IMPORT_LIST_RESPONSE = z.object({
+  imports: z.array(DOWNLOAD_IMPORT_DTO),
+});
+export type DownloadImportListResponse = z.infer<typeof DOWNLOAD_IMPORT_LIST_RESPONSE>;
+
+/**
  * Search fan-out outcome: merged, deduplicated releases plus per-indexer
  * failures. A search where some indexers failed still answers 200 — the
  * errors array says which indexers didn't contribute.

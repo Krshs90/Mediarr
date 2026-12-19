@@ -60,6 +60,21 @@ import {
   runIndexerHealthCheck,
 } from './jobs/indexer-health.js';
 import { LIBRARY_SYNC_INTERVAL_MS, runLibrarySync } from './jobs/library-sync.js';
+import {
+  DOWNLOAD_IMPORT_INTERVAL_MS,
+  runDownloadImportSweep,
+} from './jobs/download-import.js';
+import type { DownloadImportDeps } from './download-import/pipeline.js';
+import { createDownloadImportStore } from './download-import/store.js';
+import { createDownloadImportSettingsStore } from './download-import/settings.js';
+import { createFsOps } from './download-import/fsops.js';
+import { createDownloadClientStore } from './download-clients/store.js';
+import { createDownloadClientService } from './download-clients/service.js';
+import { createRootFolderStore } from './root-folders/store.js';
+import { createEpisodeNamingStore } from './episode-naming/store.js';
+import { createMovieNamingStore } from './movie-naming/store.js';
+import { createMusicNamingStore } from './music-naming/store.js';
+import { createBookNamingStore } from './book-naming/store.js';
 import { runMovieMetadataRefreshJob } from './jobs/movie-metadata-refresh.js';
 import {
   TV_METADATA_REFRESH_INTERVAL_MS,
@@ -128,6 +143,32 @@ async function main(): Promise<void> {
     store: indexerStore,
     credentialKey: config.credentialKey,
   });
+  // Download import pipeline (issue #32): the worker-side half — the admin
+  // API builds its own store/settings instances in app.ts.
+  const episodeNamingStore = createEpisodeNamingStore(db);
+  const movieNamingStore = createMovieNamingStore(db);
+  const musicNamingStore = createMusicNamingStore(db);
+  const bookNamingStore = createBookNamingStore(db);
+  const downloadImportDeps: DownloadImportDeps = {
+    clientService: createDownloadClientService({
+      store: createDownloadClientStore(db),
+      credentialKey: config.credentialKey,
+    }),
+    importStore: createDownloadImportStore(db),
+    settingsStore: createDownloadImportSettingsStore(db),
+    rootFolderStore: createRootFolderStore(db),
+    namingFormats: {
+      tv: () => episodeNamingStore.getFormat(),
+      movies: () => movieNamingStore.getFormat(),
+      music: () => musicNamingStore.getFormat(),
+      books: () => bookNamingStore.getFormat(),
+    },
+    fsOps: createFsOps(),
+    enqueueModuleSync: async () => {
+      const job = await queue.add(JOB_NAMES.moduleSync, {});
+      return String(job.id);
+    },
+  };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
       const summary = await runLibrarySync(job.data, librarySyncDeps, logger);
@@ -140,6 +181,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.indexerHealth]: async () => {
       const sweep = await runIndexerHealthCheck(indexerHealthService, logger);
       logger.info(sweep, 'Indexer health sweep completed');
+    },
+    [JOB_NAMES.downloadImport]: async () => {
+      const summary = await runDownloadImportSweep(downloadImportDeps, logger);
+      logger.info(summary, 'Download import sweep completed');
     },
     [JOB_NAMES.tvImport]: async () => {
       // The opt-in is read per run (issue #98): a settings change applies
@@ -214,6 +259,18 @@ async function main(): Promise<void> {
     { every: INDEXER_HEALTH_INTERVAL_MS },
     {
       name: JOB_NAMES.indexerHealth,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
+  // Download import sweep (#32): checks every configured client for
+  // completed torrents and places their files into the module root folders;
+  // manual trigger: POST /download-imports/sweep.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.downloadImport,
+    { every: DOWNLOAD_IMPORT_INTERVAL_MS },
+    {
+      name: JOB_NAMES.downloadImport,
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },

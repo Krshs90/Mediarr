@@ -41,7 +41,7 @@ export {
   type MovieImportStore,
   type MovieRow,
 } from './import/store.js';
-export { parseMovieQuality, parseMovieYear } from './import/filename.js';
+export { parseMovieQuality, parseMovieTitle, parseMovieYear } from './import/filename.js';
 export {
   runMovieMetadataRefresh,
   toReleaseYear,

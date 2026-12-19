@@ -1,0 +1,904 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  DownloadClientDto,
+  DownloadImportSettings,
+  RootFolderModule,
+  TorrentDto,
+} from '@mediarr/shared';
+import type { RootFolderRow } from '../root-folders/store.js';
+import type { FsOps } from './fsops.js';
+import type { DownloadImportDeps, DownloadImportSweepSummary } from './pipeline.js';
+import { runDownloadImport } from './pipeline.js';
+import type { DownloadImportSettingsStore } from './settings.js';
+import type { DownloadImportRow, DownloadImportStore } from './store.js';
+
+/**
+ * The download→library pipeline (#32) end to end: an in-memory fake
+ * filesystem (inodes, errno injection for EXDEV/io_error/chmod faults),
+ * fake stores and client service — no Postgres, no Redis, no real files.
+ * Every branch of the sweep is covered: placement modes, the cross-device
+ * fallback, every static failure reason, idempotent re-runs, duplicate
+ * skips, per-client isolation, and the sync-enqueue contract.
+ */
+
+interface FakeEntry {
+  inode: number;
+  size: number;
+  isDirectory: boolean;
+  mode: number;
+}
+
+interface FakeFsKnobs {
+  links: number;
+  moves: number;
+  chmods: Array<{ path: string; mode: number }>;
+  /** Set to make every link() fail with this errno code (EXDEV fallback). */
+  linkFailCode: string | null;
+  /** link() fails with EIO for these source paths (inner io_error path). */
+  failLinkSources: Set<string>;
+  /** stat() fails with EIO for these paths (the sweep-level safety net). */
+  failStatPaths: Set<string>;
+  /** When true, every chmod() fails (best-effort permissions path). */
+  failChmod: boolean;
+}
+
+interface FakeFs extends FsOps {
+  entries: Map<string, FakeEntry>;
+  knobs: FakeFsKnobs;
+  addDir(path: string): void;
+  addFile(path: string, size: number): void;
+  get(path: string): FakeEntry | undefined;
+}
+
+function createFakeFs(): FakeFs {
+  const entries = new Map<string, FakeEntry>();
+  const knobs: FakeFsKnobs = {
+    links: 0,
+    moves: 0,
+    chmods: [],
+    linkFailCode: null,
+    failLinkSources: new Set(),
+    failStatPaths: new Set(),
+    failChmod: false,
+  };
+  let nextInode = 1000;
+
+  function errno(code: string): Error {
+    return Object.assign(new Error(`fake fs: ${code}`), { code });
+  }
+
+  /** Creates path and any missing parents as directories (mkdir -p). */
+  function ensureDir(path: string): void {
+    let current = '';
+    for (const part of path.split('/')) {
+      if (part === '') {
+        continue;
+      }
+      current += `/${part}`;
+      const existing = entries.get(current);
+      if (existing === undefined) {
+        entries.set(current, { inode: nextInode++, size: 0, isDirectory: true, mode: 0o755 });
+      } else if (!existing.isDirectory) {
+        throw errno('ENOTDIR');
+      }
+    }
+  }
+
+  return {
+    entries,
+    knobs,
+    addDir(path) {
+      ensureDir(path);
+    },
+    addFile(path, size) {
+      const parent = path.slice(0, path.lastIndexOf('/'));
+      if (parent !== '') {
+        ensureDir(parent);
+      }
+      entries.set(path, { inode: nextInode++, size, isDirectory: false, mode: 0o644 });
+    },
+    get(path) {
+      return entries.get(path);
+    },
+    async mkdir(path) {
+      const existing = entries.get(path);
+      if (existing !== undefined) {
+        if (!existing.isDirectory) {
+          throw errno('EEXIST');
+        }
+        return;
+      }
+      ensureDir(path);
+    },
+    async stat(path) {
+      if (knobs.failStatPaths.has(path)) {
+        throw errno('EIO');
+      }
+      const entry = entries.get(path);
+      return entry === undefined ? null : { size: entry.size, isDirectory: entry.isDirectory };
+    },
+    async readdir(path) {
+      const entry = entries.get(path);
+      if (entry === undefined) {
+        throw errno('ENOENT');
+      }
+      if (!entry.isDirectory) {
+        throw errno('ENOTDIR');
+      }
+      const prefix = `${path}/`;
+      const names: string[] = [];
+      for (const candidate of entries.keys()) {
+        if (!candidate.startsWith(prefix)) {
+          continue;
+        }
+        const rest = candidate.slice(prefix.length);
+        if (rest !== '' && !rest.includes('/')) {
+          names.push(rest);
+        }
+      }
+      return names.sort();
+    },
+    async link(from, to) {
+      if (knobs.linkFailCode !== null) {
+        throw errno(knobs.linkFailCode);
+      }
+      if (knobs.failLinkSources.has(from)) {
+        throw errno('EIO');
+      }
+      const source = entries.get(from);
+      if (source === undefined) {
+        throw errno('ENOENT');
+      }
+      if (entries.has(to)) {
+        throw errno('EEXIST');
+      }
+      entries.set(to, { ...source });
+      knobs.links += 1;
+    },
+    async rename(from, to) {
+      const source = entries.get(from);
+      if (source === undefined) {
+        throw errno('ENOENT');
+      }
+      entries.delete(from);
+      entries.set(to, source);
+      knobs.moves += 1;
+    },
+    async chmod(path, mode) {
+      if (knobs.failChmod) {
+        throw errno('EPERM');
+      }
+      const entry = entries.get(path);
+      if (entry === undefined) {
+        throw errno('ENOENT');
+      }
+      entry.mode = mode;
+      knobs.chmods.push({ path, mode });
+    },
+  };
+}
+
+function fakeClientDto(id: string): DownloadClientDto {
+  return {
+    id,
+    name: `client-${id}`,
+    type: 'transmission',
+    url: 'http://localhost:9091',
+    username: null,
+    createdAt: '2026-12-18T00:00:00.000Z',
+    health: null,
+  };
+}
+
+function torrent(overrides: Partial<TorrentDto> & { id: string }): TorrentDto {
+  return {
+    name: `torrent-${overrides.id}`,
+    status: 'seeding',
+    progress: 1,
+    downloadPath: null,
+    category: null,
+    addedAt: null,
+    completedAt: null,
+    ...overrides,
+  };
+}
+
+function rootFolder(moduleId: RootFolderModule, path: string): RootFolderRow {
+  return {
+    id: `rf-${moduleId}`,
+    moduleId,
+    path,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+  };
+}
+
+interface FakeClient {
+  id: string;
+  torrents: TorrentDto[];
+  /** When true, listTorrents throws (the unreachable-client path). */
+  listFails?: boolean;
+}
+
+interface HarnessOptions {
+  settings?: Partial<DownloadImportSettings>;
+  clients?: FakeClient[];
+  rootFolders?: RootFolderRow[];
+  /** Stored naming formats; absent modules fall back to the shared defaults. */
+  namingFormats?: Partial<Record<RootFolderModule, string>>;
+  /** Pre-existing tracking rows (the untracked filter's input). */
+  tracked?: DownloadImportRow[];
+  insertFails?: boolean;
+  syncFails?: boolean;
+}
+
+function createHarness(options: HarnessOptions = {}) {
+  const fs = createFakeFs();
+  const settings: DownloadImportSettings = {
+    mode: 'hardlink',
+    fileMode: null,
+    ...options.settings,
+  };
+  const clients = options.clients ?? [];
+  const rootFolders = options.rootFolders ?? [];
+  const storedFormats = options.namingFormats ?? {};
+  const rows = [...(options.tracked ?? [])];
+
+  const importStore: DownloadImportStore = {
+    async insert(row) {
+      if (options.insertFails === true) {
+        throw new Error('database down');
+      }
+      const duplicate = rows.some(
+        (existing) => existing.clientId === row.clientId && existing.torrentId === row.torrentId,
+      );
+      if (duplicate) {
+        return null;
+      }
+      const created: DownloadImportRow = {
+        ...row,
+        id: `row-${rows.length + 1}`,
+        createdAt: new Date('2026-12-18T00:00:00Z'),
+      };
+      rows.push(created);
+      return created;
+    },
+    async list(limit) {
+      return [...rows].reverse().slice(0, limit);
+    },
+    async existingTorrentIds(clientId) {
+      return new Set(
+        rows.filter((row) => row.clientId === clientId).map((row) => row.torrentId),
+      );
+    },
+  };
+
+  const settingsStore: DownloadImportSettingsStore = {
+    async getSettings() {
+      return { ...settings };
+    },
+    async setMode(mode) {
+      settings.mode = mode;
+    },
+    async setFileMode(fileMode) {
+      settings.fileMode = fileMode;
+    },
+  };
+
+  const clientService = {
+    async list(): Promise<DownloadClientDto[]> {
+      return clients.map((client) => fakeClientDto(client.id));
+    },
+    async listTorrents(clientId: string): Promise<TorrentDto[]> {
+      const client = clients.find((candidate) => candidate.id === clientId);
+      if (client === undefined || client.listFails === true) {
+        throw new Error('client unreachable');
+      }
+      return client.torrents;
+    },
+  };
+
+  let syncCalls = 0;
+  const deps: DownloadImportDeps = {
+    clientService,
+    importStore,
+    settingsStore,
+    rootFolderStore: {
+      async list() {
+        return rootFolders;
+      },
+    },
+    namingFormats: {
+      tv: async () => storedFormats.tv ?? null,
+      movies: async () => storedFormats.movies ?? null,
+      music: async () => storedFormats.music ?? null,
+      books: async () => storedFormats.books ?? null,
+    },
+    fsOps: fs,
+    async enqueueModuleSync() {
+      syncCalls += 1;
+      if (options.syncFails === true) {
+        throw new Error('queue down');
+      }
+      return `sync-job-${syncCalls}`;
+    },
+  };
+
+  const logger = { warn: vi.fn(), error: vi.fn() };
+
+  return {
+    fs,
+    deps,
+    logger,
+    rows,
+    get syncCalls(): number {
+      return syncCalls;
+    },
+    run(): Promise<DownloadImportSweepSummary> {
+      return runDownloadImport(deps, logger);
+    },
+  };
+}
+
+function tvHarness(): ReturnType<typeof createHarness> {
+  return createHarness({
+    clients: [
+      {
+        id: 'c1',
+        torrents: [
+          torrent({ id: 't1', category: 'tv', downloadPath: '/dl' }),
+        ],
+      },
+    ],
+    rootFolders: [rootFolder('tv', '/library')],
+  });
+}
+
+describe('runDownloadImport — placement', () => {
+  it('hardlinks by default: the file lands in the entity layout and stays in the client', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toEqual({
+      clients: 1,
+      checked: 1,
+      imported: 1,
+      failed: 0,
+      filesImported: 1,
+      filesSkipped: 0,
+      syncEnqueued: true,
+    });
+    const target = '/library/Show/Season 01/Show - S01E02.mkv';
+    expect(harness.fs.get(target)?.size).toBe(2048);
+    // Hardlink: the download-side copy survives — seeding continues.
+    expect(harness.fs.get('/dl/Show.S01E02.1080p.mkv')).toBeDefined();
+    expect(harness.fs.get(target)?.inode).toBe(harness.fs.get('/dl/Show.S01E02.1080p.mkv')?.inode);
+    expect(harness.fs.knobs.links).toBe(1);
+    expect(harness.fs.knobs.moves).toBe(0);
+    expect(harness.rows).toHaveLength(1);
+    expect(harness.rows[0]).toMatchObject({
+      clientId: 'c1',
+      torrentId: 't1',
+      moduleId: 'tv',
+      status: 'imported',
+      reason: null,
+      filesImported: 1,
+      filesSkipped: 0,
+    });
+    expect(harness.syncCalls).toBe(1);
+  });
+
+  it('move mode relocates the file instead', async () => {
+    const harness = createHarness({
+      settings: { mode: 'move' },
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    const target = '/library/Show/Season 01/Show - S01E02.mkv';
+    expect(harness.fs.get(target)?.size).toBe(2048);
+    // Move: the download-side copy is gone — the client loses the file.
+    expect(harness.fs.get('/dl/Show.S01E02.1080p.mkv')).toBeUndefined();
+    expect(harness.fs.knobs.moves).toBe(1);
+    expect(harness.fs.knobs.links).toBe(0);
+  });
+
+  it('falls back to move when the filesystem cannot hardlink (EXDEV)', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.fs.knobs.linkFailCode = 'EXDEV';
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    const target = '/library/Show/Season 01/Show - S01E02.mkv';
+    expect(harness.fs.get(target)?.size).toBe(2048);
+    expect(harness.fs.get('/dl/Show.S01E02.1080p.mkv')).toBeUndefined();
+    expect(harness.fs.knobs.moves).toBe(1);
+  });
+
+  it('reports io_error with the files that landed when placement fails mid-torrent', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl/Show.S01E02.mkv', 1024);
+    // EIO is not a fallback code: the second file aborts the torrent.
+    harness.fs.knobs.failLinkSources.add('/dl/Show.S01E02.mkv');
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 1, failed: 1, filesImported: 1 });
+    expect(harness.rows[0]).toMatchObject({
+      status: 'failed',
+      reason: 'io_error',
+      moduleId: 'tv',
+      filesImported: 1,
+    });
+    // The first file landed before the failure — it stays.
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E01.mkv')).toBeDefined();
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      { clientId: 'c1', torrentId: 't1', reason: 'io_error' },
+      'Download import placement failed',
+    );
+  });
+
+  it('applies the configured file mode to placed files', async () => {
+    const harness = createHarness({
+      settings: { fileMode: '640' },
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.knobs.chmods).toEqual([
+      { path: '/library/Show/Season 01/Show - S01E02.mkv', mode: 0o640 },
+    ]);
+  });
+
+  it('treats a chmod failure as best-effort — the placement is the outcome', async () => {
+    const harness = createHarness({
+      settings: { fileMode: '640' },
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.fs.knobs.failChmod = true;
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.rows[0]?.status).toBe('imported');
+  });
+
+  it('renders placed files through a stored naming format', async () => {
+    const harness = createHarness({
+      namingFormats: { tv: '{series} S{season:00}E{episode:00}' },
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    await harness.run();
+
+    expect(harness.fs.get('/library/Show/Season 01/Show S01E02.mkv')).toBeDefined();
+  });
+});
+
+describe('runDownloadImport — static failure reasons', () => {
+  /** Builds a single-client/single-torrent harness; the caller seeds the fs and runs. */
+  function failedHarness(
+    torrentOverrides: Partial<TorrentDto>,
+    options: HarnessOptions = {},
+  ): ReturnType<typeof createHarness> {
+    return createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl', ...torrentOverrides })],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      ...options,
+    });
+  }
+
+  it('records no_category for torrents without a category', async () => {
+    const harness = failedHarness({ id: 't1', category: null, downloadPath: '/dl' });
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 1, failed: 1 });
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'no_category', moduleId: null });
+  });
+
+  it('records unknown_category for labels the map does not know', async () => {
+    const harness = failedHarness({ id: 't1', category: 'random-label', downloadPath: '/dl' });
+
+    const summary = await harness.run();
+
+    expect(summary.failed).toBe(1);
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'unknown_category', moduleId: null });
+  });
+
+  it('records no_save_path when the client does not report the path', async () => {
+    const harness = failedHarness({ id: 't1', category: 'tv', downloadPath: null });
+
+    const summary = await harness.run();
+
+    expect(summary.failed).toBe(1);
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'no_save_path', moduleId: 'tv' });
+  });
+
+  it('records no_root_folder when the module has no root folder', async () => {
+    const harness = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' }, { rootFolders: [] });
+
+    const summary = await harness.run();
+
+    expect(summary.failed).toBe(1);
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'no_root_folder', moduleId: 'tv' });
+  });
+
+  it('records no_files for an empty save path and for subtitle-only saves', async () => {
+    const empty = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' });
+    empty.fs.addDir('/dl');
+    const emptySummary = await empty.run();
+    expect(emptySummary).toMatchObject({ checked: 1, failed: 1 });
+    expect(empty.rows[0]).toMatchObject({ status: 'failed', reason: 'no_files' });
+
+    const subtitles = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' });
+    subtitles.fs.addFile('/dl/Show.S01E01.en.srt', 5);
+    const subtitleSummary = await subtitles.run();
+    expect(subtitleSummary).toMatchObject({ checked: 1, failed: 1 });
+    expect(subtitles.rows[0]).toMatchObject({ status: 'failed', reason: 'no_files' });
+  });
+
+  it('records unparseable when no file in the save path can be attributed', async () => {
+    const harness = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' });
+    harness.fs.addFile('/dl/random.mkv', 1024);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 1, failed: 1 });
+    expect(harness.rows[0]).toMatchObject({
+      status: 'failed',
+      reason: 'unparseable',
+      moduleId: 'tv',
+      filesImported: 0,
+      filesSkipped: 1,
+    });
+  });
+
+  it('records target_conflict when the target holds a file of a different size', async () => {
+    const harness = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' });
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E01.mkv', 999);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 1, failed: 1 });
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'target_conflict' });
+  });
+
+  it('records target_conflict when a directory sits where the file should land', async () => {
+    const harness = failedHarness({ id: 't1', category: 'tv', downloadPath: '/dl' });
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addDir('/library/Show/Season 01/Show - S01E01.mkv');
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 1, failed: 1 });
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'target_conflict' });
+  });
+
+  it('records io_error through the sweep-level safety net and keeps going', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'tv', downloadPath: '/dl' }),
+            torrent({ id: 't2', category: 'tv', downloadPath: '/dl2' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl2/Show.S01E02.mkv', 1024);
+    // A fault DURING the walk escapes importTorrent's inner catch — the
+    // sweep-level net records it and the next torrent still runs.
+    harness.fs.knobs.failStatPaths.add('/dl/Show.S01E01.mkv');
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 2, imported: 1, failed: 1 });
+    expect(harness.rows[0]).toMatchObject({
+      torrentId: 't1',
+      status: 'failed',
+      reason: 'io_error',
+      moduleId: null,
+    });
+    expect(harness.rows[1]).toMatchObject({ torrentId: 't2', status: 'imported' });
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      { clientId: 'c1', torrentId: 't1', code: 'EIO' },
+      'Download import failed',
+    );
+  });
+});
+
+describe('runDownloadImport — skipping and idempotency', () => {
+  it('skips an already-placed file of equal size as a duplicate', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E01.mkv', 1024);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({
+      imported: 1,
+      filesImported: 0,
+      filesSkipped: 1,
+      syncEnqueued: false,
+    });
+    expect(harness.rows[0]).toMatchObject({
+      status: 'imported',
+      reason: null,
+      filesImported: 0,
+      filesSkipped: 1,
+    });
+    expect(harness.syncCalls).toBe(0);
+  });
+
+  it('does not re-check torrents that already have a tracking row', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      tracked: [
+        {
+          id: 'row-1',
+          clientId: 'c1',
+          torrentId: 't1',
+          name: 'torrent-t1',
+          moduleId: 'tv',
+          status: 'imported',
+          reason: null,
+          filesImported: 1,
+          filesSkipped: 0,
+          createdAt: new Date('2026-12-17T00:00:00Z'),
+        },
+      ],
+    });
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 0, imported: 0, failed: 0 });
+    expect(harness.rows).toHaveLength(1);
+    expect(harness.fs.knobs.links).toBe(0);
+  });
+
+  it('only considers completed torrents — seeding, full progress, or a completion time', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'tv', downloadPath: '/dl', status: 'downloading', progress: 0.4 }),
+            torrent({ id: 't2', category: 'tv', downloadPath: '/dl2', status: 'seeding', progress: 0 }),
+            torrent({ id: 't3', category: 'tv', downloadPath: '/dl3', status: 'downloading', progress: 1 }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl2/Show.S01E02.mkv', 1024);
+    harness.fs.addFile('/dl3/Show.S01E03.mkv', 1024);
+
+    const summary = await harness.run();
+
+    // t1 is still downloading and carries no completion signal: skipped.
+    expect(summary).toMatchObject({ checked: 2, imported: 2, filesImported: 2 });
+    expect(harness.rows.map((row) => row.torrentId)).toEqual(['t2', 't3']);
+  });
+
+  it('re-runs idempotently: the second sweep checks nothing and changes nothing', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const first = await harness.run();
+    expect(first.imported).toBe(1);
+
+    const second = await harness.run();
+
+    expect(second).toEqual({
+      clients: 1,
+      checked: 0,
+      imported: 0,
+      failed: 0,
+      filesImported: 0,
+      filesSkipped: 0,
+      syncEnqueued: false,
+    });
+    expect(harness.rows).toHaveLength(1);
+    expect(harness.fs.knobs.links).toBe(1);
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+  });
+});
+
+describe('runDownloadImport — clients, sync, infrastructure', () => {
+  it('isolates an unreachable client: its torrents are never listed, others proceed', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', listFails: true, torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+        { id: 'c2', torrents: [torrent({ id: 't2', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ clients: 2, checked: 1, imported: 1 });
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', code: 'internal_error' },
+      'Download client listing failed',
+    );
+    // No rows for the failed client — its torrents stay untracked and
+    // retry on the next sweep.
+    expect(harness.rows.every((row) => row.clientId === 'c2')).toBe(true);
+    expect(harness.rows).toHaveLength(1);
+  });
+
+  it('does not enqueue a sync when nothing was placed', async () => {
+    const harness = createHarness({
+      clients: [{ id: 'c1', torrents: [torrent({ id: 't1', category: null, downloadPath: '/dl' })] }],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.failed).toBe(1);
+    expect(summary.syncEnqueued).toBe(false);
+    expect(harness.syncCalls).toBe(0);
+  });
+
+  it('survives a failed sync enqueue — the placements still stand', async () => {
+    const harness = createHarness({
+      syncFails: true,
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, filesImported: 1, syncEnqueued: false });
+    expect(harness.rows[0]?.status).toBe('imported');
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { code: 'enqueue_failed' },
+      'Module sync enqueue after download import failed',
+    );
+  });
+
+  it('propagates an insert failure — infrastructure failures are loud', async () => {
+    const harness = createHarness({
+      insertFails: true,
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    await expect(harness.run()).rejects.toThrow('database down');
+  });
+});
+
+describe('runDownloadImport — module coverage', () => {
+  it('imports a movie through the radarr alias into the title folder', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'radarr', downloadPath: '/dl' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('movies', '/library')],
+    });
+    harness.fs.addFile('/dl/The.Matrix.1999.1080p.BluRay.x264.mkv', 4096);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/The Matrix (1999)/The Matrix (1999).mkv')).toBeDefined();
+    expect(harness.rows[0]).toMatchObject({ moduleId: 'movies', status: 'imported' });
+  });
+
+  it('imports a music track into the artist/album layout', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'music', downloadPath: '/dl' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+    });
+    harness.fs.addFile('/dl/Daft Punk - Discovery - 01 - One More Time.flac', 8192);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(
+      harness.fs.get('/library/Daft Punk/Discovery/Daft Punk - Discovery - 01 - One More Time.flac'),
+    ).toBeDefined();
+    expect(harness.rows[0]).toMatchObject({ moduleId: 'music', status: 'imported' });
+  });
+
+  it('imports a book into the author layout', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'readarr', downloadPath: '/dl' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+    });
+    harness.fs.addFile('/dl/Rick Riordan - The Lost Hero.epub', 512);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/Rick Riordan/Rick Riordan - The Lost Hero.epub')).toBeDefined();
+    expect(harness.rows[0]).toMatchObject({ moduleId: 'books', status: 'imported' });
+  });
+
+  it('imports multi-file torrents: nested files land, subtitles stay out, unparseables count as skips', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl/Subs/Show.S01E02.mkv', 2048);
+    harness.fs.addFile('/dl/Show.S01E01.en.srt', 5);
+    harness.fs.addFile('/dl/random.mkv', 4096);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({
+      imported: 1,
+      filesImported: 2,
+      filesSkipped: 1,
+      syncEnqueued: true,
+    });
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E01.mkv')).toBeDefined();
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+    // The subtitle never reaches placement; the unparseable file is
+    // skipped and counted — never guessed.
+    expect(harness.fs.get('/library/Show/Season 01/random.mkv')).toBeUndefined();
+    expect(harness.rows[0]).toMatchObject({ filesImported: 2, filesSkipped: 1 });
+  });
+});

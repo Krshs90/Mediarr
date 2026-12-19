@@ -112,3 +112,87 @@ export function parseMovieYear(path: string): number | null {
   const match = YEAR_PATTERN.exec(normalize(baseName(path)));
   return match?.[1] === undefined ? null : Number(match[1]);
 }
+
+/**
+ * Pixel-count resolutions ("1080x1920") are not quality-catalog tokens,
+ * but the #87 guardrails that keep them out of episode numbers keep them
+ * out of titles for the same reason. Title-only; the quality matrix above
+ * is untouched.
+ */
+const PIXEL_COUNT_PATTERN = /\b\d{3,4}x\d{3,4}\b/i;
+
+/**
+ * Removes quality/release tokens from a candidate title, reusing
+ * parseMovieQuality's matrix verbatim so the two can't drift — the TV
+ * module's #98 title-cleanup approach (the modules are self-contained
+ * workspaces, so the matrix is duplicated deliberately). Detection runs
+ * on a copy with release separators folded to spaces — "WEB-DL" folds to
+ * "WEB DL" exactly like the quality normalizer — but removals are masked
+ * back onto the original text, so interior hyphens survive. The advancing
+ * window removes every occurrence; matches are never empty, so each loop
+ * terminates.
+ */
+function stripQualityTokens(text: string): string {
+  const folded = text.replaceAll(/[-_+]/g, ' ');
+  const removed = new Set<number>();
+  const patterns: RegExp[] = [
+    RESOLUTION_PATTERN,
+    ...SOURCE_PATTERNS.map(([, pattern]) => pattern),
+    PIXEL_COUNT_PATTERN,
+  ];
+  for (const pattern of patterns) {
+    let from = 0;
+    for (;;) {
+      const match = pattern.exec(folded.slice(from));
+      if (match === null) {
+        break;
+      }
+      const start = from + match.index;
+      for (let i = start; i < start + match[0].length; i++) {
+        removed.add(i);
+      }
+      from = start + match[0].length;
+    }
+  }
+  return text
+    .split('')
+    .filter((_, index) => !removed.has(index))
+    .join('');
+}
+
+/**
+ * Release-name title extraction (#32 download import) — the movies-module
+ * counterpart of the TV module's parseSeriesTitle (#98): base name,
+ * extension stripped, cut at the release-year token, quality/release
+ * tokens removed, separators folded. Original case is preserved so
+ * exact-title matching works against tracked rows.
+ *
+ * The year token is cut only when it is not at position 0 — a title that
+ * IS a year ("2012") keeps the whole name, mirroring parseMovieYear's
+ * documented behavior. Returns null when nothing survives cleanup — the
+ * download import reports the file unparseable and never guesses. Tokens
+ * outside the matrix (x264, release groups) are not stripped; extending
+ * the matrix extends this too. Pixel counts like "1080x1920" ARE
+ * stripped — the #87 guardrails keep them out of titles for the same
+ * reason they stay out of year tokens.
+ */
+export function parseMovieTitle(path: string): string | null {
+  const raw = stripExtension(baseName(path));
+
+  // Cut at the first release-year token; the digit/letter boundary guards
+  // keep quality tokens and pixel counts from posing as years. A match at
+  // position 0 is the title itself and is never cut.
+  const yearMatch = YEAR_PATTERN.exec(raw);
+  const head = yearMatch !== null && yearMatch.index > 0 ? raw.slice(0, yearMatch.index) : raw;
+
+  // Scene separators become spaces (that's how tracked titles are
+  // written); hyphens are title characters and survive ("Spider-Man").
+  let title = head.replaceAll(/[._+]/g, ' ');
+  title = stripQualityTokens(title);
+  title = title.replaceAll(/\s+/g, ' ').trim();
+  // Leading/trailing separators are layout noise, never part of a title;
+  // interior ones are ("Spider-Man"). The paren set matters: cutting
+  // "The Matrix (1999)" at the year leaves "The Matrix (" behind.
+  title = title.replace(/^[\s_()-]+/, '').replace(/[\s_()-]+$/, '');
+  return title === '' ? null : title;
+}

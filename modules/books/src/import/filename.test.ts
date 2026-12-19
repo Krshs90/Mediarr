@@ -7,7 +7,11 @@ describe('parseBookPath', () => {
     const parsed = parseBookPath(
       '/data/media/books/Rick Riordan/Daughter of the Deep/Rick Riordan - Daughter of the Deep.epub',
     );
-    expect(parsed).toEqual({ author: 'Rick Riordan', bookYear: null });
+    expect(parsed).toEqual({
+      author: 'Rick Riordan',
+      bookYear: null,
+      title: 'Daughter of the Deep',
+    });
 
     // A title containing " - " still splits at the AUTHOR boundary (lazy).
     const multi = parseBookPath(
@@ -27,12 +31,16 @@ describe('parseBookPath', () => {
     const parsed = parseBookPath(
       '/data/media/books/Rick Riordan/The Lost Hero/The Lost Hero.epub',
     );
-    expect(parsed).toEqual({ author: 'Rick Riordan', bookYear: null });
+    expect(parsed).toEqual({
+      author: 'Rick Riordan',
+      bookYear: null,
+      title: 'The Lost Hero',
+    });
   });
 
   it('recovers the year from a trailing "(YYYY)" on the book directory', () => {
     const parsed = parseBookPath('/books/Some Author/The Dune (1965)/Some Author - The Dune.epub');
-    expect(parsed).toEqual({ author: 'Some Author', bookYear: 1965 });
+    expect(parsed).toEqual({ author: 'Some Author', bookYear: 1965, title: 'The Dune' });
   });
 
   it('ignores bracketed noise that is not a 18xx-20xx year suffix', () => {
@@ -45,19 +53,20 @@ describe('parseBookPath', () => {
   it('requires BOTH directory levels — a lone directory is never the author', () => {
     // One directory level: the file's own folder is never the author.
     const parsed = parseBookPath('/books/loose-file.epub');
-    expect(parsed).toEqual({ author: null, bookYear: null });
+    expect(parsed).toEqual({ author: null, bookYear: null, title: null });
   });
 
   it('reports nulls when nothing is recoverable', () => {
     const parsed = parseBookPath('/just-a-folder/file.epub');
-    expect(parsed).toEqual({ author: null, bookYear: null });
+    expect(parsed).toEqual({ author: null, bookYear: null, title: null });
   });
 
   it('handles a bare filename with no directories at all', () => {
-    expect(parseBookPath('book.epub')).toEqual({ author: null, bookYear: null });
+    expect(parseBookPath('book.epub')).toEqual({ author: null, bookYear: null, title: null });
     expect(parseBookPath('Some Author - A Title.epub')).toEqual({
       author: 'Some Author',
       bookYear: null,
+      title: 'A Title',
     });
   });
 
@@ -73,6 +82,34 @@ describe('parseBookPath', () => {
       `/data/media/books/Rick Riordan/The Tyrant\u007Fs Tomb/Rick Riordan - The Tyrant\u007Fs Tomb.epub`,
     );
     expect(parsed.author).toBe('Rick Riordan');
+  });
+});
+
+describe('parseBookPath — title extraction (#32 download import)', () => {
+  it('takes the title from the two-token filename shape', () => {
+    expect(parseBookPath('Rick Riordan - The Lost Hero.epub').title).toBe('The Lost Hero');
+    // A title containing " - " keeps everything after the FIRST split.
+    expect(
+      parseBookPath('Rick Riordan - Percy Jackson - The Demigod Files.mobi').title,
+    ).toBe('Percy Jackson - The Demigod Files');
+  });
+
+  it('falls back to the book directory with the year suffix removed', () => {
+    const parsed = parseBookPath('/books/Some Author/The Dune (1965)/file.epub');
+    expect(parsed.title).toBe('The Dune');
+    expect(parsed.bookYear).toBe(1965);
+    const noYear = parseBookPath('/books/Some Author/Dune/file.epub');
+    expect(noYear.title).toBe('Dune');
+  });
+
+  it('prefers the filename title over the directory', () => {
+    const parsed = parseBookPath('/books/Author/Wrong Dir (2001)/Author - The Right Title.epub');
+    expect(parsed.title).toBe('The Right Title');
+  });
+
+  it('reports null when neither the filename nor the directory carries a title', () => {
+    expect(parseBookPath('/books/file.epub').title).toBeNull();
+    expect(parseBookPath('file.epub').title).toBeNull();
   });
 });
 

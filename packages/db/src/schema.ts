@@ -518,6 +518,41 @@ export const downloadClients = pgTable('download_clients', {
   health: jsonb('health'),
 });
 
+// Download import tracking (M10, issue #32): one row per processed
+// completed torrent — the pipeline's report surface. Failed imports carry
+// a static reason code (DOWNLOAD_IMPORT_REASON in @mediarr/shared) as
+// plain text, the same posture as media_libraries.last_error: the
+// vocabulary can grow without an ALTER TYPE. moduleId reuses the
+// root-folder module enum — it is the same four-module content domain —
+// and stays null for torrents whose category maps to no module.
+export const downloadImportStatusEnum = pgEnum('download_import_status', [
+  'imported',
+  'failed',
+]);
+
+export const downloadImports = pgTable(
+  'download_imports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => downloadClients.id, { onDelete: 'cascade' }),
+    /** Client-stable torrent identifier: the info hash. */
+    torrentId: text('torrent_id').notNull(),
+    /** The torrent's name at import time. */
+    name: text('name').notNull(),
+    moduleId: rootFolderModuleEnum('module_id'),
+    status: downloadImportStatusEnum('status').notNull(),
+    reason: text('reason'),
+    filesImported: integer('files_imported').notNull().default(0),
+    filesSkipped: integer('files_skipped').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  // One row per torrent per client: the unique pair is what makes the
+  // sweep's "untracked torrents" filter race-free at the DB level.
+  (table) => [unique().on(table.clientId, table.torrentId)],
+);
+
 export const settings = pgTable('settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').notNull(),
