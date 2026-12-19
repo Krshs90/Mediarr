@@ -277,6 +277,15 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
       if (spec.paused === true) {
         fields.push(['stopped', 'true']);
       }
+      if (spec.seedRatioLimit !== undefined) {
+        fields.push(['ratioLimit', String(spec.seedRatioLimit)]);
+      }
+      if (spec.seedLimitMinutes !== undefined) {
+        // The add endpoint takes the idle-seeding limit in minutes and
+        // the fields exist since API 2.8.1; older daemons ignore unknown
+        // multipart fields — the best-effort posture covers them.
+        fields.push(['seedingTimeLimit', String(spec.seedLimitMinutes)]);
+      }
       const headers: Record<string, string> = {
         Origin: origin,
         'Content-Type': `multipart/form-data; boundary=${ADD_BOUNDARY}`,

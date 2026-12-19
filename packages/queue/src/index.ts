@@ -10,6 +10,7 @@ export const JOB_NAMES = {
   indexerHealth: 'indexer.health',
   downloadClientHealth: 'download-client.health',
   downloadImport: 'download.import',
+  tvWantedSearch: 'tv.wanted-search',
   tvImport: 'tv.import',
   tvMetadataRefresh: 'tv.metadata-refresh',
   tvRegrade: 'tv.regrade',

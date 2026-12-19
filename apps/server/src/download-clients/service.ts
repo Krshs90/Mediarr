@@ -415,6 +415,12 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
           ...(request.category !== undefined ? { category: request.category } : {}),
           ...(request.path !== undefined ? { path: request.path } : {}),
           ...(request.paused !== undefined ? { paused: request.paused } : {}),
+          ...(request.seedRatioLimit !== undefined
+            ? { seedRatioLimit: request.seedRatioLimit }
+            : {}),
+          ...(request.seedLimitMinutes !== undefined
+            ? { seedLimitMinutes: request.seedLimitMinutes }
+            : {}),
         }),
       );
     },

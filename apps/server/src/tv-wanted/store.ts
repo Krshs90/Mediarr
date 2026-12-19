@@ -1,0 +1,92 @@
+import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { schema, type MediarrDb } from '@mediarr/db';
+
+/**
+ * Persistence surface for the wanted-episode sweep (#29): which episodes
+ * are missing (aired, monitored, no file) and when the sweep last looked
+ * at each. Same test seam as every other store — the sweep runs against a
+ * fake without a live Postgres.
+ */
+export interface TvWantedEpisodeRow {
+  episodeId: string;
+  /** Episode numbers are text: multi-episode rows carry ranges ("5-6"). */
+  episodeNumber: string;
+  seasonNumber: number;
+  seriesId: string;
+  seriesTitle: string;
+  /** The series' assigned profile; null → the module's default. */
+  qualityProfileId: string | null;
+  lastWantedSearchAt: Date | null;
+}
+
+export interface TvWantedStore {
+  /**
+   * Missing episodes eligible for a search: aired, monitored (series AND
+   * episode — an unmonitored series is never auto-searched, a stricter
+   * scope than the calendar's /missing view), no file, and not searched
+   * within the cooldown. Never-searched episodes sort first (coalesced to
+   * -infinity), then least-recently-searched, then oldest aired — a
+   * backlog of unmatchable releases can't starve the queue.
+   */
+  listWanted(now: Date, cooldownBefore: Date, limit: number): Promise<TvWantedEpisodeRow[]>;
+  /** Stamps the search time so the cooldown applies; empty input is a no-op. */
+  markSearched(episodeIds: string[], at: Date): Promise<void>;
+}
+
+export function createTvWantedStore(db: MediarrDb): TvWantedStore {
+  const episodes = schema.tvEpisodes;
+  const seasons = schema.tvSeasons;
+  const series = schema.tvSeries;
+
+  return {
+    async listWanted(now, cooldownBefore, limit) {
+      const rows = await db
+        .select({
+          episodeId: episodes.id,
+          episodeNumber: episodes.episodeNumber,
+          seasonNumber: seasons.seasonNumber,
+          seriesId: series.id,
+          seriesTitle: series.title,
+          qualityProfileId: series.qualityProfileId,
+          lastWantedSearchAt: episodes.lastWantedSearchAt,
+        })
+        .from(episodes)
+        .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
+        .innerJoin(series, eq(seasons.seriesId, series.id))
+        .where(
+          and(
+            eq(series.monitored, true),
+            eq(episodes.monitored, true),
+            // The missing-episode definition the calendar uses (#26): aired
+            // and file-less. The comparison against a nullable air date
+            // already excludes unaired rows.
+            lt(episodes.airDate, now),
+            isNull(episodes.filePath),
+            isNull(episodes.mediaItemId),
+            // Cooldown: recently searched episodes are skipped; NULL
+            // (never searched) always qualifies.
+            or(
+              isNull(episodes.lastWantedSearchAt),
+              lt(episodes.lastWantedSearchAt, cooldownBefore),
+            ),
+          ),
+        )
+        .orderBy(
+          sql`coalesce(${episodes.lastWantedSearchAt}, '-infinity'::timestamptz) ASC`,
+          asc(episodes.airDate),
+        )
+        .limit(limit);
+      return rows;
+    },
+
+    async markSearched(episodeIds, at) {
+      if (episodeIds.length === 0) {
+        return;
+      }
+      await db
+        .update(episodes)
+        .set({ lastWantedSearchAt: at })
+        .where(inArray(episodes.id, episodeIds));
+    },
+  };
+}

@@ -200,6 +200,28 @@ describe('qBittorrent add', () => {
     expect(body.endsWith(`--${boundary}--\r\n`)).toBe(true);
   });
 
+  it('carries the seed limits as ratioLimit and seedingTimeLimit fields (#29)', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200)]);
+    await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+      seedRatioLimit: 2.5,
+      seedLimitMinutes: 300,
+    });
+    // The add endpoint takes both fields directly (API 2.8.1+); the
+    // idle-seeding limit is in minutes — Mediarr's stored unit.
+    const body = calls[1]!.body ?? '';
+    expect(body).toContain('name="ratioLimit"\r\n\r\n2.5\r\n');
+    expect(body).toContain('name="seedingTimeLimit"\r\n\r\n300\r\n');
+  });
+
+  it('omits the seed-limit fields when no limits are set', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200)]);
+    await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({ link: MAGNET });
+    const body = calls[1]!.body ?? '';
+    expect(body).not.toContain('name="ratioLimit"');
+    expect(body).not.toContain('name="seedingTimeLimit"');
+  });
+
   it('omits optional fields and reports duplicates on 409', async () => {
     const { fetchImpl, calls } = scriptedFetch([loginOk(), response(409)]);
     const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({

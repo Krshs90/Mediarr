@@ -1,0 +1,216 @@
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { schema, type MediarrDb } from '@mediarr/db';
+import type { RootFolderModule, TvGrabStatus } from '@mediarr/shared';
+
+/**
+ * Persistence surface for grab records (#29) — one row per release pushed
+ * to a download client, plus the episode scope the wanted-episode sweep
+ * records. Same test seam as every other store: the grab service and the
+ * import sweep run against a fake without a live Postgres.
+ */
+export interface DownloadGrabRow {
+  id: string;
+  moduleId: RootFolderModule;
+  seriesId: string | null;
+  title: string;
+  downloadUrl: string;
+  guid: string | null;
+  size: number | null;
+  seeders: number | null;
+  category: number | null;
+  clientId: string;
+  torrentId: string | null;
+  status: TvGrabStatus;
+  /** Static import-reason code once the sweep stamps a failure; null otherwise. */
+  reason: string | null;
+  rootFolderId: string | null;
+  createdAt: Date;
+}
+
+export interface DownloadGrabRowWithClient extends DownloadGrabRow {
+  clientName: string;
+}
+
+export interface DownloadGrabNewRow {
+  moduleId: RootFolderModule;
+  seriesId: string | null;
+  title: string;
+  downloadUrl: string;
+  guid: string | null;
+  size: number | null;
+  seeders: number | null;
+  category: number | null;
+  clientId: string;
+  torrentId: string | null;
+  status: TvGrabStatus;
+  reason: string | null;
+  rootFolderId: string | null;
+}
+
+export interface DownloadGrabStore {
+  /**
+   * Records a grab and its episode scope (the wanted sweep's in-flight
+   * markers) atomically — a grab without its scope would be re-searched.
+   */
+  insert(row: DownloadGrabNewRow, episodeIds: string[]): Promise<DownloadGrabRow>;
+  /** Newest first — the per-series history surface. */
+  listBySeries(seriesId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
+  /** The latest grab for a client+torrent — the import sweep's attribution and root-folder override lookup. */
+  findByTorrent(clientId: string, torrentId: string): Promise<DownloadGrabRow | null>;
+  /**
+   * Stamps the sweep's outcome onto every `sent` grab for the torrent;
+   * returns how many rows changed. Already-stamped rows are left alone, so
+   * re-runs are idempotent.
+   */
+  stampStatusByTorrent(
+    clientId: string,
+    torrentId: string,
+    status: 'imported' | 'failed',
+    reason: string | null,
+  ): Promise<number>;
+  /**
+   * Backfills the torrent id onto `sent` grabs whose id is unknown (a
+   * qBittorrent .torrent add returns none), matching the release title
+   * against the torrent name. Returns how many rows changed.
+   */
+  stampTorrentIdByName(clientId: string, title: string, torrentId: string): Promise<number>;
+  /** `sent` grabs with an unknown torrent id — the sweep's name-match candidates. */
+  listSentUnattributed(clientId: string): Promise<Array<{ id: string; title: string }>>;
+  /**
+   * Existing grabs by guid (the wanted sweep's dedupe): maps each guid to
+   * its latest grab's status and creation time. Guids with no grab are
+   * absent from the map.
+   */
+  grabsByGuids(
+    moduleId: RootFolderModule,
+    guids: string[],
+  ): Promise<Map<string, { status: TvGrabStatus; createdAt: Date }>>;
+  /** Episode ids with an in-flight (`sent`) grab — the wanted sweep's dedupe. */
+  inFlightEpisodeIds(): Promise<Set<string>>;
+}
+
+export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
+  const grabs = schema.downloadGrabs;
+  const grabEpisodes = schema.downloadGrabEpisodes;
+
+  return {
+    async insert(row, episodeIds) {
+      return db.transaction(async (tx) => {
+        const [created] = await tx.insert(grabs).values(row).returning();
+        if (!created) {
+          throw new Error('Grab insert returned no row');
+        }
+        if (episodeIds.length > 0) {
+          await tx.insert(grabEpisodes).values(
+            episodeIds.map((episodeId) => ({ grabId: created.id, episodeId })),
+          );
+        }
+        return created;
+      });
+    },
+
+    async listBySeries(seriesId, limit) {
+      return db
+        .select({
+          grab: grabs,
+          clientName: schema.downloadClients.name,
+        })
+        .from(grabs)
+        .innerJoin(schema.downloadClients, eq(grabs.clientId, schema.downloadClients.id))
+        .where(eq(grabs.seriesId, seriesId))
+        .orderBy(desc(grabs.createdAt))
+        .limit(limit)
+        .then((rows) =>
+          rows.map(({ grab, clientName }) => ({ ...grab, clientName })),
+        );
+    },
+
+    async findByTorrent(clientId, torrentId) {
+      // The latest grab wins: a re-grab of the same torrent carries the
+      // freshest root-folder override (if any).
+      const [row] = await db
+        .select()
+        .from(grabs)
+        .where(and(eq(grabs.clientId, clientId), eq(grabs.torrentId, torrentId)))
+        .orderBy(desc(grabs.createdAt))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async stampStatusByTorrent(clientId, torrentId, status, reason) {
+      const updated = await db
+        .update(grabs)
+        .set({ status, reason })
+        .where(
+          and(
+            eq(grabs.clientId, clientId),
+            eq(grabs.torrentId, torrentId),
+            eq(grabs.status, 'sent'),
+          ),
+        )
+        .returning({ id: grabs.id });
+      return updated.length;
+    },
+
+    async stampTorrentIdByName(clientId, title, torrentId) {
+      const updated = await db
+        .update(grabs)
+        .set({ torrentId })
+        .where(
+          and(
+            eq(grabs.clientId, clientId),
+            eq(grabs.title, title),
+            eq(grabs.status, 'sent'),
+            isNull(grabs.torrentId),
+          ),
+        )
+        .returning({ id: grabs.id });
+      return updated.length;
+    },
+
+    async listSentUnattributed(clientId) {
+      return db
+        .select({ id: grabs.id, title: grabs.title })
+        .from(grabs)
+        .where(
+          and(
+            eq(grabs.clientId, clientId),
+            eq(grabs.status, 'sent'),
+            isNull(grabs.torrentId),
+          ),
+        );
+    },
+
+    async grabsByGuids(moduleId, guids) {
+      const result = new Map<string, { status: TvGrabStatus; createdAt: Date }>();
+      if (guids.length === 0) {
+        return result;
+      }
+      const rows = await db
+        .select({ guid: grabs.guid, status: grabs.status, createdAt: grabs.createdAt })
+        .from(grabs)
+        .where(and(eq(grabs.moduleId, moduleId), inArray(grabs.guid, guids)));
+      for (const row of rows) {
+        if (row.guid === null) {
+          continue;
+        }
+        // A guid can carry several grabs over time (retries); the newest
+        // verdict is the one that matters.
+        const existing = result.get(row.guid);
+        if (existing === undefined || row.createdAt > existing.createdAt) {
+          result.set(row.guid, { status: row.status, createdAt: row.createdAt });
+        }
+      }
+      return result;
+    },
+
+    async inFlightEpisodeIds() {
+      const rows = await db
+        .select({ episodeId: grabEpisodes.episodeId })
+        .from(grabEpisodes)
+        .innerJoin(grabs, eq(grabEpisodes.grabId, grabs.id))
+        .where(eq(grabs.status, 'sent'));
+      return new Set(rows.map((row) => row.episodeId));
+    },
+  };
+}

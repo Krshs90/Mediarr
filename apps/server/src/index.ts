@@ -1,4 +1,5 @@
-import { createDb, runMigrations } from '@mediarr/db';
+import { createDb, runMigrations, schema } from '@mediarr/db';
+import { eq } from 'drizzle-orm';
 import { connectionOptionsFromUrl, createQueue, createWorker, JOB_NAMES } from '@mediarr/queue';
 import {
   createTmdbClient,
@@ -76,6 +77,14 @@ import { createDownloadClientStore } from './download-clients/store.js';
 import { createDownloadClientService } from './download-clients/service.js';
 import { createDownloadDefaultsStore } from './download-clients/settings.js';
 import { createRootFolderStore } from './root-folders/store.js';
+import { createDownloadGrabStore } from './grabs/store.js';
+import { createGrabService } from './grabs/service.js';
+import { createTvWantedStore } from './tv-wanted/store.js';
+import {
+  TV_WANTED_SEARCH_INTERVAL_MS,
+  runTvWantedSearch,
+  type TvWantedSearchDeps,
+} from './tv-wanted/search.js';
 import { createEpisodeNamingStore } from './episode-naming/store.js';
 import { createMovieNamingStore } from './movie-naming/store.js';
 import { createMusicNamingStore } from './music-naming/store.js';
@@ -148,6 +157,12 @@ async function main(): Promise<void> {
     store: indexerStore,
     credentialKey: config.credentialKey,
   });
+  // One search instance backs both the module capability (ModuleContext
+  // below) and the wanted-episode sweep (#29).
+  const indexerSearchService = createIndexerSearchService({
+    store: indexerStore,
+    credentialKey: config.credentialKey,
+  });
   // Download import pipeline (issue #32): the worker-side half — the admin
   // API builds its own store/settings instances in app.ts.
   const episodeNamingStore = createEpisodeNamingStore(db);
@@ -160,6 +175,26 @@ async function main(): Promise<void> {
     store: createDownloadClientStore(db),
     credentialKey: config.credentialKey,
     defaultsStore: createDownloadDefaultsStore(db),
+  });
+  // Grab records (#29): one store backs the import sweep's attribution and
+  // the wanted sweep's dedupe.
+  const downloadGrabStore = createDownloadGrabStore(db);
+  // The worker-side TV grab service (#29) for the wanted-episode sweep —
+  // the admin API builds its own in app.ts.
+  const tvGrabService = createGrabService({
+    moduleId: 'tv',
+    grabStore: downloadGrabStore,
+    clientService: downloadClientService,
+    defaultsStore: createDownloadDefaultsStore(db),
+    rootFolderStore: createRootFolderStore(db),
+    scopeExists: async (seriesId) => {
+      const [row] = await db
+        .select({ id: schema.tvSeries.id })
+        .from(schema.tvSeries)
+        .where(eq(schema.tvSeries.id, seriesId))
+        .limit(1);
+      return row !== undefined;
+    },
   });
   const downloadImportDeps: DownloadImportDeps = {
     clientService: downloadClientService,
@@ -177,11 +212,36 @@ async function main(): Promise<void> {
       const job = await queue.add(JOB_NAMES.moduleSync, {});
       return String(job.id);
     },
+    grabStore: downloadGrabStore,
+  };
+  const tvWantedSearchDeps: TvWantedSearchDeps = {
+    wantedStore: createTvWantedStore(db),
+    grabStore: downloadGrabStore,
+    grabService: tvGrabService,
+    indexerSearch: indexerSearchService,
+    indexerStore,
+    profileStore: createQualityProfileStore(db, 'tv'),
   };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
       const summary = await runLibrarySync(job.data, librarySyncDeps, logger);
       logger.info(summary, 'Module sync job completed');
+      // Library attribution chains after sync (#29): placed files reach the
+      // module tables without a manual import trigger. The media server's
+      // own scan cadence remains the pacing factor; a failed enqueue is
+      // logged, never fatal — the daily sweep is the backstop.
+      for (const jobName of [
+        JOB_NAMES.tvImport,
+        JOB_NAMES.movieImport,
+        JOB_NAMES.musicImport,
+        JOB_NAMES.booksImport,
+      ]) {
+        try {
+          await queue.add(jobName, {});
+        } catch {
+          logger.warn({ jobName }, 'Module import enqueue after sync failed');
+        }
+      }
     },
     [JOB_NAMES.mediaServerHealth]: async () => {
       const sweep = await runMediaServerHealthCheck(mediaServerHealthService, logger);
@@ -198,6 +258,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.downloadImport]: async () => {
       const summary = await runDownloadImportSweep(downloadImportDeps, logger);
       logger.info(summary, 'Download import sweep completed');
+    },
+    [JOB_NAMES.tvWantedSearch]: async () => {
+      const summary = await runTvWantedSearch(tvWantedSearchDeps, logger);
+      logger.info(summary, 'TV wanted-episode search completed');
     },
     [JOB_NAMES.tvImport]: async () => {
       // The opt-in is read per run (issue #98): a settings change applies
@@ -299,6 +363,18 @@ async function main(): Promise<void> {
       opts: { removeOnComplete: true, removeOnFail: true },
     },
   );
+  // Wanted-episode auto-search (#29): searches missing episodes through the
+  // indexer fan-out and auto-grabs compliant releases; the per-sweep budget
+  // bounds the indexer load.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.tvWantedSearch,
+    { every: TV_WANTED_SEARCH_INTERVAL_MS },
+    {
+      name: JOB_NAMES.tvWantedSearch,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
   // Daily full library sweep; manual triggers enqueue targeted jobs instead
   // (POST /libraries/:id/sync, POST /media-servers/:id/sync).
   await queue.upsertJobScheduler(
@@ -347,12 +423,9 @@ async function main(): Promise<void> {
       return String(job.id);
     },
     // Indexer search fan-out for modules (issue #78): the in-process
-    // equivalent of Prowlarr's app sync. Stateless — the admin API routes
-    // build their own instance in app.ts.
-    indexerSearch: createIndexerSearchService({
-      store: indexerStore,
-      credentialKey: config.credentialKey,
-    }),
+    // equivalent of Prowlarr's app sync. The same instance backs the
+    // wanted-episode sweep (#29); the admin API routes build their own.
+    indexerSearch: indexerSearchService,
   };
   await registry.startup(moduleCtx);
 

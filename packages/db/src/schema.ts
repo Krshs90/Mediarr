@@ -1,6 +1,7 @@
 import {
   pgEnum,
   pgTable,
+  bigint,
   boolean,
   index,
   integer,
@@ -244,6 +245,11 @@ export const tvEpisodes = pgTable(
     filePath: text('file_path'),
     // Quality placeholder (jsonb) until issue #27 defines its shape.
     quality: jsonb('quality'),
+    // Wanted-episode auto-search (#29): when the sweep last searched this
+    // episode. Null means never searched — the sweep searches those first
+    // and skips episodes searched within its cooldown, so a backlog of
+    // unmatchable releases can't starve the rest of the queue.
+    lastWantedSearchAt: timestamp('last_wanted_search_at', { withTimezone: true }),
   },
   (table) => [
     unique().on(table.seasonId, table.episodeNumber),
@@ -585,6 +591,88 @@ export const downloadImports = pgTable(
   // One row per torrent per client: the unique pair is what makes the
   // sweep's "untracked torrents" filter race-free at the DB level.
   (table) => [unique().on(table.clientId, table.torrentId)],
+);
+
+// Grab records (M10, issue #29): one row per release pushed to a download
+// client — the acquisition half's tracking surface, mirroring
+// download_imports' posture (static reason codes as plain text, the
+// vocabulary can grow without an ALTER TYPE). The import sweep stamps the
+// status from its own outcome, so `sent` rows become `imported`/`failed`
+// exactly once per torrent. `module_id` reuses the root-folder enum; the
+// scope column is TV's series for now — other modules' grab slices add
+// their own scope columns (#145 movies, ...) additively, and the service
+// layer validates the scope per module.
+export const downloadGrabStatusEnum = pgEnum('download_grab_status', [
+  'sent',
+  'imported',
+  'failed',
+]);
+
+export const downloadGrabs = pgTable(
+  'download_grabs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    moduleId: rootFolderModuleEnum('module_id').notNull(),
+    // The series the release was grabbed for. Nullable at the DB level so
+    // the shared table can grow scope columns for other modules; the TV
+    // grab service requires it. Deleting a series removes its grabs.
+    seriesId: uuid('series_id').references(() => tvSeries.id, { onDelete: 'cascade' }),
+    // Release snapshot — indexer search results are not persisted, so the
+    // grab row carries what the search produced at grab time.
+    title: text('title').notNull(),
+    downloadUrl: text('download_url').notNull(),
+    guid: text('guid'),
+    // Release size in bytes — bigint: releases routinely exceed 4 GiB,
+    // which integer would overflow. Null when the feed reported none.
+    size: bigint('size', { mode: 'number' }),
+    seeders: integer('seeders'),
+    /** The release's Torznab/Newznab category id, when the feed carried one. */
+    category: integer('category'),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => downloadClients.id, { onDelete: 'cascade' }),
+    // Client-stable torrent identifier once known: the add result, or a
+    // magnet's xt= info hash. Null until the client reports it (qBittorrent
+    // .torrent adds return no id up front); the import sweep's name-match
+    // fallback backfills it.
+    torrentId: text('torrent_id'),
+    status: downloadGrabStatusEnum('status').notNull(),
+    reason: text('reason'),
+    // Import placement override (#32 deferred root-folder choice at grab
+    // time to the grab pipelines): null → the sweep's earliest-root-folder
+    // default. Deleting the root folder falls the grab back to the default.
+    rootFolderId: uuid('root_folder_id').references(() => rootFolders.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index().on(table.seriesId),
+    // The import sweep's attribution join.
+    index().on(table.clientId, table.torrentId),
+  ],
+);
+
+// Grab episode scope (#29): the wanted-episode sweep records which episodes
+// a grab targets, so in-flight dedupe never re-searches them. Manual grabs
+// carry no episode rows — the user picks the release, the import's filename
+// attribution decides what landed.
+export const downloadGrabEpisodes = pgTable(
+  'download_grab_episodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    grabId: uuid('grab_id')
+      .notNull()
+      .references(() => downloadGrabs.id, { onDelete: 'cascade' }),
+    episodeId: uuid('episode_id')
+      .notNull()
+      .references(() => tvEpisodes.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    unique().on(table.grabId, table.episodeId),
+    // The in-flight dedupe queries by episode.
+    index().on(table.episodeId),
+  ],
 );
 
 export const settings = pgTable('settings', {

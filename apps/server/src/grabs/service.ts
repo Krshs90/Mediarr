@@ -1,0 +1,196 @@
+import type { RootFolderModule, TorrentAddRequest, TvGrabRequest } from '@mediarr/shared';
+import type { DownloadClientService } from '../download-clients/service.js';
+import type { DownloadDefaultsStore } from '../download-clients/settings.js';
+import type { RootFolderStore } from '../root-folders/store.js';
+import type { DownloadGrabRowWithClient, DownloadGrabStore } from './store.js';
+
+/** Static error codes only — never derived from user input or upstream bodies. */
+export class GrabError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = 'GrabError';
+  }
+}
+
+export interface GrabServiceDeps {
+  /** The module this instance grabs for; the scope check is injected per module. */
+  moduleId: RootFolderModule;
+  grabStore: DownloadGrabStore;
+  clientService: Pick<DownloadClientService, 'list' | 'addTorrent'>;
+  defaultsStore: Pick<DownloadDefaultsStore, 'getDefaults'>;
+  rootFolderStore: Pick<RootFolderStore, 'getById'>;
+  /**
+   * The module's scope existence check — TV injects a tv_series lookup
+   * (#29); #145/#161/#176 inject their own entity checks when they wire
+   * their grab routes.
+   */
+  scopeExists: (scopeId: string) => Promise<boolean>;
+}
+
+export interface GrabService {
+  /**
+   * Pushes a release to a download client and records the grab, returning
+   * the record with the client's name attached — the routes map it to the
+   * wire DTO the same way the download-import surface does.
+   * `options.episodeIds` is the wanted sweep's in-flight scope — manual
+   * grabs carry none (the user picks the release; the import's filename
+   * attribution decides what landed).
+   */
+  grab(
+    request: TvGrabRequest,
+    options?: { episodeIds?: string[] },
+  ): Promise<DownloadGrabRowWithClient>;
+  /** The series' grab history, newest first. */
+  listBySeries(seriesId: string): Promise<DownloadGrabRowWithClient[]>;
+}
+
+/**
+ * The grab-layer link rule (#29): a magnet URI or an http(s) link that
+ * serves a .torrent file — the filename in the path (`/file.torrent`) or
+ * in a query parameter (the Jackett shape `/dl/torrent?file=show.torrent`
+ * that M4's fixtures carry). NZB links (no usenet client exists yet) and
+ * comments-page links can't be pushed to a torrent client — the shared
+ * torrent-link validator is deliberately more permissive than this.
+ */
+export function isGrabbableLink(link: string): boolean {
+  if (link.startsWith('magnet:')) {
+    return link.length > 'magnet:'.length;
+  }
+  try {
+    const url = new URL(link);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return false;
+    }
+    if (url.pathname.toLowerCase().endsWith('.torrent')) {
+      return true;
+    }
+    for (const value of url.searchParams.values()) {
+      if (value.toLowerCase().endsWith('.torrent')) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The info hash inside a magnet's xt= parameter — the identity a client
+ * would report once it fetches the metadata. Only the 40-hex btih shape
+ * matches (the vocabulary both implemented clients report); lowercased so
+ * the join against client-reported ids is stable.
+ */
+export function torrentIdFromMagnet(link: string): string | null {
+  const match = /xt=urn:btih:([0-9a-f]{40})(?:&|$)/i.exec(link);
+  // The regex always captures the hash on a match; the undefined guard
+  // exists for the type system, not for runtime.
+  const hash = match === null ? undefined : match[1];
+  return hash === undefined ? null : hash.toLowerCase();
+}
+
+/** History cap — the per-series surface shows recent activity, not everything. */
+const HISTORY_LIMIT = 100;
+
+/**
+ * The grab service (#29): validates a release, resolves the client (request
+ * override → the module's acquisition default from #33), tags the torrent
+ * with the module's default category, applies the client's stored seed
+ * limits (#33's apply-at-grab half), and records the grab. Built as a
+ * per-module factory — the module id and the scope check are injected, so
+ * the other modules' grab slices reuse the machinery.
+ */
+export function createGrabService(deps: GrabServiceDeps): GrabService {
+  /**
+   * Resolves the grab's client (request override → the module's default)
+   * and the category to tag with, from one acquisition-defaults read.
+   */
+  async function resolveClient(
+    request: TvGrabRequest,
+  ): Promise<{
+    client: { id: string; name: string; seedRatioLimit: number | null; seedLimitMinutes: number | null };
+    category: string;
+  }> {
+    const defaults = await deps.defaultsStore.getDefaults();
+    const clientId = request.clientId ?? defaults.defaultClients[deps.moduleId];
+    if (clientId === null || clientId === undefined) {
+      throw new GrabError(400, 'no_default_client');
+    }
+    const client = (await deps.clientService.list()).find((candidate) => candidate.id === clientId);
+    if (client === undefined) {
+      throw new GrabError(400, 'not_found');
+    }
+    return { client, category: defaults.categories[deps.moduleId] };
+  }
+
+  return {
+    async grab(request, options) {
+      if (!isGrabbableLink(request.downloadUrl)) {
+        throw new GrabError(400, 'not_grabbable');
+      }
+      if (!(await deps.scopeExists(request.seriesId))) {
+        throw new GrabError(404, 'not_found');
+      }
+
+      // The root-folder override (#32 deferred root-folder choice at grab
+      // time to the grab pipelines): it must exist and belong to this
+      // module; null keeps the import sweep's earliest-root-folder default.
+      let rootFolderId: string | null = null;
+      if (request.rootFolderId !== undefined && request.rootFolderId !== null) {
+        const rootFolder = await deps.rootFolderStore.getById(request.rootFolderId);
+        if (rootFolder === null || rootFolder.moduleId !== deps.moduleId) {
+          throw new GrabError(400, 'not_found');
+        }
+        rootFolderId = rootFolder.id;
+      }
+
+      const { client, category } = await resolveClient(request);
+      // The default category always classifies back to this module (#33
+      // validates it at write time), so the import sweep attributes the
+      // torrent without guessing.
+      const addRequest: TorrentAddRequest = {
+        link: request.downloadUrl,
+        category,
+      };
+      if (client.seedRatioLimit !== null) {
+        addRequest.seedRatioLimit = client.seedRatioLimit;
+      }
+      if (client.seedLimitMinutes !== null) {
+        addRequest.seedLimitMinutes = client.seedLimitMinutes;
+      }
+
+      // A duplicate add means the content is already in the client under
+      // our category — the grab still records, and the import sweep stamps
+      // it like any other torrent.
+      const added = await deps.clientService.addTorrent(client.id, addRequest);
+      const torrentId = added.id ?? torrentIdFromMagnet(request.downloadUrl);
+
+      const row = await deps.grabStore.insert(
+        {
+          moduleId: deps.moduleId,
+          seriesId: request.seriesId,
+          title: request.title,
+          downloadUrl: request.downloadUrl,
+          guid: request.guid ?? null,
+          size: request.size ?? null,
+          seeders: request.seeders ?? null,
+          category: request.category ?? null,
+          clientId: client.id,
+          torrentId,
+          status: 'sent',
+          reason: null,
+          rootFolderId,
+        },
+        options?.episodeIds ?? [],
+      );
+      return { ...row, clientName: client.name };
+    },
+
+    async listBySeries(seriesId) {
+      return deps.grabStore.listBySeries(seriesId, HISTORY_LIMIT);
+    },
+  };
+}
