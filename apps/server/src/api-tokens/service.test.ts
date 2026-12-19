@@ -11,10 +11,10 @@ import { DEFAULT_AUTH_EPOCH, type SessionStore } from '../auth/sessions.js';
 import type { UserRow } from '../users/store.js';
 import {
   API_TOKEN_DISPLAY_PREFIX_LENGTH,
-  API_TOKEN_PREFIX,
   createApiTokenService,
   hashApiToken,
-  newApiTokenPlaintext,
+  newTokenPlaintext,
+  TOKEN_PREFIX,
 } from './service.js';
 import type { ApiTokenRow, ApiTokenStore } from './store.js';
 
@@ -154,7 +154,7 @@ function createService(
   };
 }
 
-describe('hashApiToken / newApiTokenPlaintext', () => {
+describe('hashApiToken / newTokenPlaintext', () => {
   it('hashes deterministically to a 64-char lowercase hex digest', () => {
     const first = hashApiToken('mdr_fixture');
     expect(first).toMatch(/^[0-9a-f]{64}$/);
@@ -163,8 +163,8 @@ describe('hashApiToken / newApiTokenPlaintext', () => {
   });
 
   it('mints prefixed, unpadded base64url tokens that never repeat', () => {
-    const first = newApiTokenPlaintext();
-    const second = newApiTokenPlaintext();
+    const first = newTokenPlaintext();
+    const second = newTokenPlaintext();
     // "mdr_" + 32 bytes base64url (43 chars, unpadded).
     expect(first).toMatch(/^mdr_[A-Za-z0-9_-]{43}$/);
     expect(first).not.toBe(second);
@@ -179,7 +179,7 @@ describe('create', () => {
     const { token, plaintext } = await service.create(USER_ID, { name: 'claude-agent' });
 
     expect(token.name).toBe('claude-agent');
-    expect(plaintext.startsWith(API_TOKEN_PREFIX)).toBe(true);
+    expect(plaintext.startsWith(TOKEN_PREFIX)).toBe(true);
     expect(token.tokenPrefix).toBe(plaintext.slice(0, API_TOKEN_DISPLAY_PREFIX_LENGTH));
     const stored = tokenStore.rows[0];
     expect(stored?.tokenHash).toBe(hashApiToken(plaintext));
@@ -191,7 +191,7 @@ describe('create', () => {
 
   it('enforces the per-user cap with a static reason code', async () => {
     const seeded = Array.from({ length: API_TOKEN_LIMIT_PER_USER }, () =>
-      tokenRow(USER_ID, newApiTokenPlaintext()),
+      tokenRow(USER_ID, newTokenPlaintext()),
     );
     const tokenStore = fakeTokenStore(seeded);
     const { service } = createService(tokenStore);
@@ -205,7 +205,7 @@ describe('create', () => {
 
   it('counts the cap per user — another user\'s tokens do not consume it', async () => {
     const seeded = Array.from({ length: API_TOKEN_LIMIT_PER_USER }, () =>
-      tokenRow(OTHER_USER_ID, newApiTokenPlaintext()),
+      tokenRow(OTHER_USER_ID, newTokenPlaintext()),
     );
     const tokenStore = fakeTokenStore(seeded);
     const { service } = createService(tokenStore);
@@ -217,13 +217,13 @@ describe('create', () => {
 
 describe('list', () => {
   it('returns only the actor\'s tokens, newest first', async () => {
-    const older = tokenRow(USER_ID, newApiTokenPlaintext(), {
+    const older = tokenRow(USER_ID, newTokenPlaintext(), {
       createdAt: new Date('2026-12-01T00:00:00Z'),
     });
-    const newer = tokenRow(USER_ID, newApiTokenPlaintext(), {
+    const newer = tokenRow(USER_ID, newTokenPlaintext(), {
       createdAt: new Date('2026-12-17T00:00:00Z'),
     });
-    const foreign = tokenRow(OTHER_USER_ID, newApiTokenPlaintext());
+    const foreign = tokenRow(OTHER_USER_ID, newTokenPlaintext());
     const { service } = createService(fakeTokenStore([older, foreign, newer]));
 
     const list = await service.list({ userId: USER_ID, role: 'user' }, 'own');
@@ -233,8 +233,8 @@ describe('list', () => {
 
   it('reserves scope=all for admins', async () => {
     const rows = [
-      tokenRow(USER_ID, newApiTokenPlaintext()),
-      tokenRow(OTHER_USER_ID, newApiTokenPlaintext()),
+      tokenRow(USER_ID, newTokenPlaintext()),
+      tokenRow(OTHER_USER_ID, newTokenPlaintext()),
     ];
     const { service } = createService(fakeTokenStore(rows));
 
@@ -246,7 +246,7 @@ describe('list', () => {
   });
 
   it('maps rows to DTOs with ISO timestamps and null lastUsedAt', async () => {
-    const row = tokenRow(USER_ID, newApiTokenPlaintext(), {
+    const row = tokenRow(USER_ID, newTokenPlaintext(), {
       createdAt: new Date('2026-12-18T00:00:00Z'),
       lastUsedAt: new Date('2026-12-18T01:00:00Z'),
     });
@@ -266,7 +266,7 @@ describe('list', () => {
 
 describe('revoke', () => {
   it('lets the owner delete their token and answers 404 for unknown ids', async () => {
-    const row = tokenRow(USER_ID, newApiTokenPlaintext());
+    const row = tokenRow(USER_ID, newTokenPlaintext());
     const tokenStore = fakeTokenStore([row]);
     const { service } = createService(tokenStore);
 
@@ -278,7 +278,7 @@ describe('revoke', () => {
   });
 
   it('forbids non-admins from revoking another user\'s token; admins may', async () => {
-    const row = tokenRow(OTHER_USER_ID, newApiTokenPlaintext());
+    const row = tokenRow(OTHER_USER_ID, newTokenPlaintext());
     const tokenStore = fakeTokenStore([row]);
     const { service } = createService(tokenStore);
 
@@ -294,17 +294,17 @@ describe('revoke', () => {
 describe('resolveSession', () => {
   it('returns null for unknown tokens', async () => {
     const { service } = createService(fakeTokenStore());
-    expect(await service.resolveSession(newApiTokenPlaintext())).toBeNull();
+    expect(await service.resolveSession(newTokenPlaintext())).toBeNull();
   });
 
   it('returns null when the token\'s user is gone (cascade backstop)', async () => {
-    const plaintext = newApiTokenPlaintext();
+    const plaintext = newTokenPlaintext();
     const { service } = createService(fakeTokenStore([tokenRow(USER_ID, plaintext)]), []);
     expect(await service.resolveSession(plaintext)).toBeNull();
   });
 
   it('synthesizes a session from the live user row with the current epoch', async () => {
-    const plaintext = newApiTokenPlaintext();
+    const plaintext = newTokenPlaintext();
     const tokenStore = fakeTokenStore([tokenRow(USER_ID, plaintext)]);
     const sessionStore = fakeSessionStore();
     sessionStore.data.set(`auth-epoch:${USER_ID}`, '999');
@@ -338,14 +338,14 @@ describe('resolveSession', () => {
   });
 
   it('defaults the synthesized epoch when the user has none', async () => {
-    const plaintext = newApiTokenPlaintext();
+    const plaintext = newTokenPlaintext();
     const { service } = createService(fakeTokenStore([tokenRow(USER_ID, plaintext)]));
     const session = await service.resolveSession(plaintext);
     expect(session?.epoch).toBe(DEFAULT_AUTH_EPOCH);
   });
 
   it('records last_used_at throttled to one write per hour', async () => {
-    const plaintext = newApiTokenPlaintext();
+    const plaintext = newTokenPlaintext();
     const fresh = tokenRow(USER_ID, plaintext);
     const tokenStore = fakeTokenStore([fresh]);
     const { service } = createService(tokenStore);

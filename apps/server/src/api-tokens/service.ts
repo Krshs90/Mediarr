@@ -22,7 +22,7 @@ export class ApiTokenError extends Error {
 }
 
 /** Token shape: "mdr_" + 32 CSPRNG bytes, base64url (unpadded) — 47 chars. */
-export const API_TOKEN_PREFIX = 'mdr_';
+export const TOKEN_PREFIX = 'mdr_';
 const TOKEN_RANDOM_BYTES = 32;
 /** The display prefix is the plaintext token's first 8 characters. */
 export const API_TOKEN_DISPLAY_PREFIX_LENGTH = 8;
@@ -44,8 +44,8 @@ export function hashApiToken(plaintext: string): string {
   return createHash('sha256').update(plaintext, 'utf8').digest('hex');
 }
 
-export function newApiTokenPlaintext(): string {
-  return `${API_TOKEN_PREFIX}${randomBytes(TOKEN_RANDOM_BYTES).toString('base64url')}`;
+export function newTokenPlaintext(): string {
+  return `${TOKEN_PREFIX}${randomBytes(TOKEN_RANDOM_BYTES).toString('base64url')}`;
 }
 
 export function toApiTokenDto(row: ApiTokenRow): ApiTokenDto {
@@ -108,7 +108,7 @@ export function createApiTokenService(deps: ApiTokenServiceDeps): ApiTokenServic
       if (count >= API_TOKEN_LIMIT_PER_USER) {
         throw new ApiTokenError(409, 'token_limit_reached');
       }
-      const plaintext = newApiTokenPlaintext();
+      const plaintext = newTokenPlaintext();
       const row = await deps.tokenStore.insert({
         userId,
         name: request.name,

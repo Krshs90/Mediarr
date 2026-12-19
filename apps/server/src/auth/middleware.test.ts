@@ -237,3 +237,39 @@ describe('requireAuth bearer fallback (issue #215)', () => {
     expect(req.session).toEqual(tokenSession);
   });
 });
+
+describe('requireAuth empty-cookie handling', () => {
+  const tokenSession: SessionData = {
+    userId: 'user-9',
+    username: 'agent',
+    role: 'user',
+    epoch: '0',
+    createdAt: '2026-12-18T00:00:00Z',
+  };
+
+  // The cookie path carries no request-shape presence check: an empty
+  // cookie value goes through readSession like any other token and maps to
+  // no session (the bare `session:` key can never exist), so the outcome
+  // must be identical to sending no cookie at all.
+  it('answers 401 for an empty cookie value without a bearer resolver', async () => {
+    const store = createFakeSessionStore();
+    const { next, result } = callRequireAuth(store, '');
+    const { res } = await result;
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ error: 'unauthenticated' });
+  });
+
+  it('falls back to bearer when the cookie value is an empty string', async () => {
+    const store = createFakeSessionStore();
+    const { req, next, result } = callRequireAuth(
+      store,
+      '',
+      async () => tokenSession,
+      'Bearer mdr_secret',
+    );
+    await result;
+    expect(next).toHaveBeenCalledOnce();
+    expect(req.session).toEqual(tokenSession);
+  });
+});
