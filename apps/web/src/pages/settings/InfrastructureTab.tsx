@@ -1,7 +1,9 @@
 // Infrastructure tab (issue #206): the global media-server plumbing —
-// media servers, libraries, root folders, indexers and the download-client
-// placeholder (#30–#33 land the real thing).
+// media servers, libraries, root folders, indexers, download clients (#33)
+// and download-import settings (#32/#33).
 import { useAuth } from '../../lib/auth';
+import { DownloadClientsManager } from './DownloadClientsManager';
+import { DownloadImportManager } from './DownloadImportManager';
 import { IndexersManager } from './IndexersManager';
 import { LibrariesManager } from './LibrariesManager';
 import { MediaServersManager } from './MediaServersManager';
@@ -51,9 +53,20 @@ export default function InfrastructureTab() {
 
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
         <h2 className="mb-2 text-lg font-semibold">Download clients</h2>
-        <p className="text-sm text-zinc-400">
-          Transmission and qBittorrent integrations arrive with milestone M10.
-        </p>
+        {isAdmin ? (
+          <DownloadClientsManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage download clients.</p>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Download import</h2>
+        {isAdmin ? (
+          <DownloadImportManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage import settings.</p>
+        )}
       </section>
     </div>
   );

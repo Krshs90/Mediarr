@@ -1,5 +1,9 @@
 import { Router, type NextFunction, type Response } from 'express';
-import { DOWNLOAD_CLIENT_REQUEST, TORRENT_ADD_REQUEST } from '@mediarr/shared';
+import {
+  DOWNLOAD_ACQUISITION_DEFAULTS_REQUEST,
+  DOWNLOAD_CLIENT_REQUEST,
+  TORRENT_ADD_REQUEST,
+} from '@mediarr/shared';
 import { DownloadClientError, type DownloadClientService } from './service.js';
 
 export interface DownloadClientRouteDeps {
@@ -46,6 +50,30 @@ export function downloadClientRoutes(deps: DownloadClientRouteDeps): Router {
         return;
       }
       res.json(await deps.service.testRequest(parsed.data));
+    } catch (error) {
+      respondError(res, next, error);
+    }
+  });
+
+  // Acquisition defaults (#33): per-module default client + category.
+  // Registered before '/:id' — PUT /defaults must not be captured by the
+  // client-update route below.
+  router.get('/defaults', async (_req, res, next) => {
+    try {
+      res.json(await deps.service.getDefaults());
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put('/defaults', async (req, res, next) => {
+    try {
+      const parsed = DOWNLOAD_ACQUISITION_DEFAULTS_REQUEST.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      res.json(await deps.service.updateDefaults(parsed.data));
     } catch (error) {
       respondError(res, next, error);
     }

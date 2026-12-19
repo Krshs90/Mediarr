@@ -9,6 +9,14 @@ import {
   validateTorrentLink,
 } from './service.js';
 import type { DownloadClientRow, DownloadClientStore } from './store.js';
+import type { DownloadAcquisitionDefaults } from '@mediarr/shared';
+import {
+  DOWNLOAD_DEFAULT_CLIENT_KEY_PREFIX,
+  categoryKey,
+  defaultCategoryFor,
+  defaultClientKey,
+  type DownloadDefaultsStore,
+} from './settings.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
 const SECRET = '***';
@@ -40,6 +48,8 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
         password: row.password,
         createdAt: new Date('2026-12-18T00:00:00Z'),
         health: null,
+        seedRatioLimit: row.seedRatioLimit,
+        seedLimitMinutes: row.seedLimitMinutes,
       };
       rows.push(created);
       return { ...created };
@@ -52,6 +62,8 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
       if (patch.url !== undefined) row.url = patch.url;
       if (patch.username !== undefined) row.username = patch.username;
       if (patch.password !== undefined) row.password = patch.password;
+      if (patch.seedRatioLimit !== undefined) row.seedRatioLimit = patch.seedRatioLimit;
+      if (patch.seedLimitMinutes !== undefined) row.seedLimitMinutes = patch.seedLimitMinutes;
       return { ...row };
     },
     async remove(id) {
@@ -77,7 +89,54 @@ function seedRow(overrides: Partial<DownloadClientRow> = {}): DownloadClientRow 
     password: null,
     createdAt: new Date('2026-12-18T00:00:00Z'),
     health: null,
+    seedRatioLimit: null,
+    seedLimitMinutes: null,
     ...overrides,
+  };
+}
+
+/** In-memory stand-in for the settings-table acquisition-defaults store. */
+function createFakeDefaultsStore(): DownloadDefaultsStore {
+  const rows = new Map<string, string>();
+  return {
+    async getDefaults(): Promise<DownloadAcquisitionDefaults> {
+      const defaultClients: DownloadAcquisitionDefaults['defaultClients'] = {
+        tv: rows.get(defaultClientKey('tv')) ?? null,
+        movies: rows.get(defaultClientKey('movies')) ?? null,
+        music: rows.get(defaultClientKey('music')) ?? null,
+        books: rows.get(defaultClientKey('books')) ?? null,
+      };
+      const categories: DownloadAcquisitionDefaults['categories'] = {
+        tv: rows.get(categoryKey('tv')) ?? defaultCategoryFor('tv'),
+        movies: rows.get(categoryKey('movies')) ?? defaultCategoryFor('movies'),
+        music: rows.get(categoryKey('music')) ?? defaultCategoryFor('music'),
+        books: rows.get(categoryKey('books')) ?? defaultCategoryFor('books'),
+      };
+      return { defaultClients, categories };
+    },
+    async setDefaultClient(moduleId, clientId) {
+      const key = defaultClientKey(moduleId);
+      if (clientId === null) {
+        rows.delete(key);
+      } else {
+        rows.set(key, clientId);
+      }
+    },
+    async setCategory(moduleId, category) {
+      const key = categoryKey(moduleId);
+      if (category === null) {
+        rows.delete(key);
+      } else {
+        rows.set(key, category);
+      }
+    },
+    async clearClientReferences(clientId) {
+      for (const [key, value] of [...rows]) {
+        if (key.startsWith(DOWNLOAD_DEFAULT_CLIENT_KEY_PREFIX) && value === clientId) {
+          rows.delete(key);
+        }
+      }
+    },
   };
 }
 
@@ -140,7 +199,7 @@ describe('validateTorrentLink', () => {
 describe('download-client CRUD', () => {
   it('creates without credentials when the pair is omitted', async () => {
     const store = createFakeStore();
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     const dto = await service.create(BASE_REQUEST);
     expect(dto).toMatchObject({ name: 'Home Transmission', type: 'transmission', username: null });
     expect('password' in dto).toBe(false);
@@ -149,7 +208,7 @@ describe('download-client CRUD', () => {
 
   it('encrypts the password and keeps the username plain on create', async () => {
     const store = createFakeStore();
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     const dto = await service.create({ ...BASE_REQUEST, username: 'mediarr', password: SECRET });
     expect(dto.username).toBe('mediarr');
     const stored = store.rows[0]!;
@@ -160,7 +219,7 @@ describe('download-client CRUD', () => {
 
   it('refuses credential operations without a credential key', async () => {
     const store = createFakeStore();
-    const service = createDownloadClientService({ store });
+    const service = createDownloadClientService({ store, defaultsStore: createFakeDefaultsStore() });
     expect(await errorCode(service.create({ ...BASE_REQUEST, username: 'u', password: 'p' }))).toBe(
       '503:credential_key_required',
     );
@@ -172,6 +231,7 @@ describe('download-client CRUD', () => {
     const service = createDownloadClientService({
       store: createFakeStore(),
       credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
     });
     expect(
       await errorCode(service.create({ ...BASE_REQUEST, username: 'u' })),
@@ -185,6 +245,7 @@ describe('download-client CRUD', () => {
     const service = createDownloadClientService({
       store: createFakeStore(),
       credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
     });
     expect(await errorCode(service.create({ ...BASE_REQUEST, url: 'ftp://host' }))).toBe(
       '400:invalid_request',
@@ -196,7 +257,7 @@ describe('download-client CRUD', () => {
     const store = createFakeStore([
       seedRow({ username: 'mediarr', password: ciphertext, health: { ok: true, checkedAt: 'x' } }),
     ]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     const dto = await service.update(store.rows[0]!.id, {
       ...BASE_REQUEST,
       name: 'Renamed',
@@ -210,7 +271,7 @@ describe('download-client CRUD', () => {
 
   it('updates: replaces the credential when the pair is supplied', async () => {
     const store = createFakeStore([seedRow({ username: 'old', password: encryptSecret(TEST_KEY, 'old') })]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     await service.update(store.rows[0]!.id, { ...BASE_REQUEST, username: 'new', password: SECRET });
     expect(store.rows[0]!.username).toBe('new');
     expect(decryptSecret(TEST_KEY, store.rows[0]!.password as string)).toBe(SECRET);
@@ -218,7 +279,7 @@ describe('download-client CRUD', () => {
 
   it('updates: rejects a half pair and unknown ids', async () => {
     const store = createFakeStore([seedRow()]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     expect(
       await errorCode(service.update(store.rows[0]!.id, { ...BASE_REQUEST, username: 'only' })),
     ).toBe('400:credential_required');
@@ -227,7 +288,7 @@ describe('download-client CRUD', () => {
 
   it('removes: 404 for unknown ids, success otherwise', async () => {
     const store = createFakeStore([seedRow()]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     await expect(service.remove(store.rows[0]!.id)).resolves.toBeUndefined();
     await expect(service.remove(randomUUID())).rejects.toThrow(DownloadClientError);
   });
@@ -237,7 +298,7 @@ describe('download-client CRUD', () => {
       seedRow({ health: { ok: true, version: '4.0.6', checkedAt: '2026-12-18T00:00:00Z' } }),
       seedRow({ health: { garbage: true } }),
     ]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
     const [first, second] = await service.list();
     expect(first!.health).toEqual({ ok: true, version: '4.0.6', checkedAt: '2026-12-18T00:00:00Z' });
     // Malformed jsonb surfaces as null, never as raw data.
@@ -260,7 +321,7 @@ describe('download-client connectivity tests', () => {
         text: async () => '{}',
       } satisfies FetchResponse;
     };
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.test(store.rows[0]!.id);
     expect(result).toEqual({ ok: true, version: '4.0.6' });
     expect(sawAuth).toBe(`Basic ${Buffer.from(`mediarr:${SECRET}`).toString('base64')}`);
@@ -273,7 +334,7 @@ describe('download-client connectivity tests', () => {
     const fetchImpl: HttpFetch = async () => {
       throw new Error('ECONNREFUSED');
     };
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.test(store.rows[0]!.id);
     expect(result).toEqual({ ok: false, message: 'unreachable' });
     expect(store.rows[0]!.health).toMatchObject({ ok: false, message: 'unreachable' });
@@ -283,6 +344,7 @@ describe('download-client connectivity tests', () => {
     const service = createDownloadClientService({
       store: createFakeStore(),
       credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
     });
     expect(await errorCode(service.test(randomUUID()))).toBe('404:not_found');
   });
@@ -290,7 +352,7 @@ describe('download-client connectivity tests', () => {
   it('testRequest probes an unsaved configuration without touching the store', async () => {
     const store = createFakeStore();
     const fetchImpl = rpcOk({ version: '4.0.6' });
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.testRequest({ ...BASE_REQUEST, username: 'u', password: SECRET });
     expect(result).toEqual({ ok: true, version: '4.0.6' });
     expect(store.rows).toHaveLength(0);
@@ -312,7 +374,7 @@ describe('download-client torrent operations', () => {
         },
       ],
     });
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const torrents = await service.listTorrents(store.rows[0]!.id);
     expect(torrents).toEqual([
       {
@@ -343,7 +405,7 @@ describe('download-client torrent operations', () => {
         text: async () => '{}',
       } satisfies FetchResponse;
     };
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.addTorrent(store.rows[0]!.id, {
       link: `magnet:?xt=urn:btih:${HASH}`,
       category: 'tv',
@@ -359,7 +421,12 @@ describe('download-client torrent operations', () => {
 
   it('rejects malformed links and torrent ids before any RPC', async () => {
     const store = createFakeStore([seedRow()]);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl: rpcOk() });
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+      fetchImpl: rpcOk(),
+    });
     expect(
       await errorCode(service.addTorrent(store.rows[0]!.id, { link: 'ftp://host/f.torrent' })),
     ).toBe('400:invalid_request');
@@ -383,7 +450,7 @@ describe('download-client torrent operations', () => {
       json: async () => ({}),
       text: async () => '',
     });
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     expect(await errorCode(service.listTorrents(store.rows[0]!.id))).toBe('502:unauthorized');
     expect(
       await errorCode(service.removeTorrent(store.rows[0]!.id, HASH)),
@@ -394,6 +461,7 @@ describe('download-client torrent operations', () => {
     const service = createDownloadClientService({
       store: createFakeStore(),
       credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
       fetchImpl: rpcOk(),
     });
     expect(await errorCode(service.listTorrents(randomUUID()))).toBe('404:not_found');
@@ -402,7 +470,11 @@ describe('download-client torrent operations', () => {
 
   it('needs the credential key to open a stored password for torrent ops', async () => {
     const store = createFakeStore([seedRow({ username: 'u', password: encryptSecret(TEST_KEY, SECRET) })]);
-    const service = createDownloadClientService({ store, fetchImpl: rpcOk() });
+    const service = createDownloadClientService({
+      store,
+      defaultsStore: createFakeDefaultsStore(),
+      fetchImpl: rpcOk(),
+    });
     expect(await errorCode(service.listTorrents(store.rows[0]!.id))).toBe(
       '503:credential_key_required',
     );
@@ -420,7 +492,7 @@ describe('download-client torrent operations', () => {
         text: async () => '{}',
       } satisfies FetchResponse;
     };
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     await service.pauseTorrent(store.rows[0]!.id, HASH);
     await service.resumeTorrent(store.rows[0]!.id, HASH);
     await service.removeTorrent(store.rows[0]!.id, HASH);
@@ -460,7 +532,7 @@ describe('qBittorrent dispatch', () => {
         text: async () => 'v5.0.2',
       } satisfies FetchResponse;
     };
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.test(store.rows[0]!.id);
     expect(result).toEqual({ ok: true, version: 'v5.0.2' });
     expect(urls).toEqual([`${QB_URL}/api/v2/auth/login`, `${QB_URL}/api/v2/app/version`]);
@@ -475,7 +547,7 @@ describe('qBittorrent dispatch', () => {
       json: async () => undefined,
       text: async () => 'v5.0.2',
     } satisfies FetchResponse);
-    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore(), fetchImpl });
     const result = await service.testRequest({
       name: 'Home qBittorrent',
       type: 'qbittorrent',
@@ -490,6 +562,7 @@ describe('qBittorrent dispatch', () => {
     const service = createDownloadClientService({
       store,
       credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
       fetchImpl: rpcOk(),
     });
     expect(
@@ -508,5 +581,150 @@ describe('qBittorrent dispatch', () => {
         }),
       ),
     ).toBe('400:invalid_request');
+  });
+});
+
+describe('download-client seed limits (#33)', () => {
+  it('stores seed limits on create and surfaces them on the DTO', async () => {
+    const store = createFakeStore();
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    const dto = await service.create({ ...BASE_REQUEST, seedRatioLimit: 2, seedLimitMinutes: 300 });
+    expect(dto.seedRatioLimit).toBe(2);
+    expect(dto.seedLimitMinutes).toBe(300);
+  });
+
+  it('defaults to no limits when the fields are omitted', async () => {
+    const store = createFakeStore();
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    const dto = await service.create(BASE_REQUEST);
+    expect(dto.seedRatioLimit).toBeNull();
+    expect(dto.seedLimitMinutes).toBeNull();
+  });
+
+  it('update: an omitted limit keeps the stored value, null clears it', async () => {
+    const store = createFakeStore([seedRow({ seedRatioLimit: 2, seedLimitMinutes: 300 })]);
+    const service = createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    const kept = await service.update(store.rows[0]!.id, { ...BASE_REQUEST, name: 'Renamed' });
+    expect(kept.seedRatioLimit).toBe(2);
+    expect(kept.seedLimitMinutes).toBe(300);
+    const cleared = await service.update(store.rows[0]!.id, {
+      ...BASE_REQUEST,
+      seedRatioLimit: null,
+      seedLimitMinutes: null,
+    });
+    expect(cleared.seedRatioLimit).toBeNull();
+    expect(cleared.seedLimitMinutes).toBeNull();
+  });
+});
+
+describe('acquisition defaults (#33)', () => {
+  it('reads effective defaults: null clients, module-id categories', async () => {
+    const service = createDownloadClientService({
+      store: createFakeStore(),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    expect(await service.getDefaults()).toEqual({
+      defaultClients: { tv: null, movies: null, music: null, books: null },
+      categories: { tv: 'tv', movies: 'movies', music: 'music', books: 'books' },
+    });
+  });
+
+  it('stores a default client when it names an existing client', async () => {
+    const row = seedRow();
+    const service = createDownloadClientService({
+      store: createFakeStore([row]),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    const result = await service.updateDefaults({ defaultClients: { tv: row.id } });
+    expect(result.defaultClients.tv).toBe(row.id);
+    // Untouched modules stay unset.
+    expect(result.defaultClients.movies).toBeNull();
+  });
+
+  it('rejects a default client that does not exist or is not a UUID', async () => {
+    const service = createDownloadClientService({
+      store: createFakeStore(),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    expect(await errorCode(service.updateDefaults({ defaultClients: { tv: randomUUID() } }))).toBe(
+      '400:not_found',
+    );
+    expect(
+      await errorCode(service.updateDefaults({ defaultClients: { tv: 'not-a-uuid' } })),
+    ).toBe('400:invalid_request');
+  });
+
+  it('clears a default client with null', async () => {
+    const row = seedRow();
+    const store = createFakeStore([row]);
+    const defaultsStore = createFakeDefaultsStore();
+    const service = createDownloadClientService({ store, defaultsStore });
+    await service.updateDefaults({ defaultClients: { tv: row.id } });
+    const cleared = await service.updateDefaults({ defaultClients: { tv: null } });
+    expect(cleared.defaultClients.tv).toBeNull();
+  });
+
+  it('accepts a category that classifies to its own module — including aliases', async () => {
+    const service = createDownloadClientService({
+      store: createFakeStore(),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    const sonarr = await service.updateDefaults({ categories: { tv: 'sonarr' } });
+    expect(sonarr.categories.tv).toBe('sonarr');
+    // Classification case-folds; the stored value stays as typed.
+    const radarr = await service.updateDefaults({ categories: { movies: 'Radarr' } });
+    expect(radarr.categories.movies).toBe('Radarr');
+  });
+
+  it('rejects a category that classifies to another module, not at all, or malformed', async () => {
+    const service = createDownloadClientService({
+      store: createFakeStore(),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    expect(await errorCode(service.updateDefaults({ categories: { tv: 'movies' } }))).toBe(
+      '400:invalid_request',
+    );
+    expect(await errorCode(service.updateDefaults({ categories: { tv: 'random-label' } }))).toBe(
+      '400:invalid_request',
+    );
+    expect(await errorCode(service.updateDefaults({ categories: { tv: '' } }))).toBe(
+      '400:invalid_request',
+    );
+    expect(
+      await errorCode(service.updateDefaults({ categories: { tv: 'tv\ninjected' } })),
+    ).toBe('400:invalid_request');
+  });
+
+  it('restores the module-id default with a null category', async () => {
+    const service = createDownloadClientService({
+      store: createFakeStore(),
+      defaultsStore: createFakeDefaultsStore(),
+    });
+    await service.updateDefaults({ categories: { tv: 'sonarr' } });
+    const cleared = await service.updateDefaults({ categories: { tv: null } });
+    expect(cleared.categories.tv).toBe('tv');
+  });
+
+  it('deleting a client clears its default-client references', async () => {
+    const row = seedRow();
+    const store = createFakeStore([row]);
+    const defaultsStore = createFakeDefaultsStore();
+    const service = createDownloadClientService({ store, defaultsStore });
+    await service.updateDefaults({ defaultClients: { tv: row.id } });
+    await service.remove(row.id);
+    const after = await service.getDefaults();
+    expect(after.defaultClients.tv).toBeNull();
   });
 });

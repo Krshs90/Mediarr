@@ -1,4 +1,6 @@
 import type {
+  DownloadAcquisitionDefaults,
+  DownloadAcquisitionDefaultsRequest,
   DownloadClientDto,
   DownloadClientHealth,
   DownloadClientRequest,
@@ -8,8 +10,9 @@ import type {
   TorrentAddResult,
   TorrentDto,
 } from '@mediarr/shared';
-import { DOWNLOAD_CLIENT_HEALTH } from '@mediarr/shared';
+import { DOWNLOAD_CLIENT_HEALTH, ROOT_FOLDER_MODULE } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { classifyCategory } from '../download-import/categories.js';
 import type { HttpFetch } from '../media-servers/clients.js';
 import {
   createTransmissionClient,
@@ -18,6 +21,7 @@ import {
   type DownloadClientOptions,
 } from './clients.js';
 import { createQbittorrentClient } from './qbittorrent.js';
+import type { DownloadDefaultsStore } from './settings.js';
 import type { DownloadClientRow, DownloadClientStore } from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
@@ -33,6 +37,8 @@ export class DownloadClientError extends Error {
 
 export interface DownloadClientServiceDeps {
   store: DownloadClientStore;
+  /** Acquisition defaults (per-module default client + category, #33). */
+  defaultsStore: DownloadDefaultsStore;
   /** From CREDENTIAL_KEY; absent means credential operations are refused. */
   credentialKey?: string;
   /** Injectable for tests; defaults to the global fetch. */
@@ -46,6 +52,9 @@ export interface DownloadClientService {
   remove(id: string): Promise<void>;
   test(id: string): Promise<DownloadClientTestResult>;
   testRequest(request: DownloadClientRequest): Promise<DownloadClientTestResult>;
+  /** Effective acquisition defaults (#33). */
+  getDefaults(): Promise<DownloadAcquisitionDefaults>;
+  updateDefaults(request: DownloadAcquisitionDefaultsRequest): Promise<DownloadAcquisitionDefaults>;
   listTorrents(clientId: string): Promise<TorrentDto[]>;
   addTorrent(clientId: string, request: TorrentAddRequest): Promise<TorrentAddResult>;
   pauseTorrent(clientId: string, torrentId: string): Promise<void>;
@@ -71,6 +80,8 @@ function toDto(row: DownloadClientRow): DownloadClientDto {
     username: row.username,
     createdAt: row.createdAt.toISOString(),
     health: parseHealth(row.health),
+    seedRatioLimit: row.seedRatioLimit,
+    seedLimitMinutes: row.seedLimitMinutes,
   };
 }
 
@@ -149,6 +160,32 @@ const TORRENT_ID = /^[0-9a-fA-F]{40}$/;
 
 function validateTorrentId(torrentId: string): void {
   if (!TORRENT_ID.test(torrentId)) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+}
+
+/**
+ * Client ids are UUIDs; checking the shape before the store lookup keeps a
+ * malformed default-client reference a 400 instead of a Postgres type error.
+ */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Category cap mirrors TORRENT_ADD_REQUEST's category limit. */
+const CATEGORY_MAX_LENGTH = 100;
+
+/**
+ * Validates a category default (#33): it must classify back to the SAME
+ * module in the import pipeline's map (#32) — a grab tagged with it is then
+ * always importable into that module's root folders.
+ */
+function validateCategoryDefault(value: string, moduleId: string): void {
+  rejectLineBreaks(value);
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > CATEGORY_MAX_LENGTH) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  const classification = classifyCategory(trimmed);
+  if (classification.kind !== 'module' || classification.moduleId !== moduleId) {
     throw new DownloadClientError(400, 'invalid_request');
   }
 }
@@ -237,6 +274,8 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         url,
         username,
         password,
+        seedRatioLimit: request.seedRatioLimit ?? null,
+        seedLimitMinutes: request.seedLimitMinutes ?? null,
       });
       return toDto(row);
     },
@@ -259,12 +298,22 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         // requires supplying the new one (same posture as media servers).
         throw new DownloadClientError(400, 'credential_required');
       }
+      // Seed limits (#33): an omitted field keeps the stored value, null
+      // clears it (the request schema already enforced shape and positivity).
+      const seedRatioLimit =
+        request.seedRatioLimit === undefined ? existing.seedRatioLimit : request.seedRatioLimit;
+      const seedLimitMinutes =
+        request.seedLimitMinutes === undefined
+          ? existing.seedLimitMinutes
+          : request.seedLimitMinutes;
       const row = await deps.store.update(id, {
         name: request.name.trim(),
         type: request.type,
         url,
         username,
         password,
+        seedRatioLimit,
+        seedLimitMinutes,
       });
       if (!row) {
         throw new DownloadClientError(404, 'not_found');
@@ -280,6 +329,9 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
       if (!removed) {
         throw new DownloadClientError(404, 'not_found');
       }
+      // Acquisition defaults pointing at the deleted client resolve to
+      // "no default" instead of dangling (#33).
+      await deps.defaultsStore.clearClientReferences(id);
     },
 
     async test(id) {
@@ -303,6 +355,46 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         fetchImpl,
       });
       return probeOutcome(client);
+    },
+
+    async getDefaults() {
+      return deps.defaultsStore.getDefaults();
+    },
+
+    async updateDefaults(request) {
+      const { defaultClients, categories } = request;
+      if (defaultClients !== undefined) {
+        for (const moduleId of ROOT_FOLDER_MODULE.options) {
+          // eslint-disable-next-line security/detect-object-injection -- fixed four-module record keyed by ROOT_FOLDER_MODULE options
+          const value = defaultClients[moduleId];
+          if (value === undefined) {
+            continue;
+          }
+          if (value !== null) {
+            if (!UUID_PATTERN.test(value)) {
+              throw new DownloadClientError(400, 'invalid_request');
+            }
+            if ((await deps.store.getById(value)) === null) {
+              throw new DownloadClientError(400, 'not_found');
+            }
+          }
+          await deps.defaultsStore.setDefaultClient(moduleId, value);
+        }
+      }
+      if (categories !== undefined) {
+        for (const moduleId of ROOT_FOLDER_MODULE.options) {
+          // eslint-disable-next-line security/detect-object-injection -- fixed four-module record keyed by ROOT_FOLDER_MODULE options
+          const value = categories[moduleId];
+          if (value === undefined) {
+            continue;
+          }
+          if (value !== null) {
+            validateCategoryDefault(value, moduleId);
+          }
+          await deps.defaultsStore.setCategory(moduleId, value);
+        }
+      }
+      return deps.defaultsStore.getDefaults();
     },
 
     async listTorrents(clientId) {

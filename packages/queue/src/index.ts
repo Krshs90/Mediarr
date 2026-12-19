@@ -8,6 +8,7 @@ export const JOB_NAMES = {
   moduleSync: 'module.sync',
   mediaServerHealth: 'media-server.health',
   indexerHealth: 'indexer.health',
+  downloadClientHealth: 'download-client.health',
   downloadImport: 'download.import',
   tvImport: 'tv.import',
   tvMetadataRefresh: 'tv.metadata-refresh',
