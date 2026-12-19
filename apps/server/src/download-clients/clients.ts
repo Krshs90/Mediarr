@@ -21,7 +21,7 @@ import {
   type ProbeOutcome,
 } from '../media-servers/clients.js';
 
-/** Shape shared by every download-client implementation (#31 adds qBittorrent). */
+/** Shape shared by every download-client implementation. */
 export interface DownloadClientOptions {
   /**
    * Base URL the daemon is served at. The RPC endpoint resolves as
@@ -59,9 +59,13 @@ export interface TorrentAddSpec {
 }
 
 export interface TorrentAddOutcome {
-  id: string;
-  name: string;
-  /** True when the client already carried the torrent. */
+  /** Null when the client reports no identity at add time — qBittorrent's
+   *  add endpoint returns no body; a magnet's info hash stands in. */
+  id: string | null;
+  /** Null until the client has fetched the torrent's metadata. */
+  name: string | null;
+  /** True when the client already carried the torrent — best-effort: only
+   *  qBittorrent 5.2+ reports it, older clients silently no-op. */
   duplicate: boolean;
 }
 
@@ -75,9 +79,9 @@ export interface DownloadClient {
 }
 
 /**
- * RPC-level failure. `code` is a static reason code (unreachable, timeout,
- * unauthorized, unexpected_status_<n>, unexpected_response, rpc_error) —
- * never upstream text.
+ * Download-client failure. `code` is a static reason code (unreachable,
+ * timeout, unauthorized, invalid_torrent_file, unexpected_status_<n>,
+ * unexpected_response, rpc_error) — never upstream text.
  */
 export class DownloadClientRpcError extends Error {
   constructor(readonly code: string) {
@@ -102,12 +106,12 @@ const TORRENT_FIELDS = [
   'doneDate',
 ];
 
-function asRecord(value: unknown): Record<string, unknown> {
+export function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
 /** Unix-seconds timestamps become ISO strings; 0/absent means "never". */
-function unixToIso(value: unknown): string | null {
+export function unixToIso(value: unknown): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return null;
   }

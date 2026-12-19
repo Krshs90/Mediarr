@@ -1,0 +1,1 @@
+ALTER TYPE "public"."download_client_type" ADD VALUE 'qbittorrent';

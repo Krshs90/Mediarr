@@ -1179,11 +1179,11 @@ export const INDEXER_SEARCH_ERROR = z.object({
 export type IndexerSearchError = z.infer<typeof INDEXER_SEARCH_ERROR>;
 
 /**
- * Download clients (M10, issue #30): torrent clients modules grab through.
- * Global infrastructure like media servers and indexers — top-level routes,
- * credentials encrypted at rest. qBittorrent joins the enum with #31.
+ * Download clients (M10, issues #30/#31): torrent clients modules grab
+ * through. Global infrastructure like media servers and indexers — top-level
+ * routes, credentials encrypted at rest.
  */
-export const DOWNLOAD_CLIENT_TYPE = z.enum(['transmission']);
+export const DOWNLOAD_CLIENT_TYPE = z.enum(['transmission', 'qbittorrent']);
 export type DownloadClientType = z.infer<typeof DOWNLOAD_CLIENT_TYPE>;
 
 /**
@@ -1215,7 +1215,8 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
   name: z.string(),
   type: DOWNLOAD_CLIENT_TYPE,
   url: z.string(),
-  /** HTTP basic-auth username; null when no auth is configured. */
+  /** Login username (Transmission basic-auth, qBittorrent Web-API login);
+   *  null when no auth is configured. */
   username: z.string().nullable(),
   createdAt: z.string(),
   /** Last health-check outcome, or null when never checked. */
@@ -1224,10 +1225,11 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
 export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
 
 /**
- * Add/edit request. `username` + `password` are the HTTP basic-auth
- * credentials (Transmission RPC auth): both or neither — supplying exactly
- * one is rejected. On edit, omitting both keeps the stored credential;
- * there is no credential-clearing path (same posture as media servers).
+ * Add/edit request. `username` + `password` are the client's login
+ * credentials (Transmission RPC basic-auth, qBittorrent Web-API login):
+ * both or neither — supplying exactly one is rejected. On edit, omitting
+ * both keeps the stored credential; there is no credential-clearing path
+ * (same posture as media servers).
  */
 export const DOWNLOAD_CLIENT_REQUEST = z.object({
   name: z.string().trim().min(1).max(100),
@@ -1289,10 +1291,17 @@ export const TORRENT_ADD_REQUEST = z.object({
 });
 export type TorrentAddRequest = z.infer<typeof TORRENT_ADD_REQUEST>;
 
-/** Outcome of adding a torrent; `duplicate` when the client already had it. */
+/**
+ * Outcome of adding a torrent. Transmission reports the added torrent's
+ * identity immediately; qBittorrent's add endpoint returns no body, so
+ * `id` is parsed from a magnet's info hash when present and `name` stays
+ * null until the client fetches metadata. `duplicate` is best-effort —
+ * only qBittorrent 5.2+ reports it (a 409 add response); older versions
+ * silently no-op on duplicates.
+ */
 export const TORRENT_ADD_RESULT = z.object({
-  id: z.string(),
-  name: z.string(),
+  id: z.string().nullable(),
+  name: z.string().nullable(),
   duplicate: z.boolean(),
 });
 export type TorrentAddResult = z.infer<typeof TORRENT_ADD_RESULT>;
