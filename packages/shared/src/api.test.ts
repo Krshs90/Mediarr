@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  API_TOKEN_DTO,
+  API_TOKEN_LIMIT_PER_USER,
+  CREATE_API_TOKEN_REQUEST,
   EPISODE_NAMING_DEFAULT_FORMAT,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
   MOVIE_NAMING_DEFAULT_FORMAT,
@@ -142,5 +145,36 @@ describe('parseMovieNamingFormat (issue #37)', () => {
       reason: 'unknown_placeholder',
       unknown: ['{movie}', '{year}'],
     });
+  });
+});
+
+describe('API token schemas (issue #215)', () => {
+  it('trims the token name and enforces the 1–100 bound', () => {
+    expect(CREATE_API_TOKEN_REQUEST.parse({ name: '  agent  ' })).toEqual({ name: 'agent' });
+    expect(CREATE_API_TOKEN_REQUEST.safeParse({ name: '' }).success).toBe(false);
+    expect(CREATE_API_TOKEN_REQUEST.safeParse({ name: '   ' }).success).toBe(false);
+    expect(CREATE_API_TOKEN_REQUEST.safeParse({ name: 'x'.repeat(101) }).success).toBe(false);
+    expect(CREATE_API_TOKEN_REQUEST.safeParse({ name: 'x'.repeat(100) }).success).toBe(true);
+  });
+
+  it('shapes the DTO without any plaintext or hash field', () => {
+    const dto = API_TOKEN_DTO.parse({
+      id: 'token-1',
+      userId: 'user-1',
+      name: 'agent',
+      tokenPrefix: 'mdr_x7Qa1B',
+      createdAt: '2026-12-18T00:00:00.000Z',
+      lastUsedAt: null,
+    });
+    expect(dto.lastUsedAt).toBeNull();
+    expect(Object.keys(dto).sort()).toEqual(
+      ['createdAt', 'id', 'lastUsedAt', 'name', 'tokenPrefix', 'userId'].sort(),
+    );
+    // A DTO missing a required field is rejected, not defaulted.
+    expect(API_TOKEN_DTO.safeParse({ id: 'token-1' }).success).toBe(false);
+  });
+
+  it('pins the per-user cap the server enforces', () => {
+    expect(API_TOKEN_LIMIT_PER_USER).toBe(25);
   });
 });

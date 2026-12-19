@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
 import { SESSION_COOKIE } from '@mediarr/shared';
-import type { SessionStore } from './sessions.js';
-import { requireAdmin, requireAuth } from './middleware.js';
+import type { SessionData, SessionStore } from './sessions.js';
+import {
+  extractBearerToken,
+  requireAdmin,
+  requireAuth,
+  type BearerSessionResolver,
+} from './middleware.js';
 
 function createFakeSessionStore(sessionJson?: string): SessionStore & {
   data: Map<string, string>;
@@ -25,7 +30,12 @@ function createFakeSessionStore(sessionJson?: string): SessionStore & {
   };
 }
 
-function callRequireAuth(store: SessionStore, cookie?: string) {
+function callRequireAuth(
+  store: SessionStore,
+  cookie?: string,
+  resolveBearer?: BearerSessionResolver,
+  authorization?: string,
+) {
   const res = {
     statusCode: 0,
     body: undefined as unknown,
@@ -40,11 +50,13 @@ function callRequireAuth(store: SessionStore, cookie?: string) {
   };
   const req = {
     cookies: cookie === undefined ? undefined : { [SESSION_COOKIE]: cookie },
+    get: (name: string) =>
+      name.toLowerCase() === 'authorization' ? authorization : undefined,
   } as unknown as Request;
   const next = vi.fn();
   // The express RequestHandler type doesn't model the async return precisely;
   // requireAuth is an async handler in practice.
-  const handler = requireAuth(store) as unknown as (
+  const handler = requireAuth(store, resolveBearer) as unknown as (
     req: Request,
     res: Response,
     next: (err?: unknown) => void,
@@ -131,5 +143,97 @@ describe('requireAuth epoch check', () => {
     const { res } = await result;
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('extractBearerToken (issue #215)', () => {
+  it('extracts the credential from a well-formed header, scheme case-insensitive', () => {
+    expect(extractBearerToken('Bearer mdr_abc')).toBe('mdr_abc');
+    expect(extractBearerToken('bearer mdr_abc')).toBe('mdr_abc');
+    expect(extractBearerToken('  BEARER   mdr_abc  ')).toBe('mdr_abc');
+  });
+
+  it('returns null for anything that is not a bearer credential', () => {
+    expect(extractBearerToken(undefined)).toBeNull();
+    expect(extractBearerToken('')).toBeNull();
+    expect(extractBearerToken('Basic dXNlcjpwYXNz')).toBeNull();
+    expect(extractBearerToken('Bearer')).toBeNull();
+    expect(extractBearerToken('Bearer ')).toBeNull();
+    // A credential is one token; extra words make the header malformed.
+    expect(extractBearerToken('Bearer two tokens')).toBeNull();
+  });
+});
+
+describe('requireAuth bearer fallback (issue #215)', () => {
+  const tokenSession: SessionData = {
+    userId: 'user-9',
+    username: 'agent',
+    role: 'user',
+    epoch: '0',
+    createdAt: '2026-12-18T00:00:00Z',
+  };
+
+  const cookieSessionJson = JSON.stringify({
+    userId: 'user-1',
+    username: 'admin',
+    role: 'admin',
+    epoch: '0',
+    createdAt: '2026-12-10T00:00:00Z',
+  });
+
+  it('installs the session a resolver returns for a valid bearer token', async () => {
+    const store = createFakeSessionStore();
+    const resolve = vi.fn(async () => tokenSession);
+    const { req, next, result } = callRequireAuth(store, undefined, resolve, 'Bearer mdr_secret');
+    const { res } = await result;
+    expect(next).toHaveBeenCalledOnce();
+    expect(res.statusCode).toBe(0);
+    expect(resolve).toHaveBeenCalledWith('mdr_secret');
+    expect(req.session).toEqual(tokenSession);
+  });
+
+  it('rejects an unknown or revoked token with 401', async () => {
+    const store = createFakeSessionStore();
+    const { next, result } = callRequireAuth(store, undefined, async () => null, 'Bearer mdr_gone');
+    const { res } = await result;
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ error: 'unauthenticated' });
+  });
+
+  it('never calls the resolver for a malformed authorization header', async () => {
+    const store = createFakeSessionStore();
+    const resolve = vi.fn(async () => tokenSession);
+    const { next, result } = callRequireAuth(store, undefined, resolve, 'Basic dXNlcjpwYXNz');
+    const { res } = await result;
+    expect(resolve).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('prefers a valid cookie session and skips the resolver', async () => {
+    const store = createFakeSessionStore(cookieSessionJson);
+    const resolve = vi.fn(async () => tokenSession);
+    const { req, next, result } = callRequireAuth(store, 'token-1', resolve, 'Bearer mdr_secret');
+    await result;
+    expect(next).toHaveBeenCalledOnce();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(req.session).toMatchObject({ userId: 'user-1' });
+  });
+
+  it('falls back to bearer when the cookie session is stale', async () => {
+    const store = createFakeSessionStore(cookieSessionJson);
+    // The epoch bump invalidated the cookie session; the bearer token is an
+    // independent credential and still passes.
+    store.data.set('auth-epoch:user-1', '999');
+    const { req, next, result } = callRequireAuth(
+      store,
+      'token-1',
+      async () => tokenSession,
+      'Bearer mdr_secret',
+    );
+    await result;
+    expect(next).toHaveBeenCalledOnce();
+    expect(req.session).toEqual(tokenSession);
   });
 });

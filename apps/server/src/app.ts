@@ -85,6 +85,9 @@ import { filenameAttributionRoutes } from './filename-attribution/routes.js';
 import { createUserStore } from './users/store.js';
 import { createUserService } from './users/service.js';
 import { userRoutes } from './users/routes.js';
+import { createApiTokenStore } from './api-tokens/store.js';
+import { createApiTokenService } from './api-tokens/service.js';
+import { apiTokenRoutes } from './api-tokens/routes.js';
 import type { ModuleRegistry } from './modules/registry.js';
 import type { ModuleContext } from '@mediarr/module-api';
 import type { ServerConfig } from './config.js';
@@ -154,8 +157,9 @@ export function createApp(deps: AppDeps): Express {
   // limiters, so this mount is excluded via the codeql comment below.
   // codeql[js/missing-rate-limiting]
   app.use(`${API_PREFIX}/auth/login`, loginThrottle.middleware);
+  const userStore = createUserStore(deps.db);
   const userService = createUserService({
-    userStore: createUserStore(deps.db),
+    userStore,
     sessionStore: deps.store,
   });
   app.use(
@@ -171,7 +175,24 @@ export function createApp(deps: AppDeps): Express {
       users: userService,
     }),
   );
-  const requireAuthMiddleware = requireAuth(deps.store);
+  // API tokens (issue #215): bearer credentials for agents and programmatic
+  // access. The resolver feeds requireAuth's bearer fallback, so a token
+  // works on every authenticated route; the MCP endpoint (M16) reuses the
+  // same chain instead of growing a parallel auth path.
+  const apiTokenService = createApiTokenService({
+    tokenStore: createApiTokenStore(deps.db),
+    userStore,
+    sessionStore: deps.store,
+  });
+  const requireAuthMiddleware = requireAuth(deps.store, apiTokenService.resolveSession);
+  // Mounted after the general /auth router, which answers none of these
+  // paths and falls through; every route here requires a session (cookie or
+  // bearer).
+  app.use(
+    `${API_PREFIX}/auth/tokens`,
+    requireAuthMiddleware,
+    apiTokenRoutes({ service: apiTokenService }),
+  );
   app.get(`${API_PREFIX}/modules`, requireAuthMiddleware, (_req, res) => {
     res.json(deps.registry.list());
   });
