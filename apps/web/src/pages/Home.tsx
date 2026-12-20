@@ -27,6 +27,12 @@ function StatusPill({ label, state }: { label: string; state: 'up' | 'down' | 'u
 export default function Home() {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const modules = useQuery({ queryKey: ['modules'], queryFn: api.modules });
+  // Hidden modules drop out of the dashboard (#166); until the visibility
+  // list loads every card shows.
+  const visibility = useQuery({ queryKey: ['module-visibility'], queryFn: api.moduleVisibility });
+  const visibleModules = (modules.data ?? []).filter(
+    (mod) => !visibility.data?.hidden.includes(mod.id),
+  );
 
   return (
     <div className="space-y-8">
@@ -60,7 +66,7 @@ export default function Home() {
       <section>
         <h2 className="mb-4 text-lg font-semibold">Modules</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {(modules.data ?? []).map((mod) => (
+          {visibleModules.map((mod) => (
             <div key={mod.id} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
               <div className="mb-1 flex items-center justify-between">
                 <h3 className="font-semibold">{mod.name}</h3>

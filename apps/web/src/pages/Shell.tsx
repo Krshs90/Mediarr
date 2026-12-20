@@ -1,18 +1,29 @@
+import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
+import { api } from '../lib/api';
 
-const NAV_ITEMS = [
+type NavItem = { to: string; label: string; end?: boolean; moduleId?: string };
+
+const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Home', end: true },
-  { to: '/tv', label: 'TV' },
-  { to: '/movies', label: 'Movies' },
-  { to: '/music', label: 'Music' },
-  { to: '/books', label: 'Books' },
-  { to: '/games', label: 'Games' },
+  { to: '/tv', label: 'TV', moduleId: 'tv' },
+  { to: '/movies', label: 'Movies', moduleId: 'movies' },
+  { to: '/music', label: 'Music', moduleId: 'music' },
+  { to: '/books', label: 'Books', moduleId: 'books' },
+  { to: '/games', label: 'Games', moduleId: 'games' },
   { to: '/settings', label: 'Settings' },
 ];
 
 export default function Shell() {
   const { user, logout } = useAuth();
+  // Hidden modules drop out of the nav (#166); until the visibility list
+  // loads every entry shows, so the sidebar never flashes empty.
+  const visibility = useQuery({ queryKey: ['module-visibility'], queryFn: api.moduleVisibility });
+  const hidden = visibility.data?.hidden ?? [];
+  const navItems = NAV_ITEMS.filter(
+    (item) => item.moduleId === undefined || !hidden.includes(item.moduleId),
+  );
 
   return (
     <div className="flex min-h-screen">
@@ -22,7 +33,7 @@ export default function Shell() {
           <p className="text-xs text-zinc-500">media management suite</p>
         </div>
         <nav className="flex flex-1 flex-col gap-1">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

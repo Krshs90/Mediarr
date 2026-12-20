@@ -13,6 +13,7 @@ vi.mock('../lib/api', async (importOriginal) => {
     ...actual,
     api: {
       modules: vi.fn(),
+      moduleVisibility: vi.fn(),
     },
   };
 });
@@ -57,6 +58,8 @@ function renderSettings(initialEntry: string) {
 beforeEach(() => {
   vi.mocked(api.modules).mockReset();
   vi.mocked(api.modules).mockResolvedValue(MODULES);
+  vi.mocked(api.moduleVisibility).mockReset();
+  vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: [] });
 });
 
 describe('Settings shell', () => {
@@ -95,6 +98,16 @@ describe('Settings shell', () => {
 
     // Wait for the registry-driven tabs to render, then assert Books is absent.
     expect(await screen.findByRole('link', { name: 'TV' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Books' })).not.toBeInTheDocument();
+  });
+
+  it('omits tabs for hidden modules (#166)', async () => {
+    vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: ['books', 'music'] });
+    renderSettings('/settings');
+
+    expect(await screen.findByRole('link', { name: 'TV' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Movies' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Music' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Books' })).not.toBeInTheDocument();
   });
 

@@ -76,10 +76,12 @@ Build order matters: `shared` → `db` → `module-api` → `queue` → `module-
   module-only resource.
 - Settings structure: admin settings are the tabbed area at `/settings`
   (General / Infrastructure / Users / one tab per module; module tabs derive
-  from the module registry ∩ the web's `SETTINGS_MODULE_IDS`). Storage: the
-  generic `settings` table with dot-namespaced `<module>.<setting>` keys and
-  the shared `quality_profiles` table with a `module` discriminator — one
-  parameterized implementation per shared concept, never per-module copies.
+  from the module registry ∩ the web's `SETTINGS_MODULE_IDS`, minus the
+  hidden modules of #166). Storage: the generic `settings` table with
+  dot-namespaced `<module>.<setting>` keys (module visibility lives under
+  `modules.hidden`, served by `/api/v1/modules/visibility`) and the shared
+  `quality_profiles` table with a `module` discriminator — one parameterized
+  implementation per shared concept, never per-module copies.
   Full rules: `docs/architecture.md` (API namespaces, Settings
   architecture).
 - Gates: `npm run preflight` runs exactly what CI runs

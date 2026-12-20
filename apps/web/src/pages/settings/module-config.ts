@@ -86,6 +86,15 @@ export function hasModuleSettings(moduleId: string): boolean {
   return (SETTINGS_MODULE_IDS as readonly string[]).includes(moduleId);
 }
 
+/**
+ * Web-only module stubs the visibility setting can hide (#166). Games
+ * ships its real page with M15; until then it exists only on the web (nav
+ * stub + roadmap page), so the setting must be able to name it without the
+ * server registry knowing it — the visibility API validates id shape, not
+ * registry membership. An id the registry does know never appears twice.
+ */
+export const WEB_ONLY_MODULES = [{ id: 'games', name: 'Games' }] as const;
+
 /** Fields every module's quality-profile DTO carries, whatever the allow-list holds. */
 export type ProfileFields<TQuality> = {
   id: string;

@@ -88,7 +88,7 @@ across module pages:
 
 | Tab | Contents |
 |---|---|
-| **General** | account (change password) and About (version, API prefix) |
+| **General** | account (change password), module visibility (#166) and About (version, API prefix) |
 | **Infrastructure** | media servers, libraries, root folders, indexers, download clients (placeholder until M10 lands) |
 | **Users** | user management |
 | **One tab per module** | quality profiles and naming format — plus a series-attribution opt-in on the TV tab |
@@ -96,9 +96,16 @@ across module pages:
 Tabs are deep-linkable (`/settings/tv` and friends). The module tabs derive
 from the server module registry intersected with the web's
 `SETTINGS_MODULE_IDS` list, so a registered module without web settings gets
-no tab, and #166 (hide unused modules) can hide modules without another
-restructure. Non-admins see every tab; each admin-only section shows its
+no tab. Non-admins see every tab; each admin-only section shows its
 "Only admins can…" message inside.
+
+Module visibility (#166) is a **global setting**: the hidden-module list
+lives under the `modules.hidden` settings key and is served by
+`/api/v1/modules/visibility` — readable by any signed-in user (the web
+renders its navigation, dashboard cards and module tabs from it),
+admin-only to write. Hiding is presentational: direct URLs, module APIs and
+background jobs keep working for hidden modules, and the registry listing
+stays unfiltered so an admin can always un-hide.
 
 The global-vs-module split mirrors the API rule: settings used by
 two-or-more modules are **global** (Infrastructure tab, top-level routes);
@@ -109,8 +116,8 @@ Two storage patterns back all of it:
 
 - **One generic `settings` table** (key + jsonb value) with **dot-namespaced
   keys** — `<module>.<setting>`, e.g. `tv.episode-naming-format`,
-  `movies.naming-format`, `tv.filename-series-attribution`. A new module
-  setting adds a key, never a new table.
+  `movies.naming-format`, `tv.filename-series-attribution`, `modules.hidden`.
+  A new module setting adds a key, never a new table.
 - **One shared `quality_profiles` table** with a `module` discriminator and
   `unique(module, name)` — the four modules share the profile *shape*, not
   four tables. Each module's seeded default ("Any") is deletion-protected

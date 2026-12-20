@@ -1,10 +1,14 @@
-// General tab (issue #206): account self-service + About. The module
-// visibility toggle (#166) lands here when it is built.
+// General tab (issue #206): account self-service + module visibility
+// (#166) + About.
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
 import { ChangePasswordForm } from './ChangePasswordForm';
+import { ModuleVisibilityManager } from './ModuleVisibilityManager';
 
 export default function GeneralTab() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
 
   return (
@@ -12,6 +16,15 @@ export default function GeneralTab() {
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
         <h2 className="mb-2 text-lg font-semibold">Account</h2>
         <ChangePasswordForm />
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Modules</h2>
+        {isAdmin ? (
+          <ModuleVisibilityManager />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage module visibility.</p>
+        )}
       </section>
 
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">

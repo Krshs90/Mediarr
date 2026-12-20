@@ -5,6 +5,9 @@ import {
   CREATE_API_TOKEN_REQUEST,
   EPISODE_NAMING_DEFAULT_FORMAT,
   EPISODE_NAMING_FORMAT_MAX_LENGTH,
+  MODULE_VISIBILITY_LIMIT,
+  MODULE_VISIBILITY_REQUEST,
+  MODULE_VISIBILITY_RESPONSE,
   MOVIE_NAMING_DEFAULT_FORMAT,
   MOVIE_NAMING_FORMAT_MAX_LENGTH,
   parseEpisodeNamingFormat,
@@ -176,5 +179,36 @@ describe('API token schemas (issue #215)', () => {
 
   it('pins the per-user cap the server enforces', () => {
     expect(API_TOKEN_LIMIT_PER_USER).toBe(25);
+  });
+});
+
+describe('module visibility schemas (issue #166)', () => {
+  it('accepts slug-shaped module ids, including the games stub', () => {
+    expect(MODULE_VISIBILITY_REQUEST.parse({ hidden: ['tv', 'books', 'games'] })).toEqual({
+      hidden: ['tv', 'books', 'games'],
+    });
+    expect(MODULE_VISIBILITY_REQUEST.parse({ hidden: [] })).toEqual({ hidden: [] });
+  });
+
+  it('rejects ids that are not lowercase slugs', () => {
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: ['TV'] }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: ['tv shows'] }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: ['-tv'] }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: [''] }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: ['tv/books'] }).success).toBe(false);
+  });
+
+  it('enforces the list cap and the body shape', () => {
+    const tooMany = Array.from({ length: MODULE_VISIBILITY_LIMIT + 1 }, (_, index) => `m${index}`);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: tooMany }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({ hidden: 'books' }).success).toBe(false);
+    expect(MODULE_VISIBILITY_REQUEST.safeParse({}).success).toBe(false);
+  });
+
+  it('answers with the hidden list', () => {
+    expect(MODULE_VISIBILITY_RESPONSE.parse({ hidden: ['books'] })).toEqual({
+      hidden: ['books'],
+    });
+    expect(MODULE_VISIBILITY_RESPONSE.safeParse({}).success).toBe(false);
   });
 });

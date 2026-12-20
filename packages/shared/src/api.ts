@@ -106,6 +106,26 @@ export const MODULE_DTO = z.object({
 });
 export type ModuleDto = z.infer<typeof MODULE_DTO>;
 
+/**
+ * Module visibility (issue #166): the global hidden-module list — a
+ * presentational preference stored server-side and applied to every user.
+ * The web-only games stub is hideable even though the registry does not
+ * know it, so the request validates id shape, not registry membership.
+ */
+export const MODULE_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+/** Bounds the stored list — one entry per module, with headroom for stubs. */
+export const MODULE_VISIBILITY_LIMIT = 16;
+
+export const MODULE_VISIBILITY_RESPONSE = z.object({
+  hidden: z.array(z.string()),
+});
+export type ModuleVisibilityResponse = z.infer<typeof MODULE_VISIBILITY_RESPONSE>;
+
+export const MODULE_VISIBILITY_REQUEST = z.object({
+  hidden: z.array(z.string().regex(MODULE_ID_PATTERN)).max(MODULE_VISIBILITY_LIMIT),
+});
+export type ModuleVisibilityRequest = z.infer<typeof MODULE_VISIBILITY_REQUEST>;
+
 export const MEDIA_SERVER_TYPE = z.enum(['plex', 'jellyfin']);
 export type MediaServerType = z.infer<typeof MEDIA_SERVER_TYPE>;
 
