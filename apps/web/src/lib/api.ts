@@ -33,6 +33,8 @@ import type {
   MediaServerRequest,
   MediaServerTestResult,
   ModuleDto,
+  ModuleVisibilityRequest,
+  ModuleVisibilityResponse,
   MusicAlbumDetailDto,
   MusicGrabDto,
   MusicGrabListResponse,
@@ -123,6 +125,15 @@ export const api = {
     }),
   deleteUser: (id: string) => request<void>(`/api/v1/users/${id}`, { method: 'DELETE' }),
   modules: () => request<ModuleDto[]>('/api/v1/modules'),
+  // Module visibility (#166): the global hidden-module list — the web
+  // filters its navigation, dashboard cards and settings tabs from it.
+  // The GET serves every signed-in user; the PUT is admin-only.
+  moduleVisibility: () => request<ModuleVisibilityResponse>('/api/v1/modules/visibility'),
+  setModuleVisibility: (body: ModuleVisibilityRequest) =>
+    request<ModuleVisibilityResponse>('/api/v1/modules/visibility', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   mediaServers: () => request<MediaServerDto[]>('/api/v1/media-servers'),
   createMediaServer: (body: MediaServerRequest) =>
     request<MediaServerDto>('/api/v1/media-servers', {

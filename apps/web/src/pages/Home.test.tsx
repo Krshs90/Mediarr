@@ -9,7 +9,7 @@ vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
   return {
     ...actual,
-    api: { health: vi.fn(), modules: vi.fn() },
+    api: { health: vi.fn(), modules: vi.fn(), moduleVisibility: vi.fn() },
   };
 });
 
@@ -30,6 +30,14 @@ const MODULES: ModuleDto[] = [
   },
 ];
 
+const BOOKS_MODULE: ModuleDto = {
+  id: 'books',
+  name: 'Books',
+  version: '0.1.0',
+  description: 'Books library management',
+  path: '/api/v1/modules/books',
+};
+
 function renderHome() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -44,6 +52,8 @@ function renderHome() {
 beforeEach(() => {
   vi.mocked(api.health).mockReset();
   vi.mocked(api.modules).mockReset();
+  vi.mocked(api.moduleVisibility).mockReset();
+  vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: [] });
 });
 
 describe('Home dashboard', () => {
@@ -74,5 +84,16 @@ describe('Home dashboard', () => {
     expect(await screen.findByText('TV')).toBeInTheDocument();
     expect(screen.getByText('M3')).toBeInTheDocument();
     expect(screen.getByText('TV library management')).toBeInTheDocument();
+  });
+
+  it('hides cards for modules on the visibility list (#166)', async () => {
+    vi.mocked(api.health).mockResolvedValue(HEALTH);
+    vi.mocked(api.modules).mockResolvedValue([...MODULES, BOOKS_MODULE]);
+    vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: ['books'] });
+    renderHome();
+
+    expect(await screen.findByText('TV')).toBeInTheDocument();
+    expect(screen.queryByText('Books')).not.toBeInTheDocument();
+    expect(screen.queryByText('Books library management')).not.toBeInTheDocument();
   });
 });

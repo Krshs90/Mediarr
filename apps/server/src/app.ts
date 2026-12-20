@@ -95,6 +95,8 @@ import { apiTokenRoutes } from './api-tokens/routes.js';
 import { mcpAuthContext } from './mcp/auth.js';
 import { mcpRoutes } from './mcp/routes.js';
 import type { ModuleRegistry } from './modules/registry.js';
+import { createModuleVisibilityStore } from './modules/visibility.js';
+import { moduleVisibilityRoutes } from './modules/visibility-routes.js';
 import type { ModuleContext } from '@mediarr/module-api';
 import type { ServerConfig } from './config.js';
 import type { SessionStore } from './auth/sessions.js';
@@ -208,6 +210,17 @@ export function createApp(deps: AppDeps): Express {
   app.get(`${API_PREFIX}/modules`, requireAuthMiddleware, (_req, res) => {
     res.json(deps.registry.list());
   });
+  // Module visibility (#166): the global hidden-module list — a
+  // presentational preference applied to every user (the issue decision).
+  // Any signed-in user reads it; the web filters its navigation, dashboard
+  // cards and settings tabs from it. The PUT re-applies requireAdmin
+  // route-locally. Mounted ahead of the trailing /modules/:id loop so the
+  // exact path wins over a module-id match.
+  app.use(
+    `${API_PREFIX}/modules/visibility`,
+    requireAuthMiddleware,
+    moduleVisibilityRoutes({ store: createModuleVisibilityStore(deps.db) }),
+  );
   // The artwork proxy (issue #172) is the ONE user-scoped route on the
   // media-servers prefix — the music UI shows artist/album art to every
   // signed-in user. It must mount BEFORE the admin-only router below: its

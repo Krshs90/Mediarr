@@ -1,8 +1,8 @@
 // Tabbed settings shell (issue #206, #117 decision): /settings renders this
 // shell with nested routes — General, Infrastructure, Users and one tab per
-// module. The module tabs derive from the server module registry (#166 can
-// hide modules without another restructure); the sidebar keeps its single
-// Settings entry. The sections live under pages/settings/.
+// module. The module tabs derive from the server module registry minus the
+// hidden modules (#166); the sidebar keeps its single Settings entry. The
+// sections live under pages/settings/.
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -17,11 +17,14 @@ const STATIC_TABS = [
 export default function Settings() {
   // Shares the ['modules'] cache with the Home page's module cards.
   const modules = useQuery({ queryKey: ['modules'], queryFn: api.modules });
+  // Hidden modules lose their tab (#166); until the visibility list loads
+  // every tab shows.
+  const visibility = useQuery({ queryKey: ['module-visibility'], queryFn: api.moduleVisibility });
   // Which modules exist comes from the registry; which of them carry web
   // settings is the web's call — a registered module without settings
   // (games, until M15) gets no tab.
   const moduleTabs = (modules.data ?? [])
-    .filter((mod) => hasModuleSettings(mod.id))
+    .filter((mod) => hasModuleSettings(mod.id) && !visibility.data?.hidden.includes(mod.id))
     .map((mod) => ({ path: mod.id, label: mod.name }));
 
   return (

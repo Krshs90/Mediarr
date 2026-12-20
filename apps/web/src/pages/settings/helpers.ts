@@ -353,6 +353,22 @@ export function downloadImportSettingsErrorText(error: unknown): string {
   return 'Something went wrong.';
 }
 
+/** Maps the module visibility API codes (#166). */
+export function moduleVisibilityErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'invalid_request':
+        return 'Check the module list — ids are lowercase slugs and the hidden list is capped at 16.';
+      case 'forbidden':
+        return 'Only admins can manage module visibility.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
 /** Maps the static quality-profile API codes to user-facing text (issue #112). */
 export function qualityProfileErrorText(error: unknown): string {
   if (error instanceof ApiError) {
