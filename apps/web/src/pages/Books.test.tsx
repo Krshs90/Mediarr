@@ -99,16 +99,31 @@ beforeEach(() => {
 });
 
 describe('books author grid (issue #46)', () => {
-  it('renders the author grid by default with initial tiles', async () => {
+  it('renders the author grid by default with OpenLibrary author photos (#192)', async () => {
     vi.mocked(api.booksLibrary).mockResolvedValue(LIBRARY);
     renderBooks();
 
     expect(await screen.findByText('Rick Riordan')).toBeInTheDocument();
     expect(screen.getByText('Andy Weir')).toBeInTheDocument();
-    // Book rows carry no media-server artwork — #172 is music-only, so
-    // every card is an initial tile.
-    expect(screen.getByText('R')).toBeInTheDocument();
-    expect(screen.getByText('A')).toBeInTheDocument();
+    // Matched authors carry the URL derived from their author key; the
+    // 1×1 placeholder downgrade lives in ArtworkImage (#192).
+    const images = document.querySelectorAll('img');
+    expect(images).toHaveLength(2);
+    expect(images[0]).toHaveAttribute(
+      'src',
+      'https://covers.openlibrary.org/a/olid/OL26320A-M.jpg',
+    );
+  });
+
+  it('keeps the initial tile for unmatched authors (#192)', async () => {
+    vi.mocked(api.booksLibrary).mockResolvedValue({
+      authors: [authorDto({ id: 'author-3', authorKey: null, name: 'Unknown Author' })],
+    });
+    renderBooks();
+
+    expect(await screen.findByText('Unknown Author')).toBeInTheDocument();
+    expect(document.querySelector('img')).toBeNull();
+    expect(screen.getByText('U')).toBeInTheDocument();
   });
 
   it('links every card to its author detail route', async () => {
