@@ -7,7 +7,9 @@ name: Docs
 # it to exercise the deploy path (same dry-run idea as release.yml). The
 # build also runs on every PR via the `docs` job in ci.yml, so dead links
 # and broken pages never reach release day. Pages must stay enabled with
-# "GitHub Actions" as the build source.
+# "GitHub Actions" as the build source, and the `github-pages` environment
+# must carry no branch or tag deployment restrictions: a main-only rule
+# rejected the v0.8.0 tag deploy on 2026-12-20 until it was lifted.
 
 on:
   push:
