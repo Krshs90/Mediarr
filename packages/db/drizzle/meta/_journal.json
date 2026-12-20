@@ -176,6 +176,13 @@
       "when": 1797655003849,
       "tag": "0024_famous_genesis",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797697624733,
+      "tag": "0025_exotic_bloodscream",
+      "breakpoints": true
     }
   ]
 }

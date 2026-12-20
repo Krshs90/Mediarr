@@ -4,7 +4,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MovieLibraryDetailDto, MovieMetadataSearchHit } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { needsIdentifyLabel, posterInitial, qualityBadgeText } from '../lib/media-helpers';
+import {
+  formatReleaseSize,
+  needsIdentifyLabel,
+  posterInitial,
+  qualityBadgeText,
+  seedersLabel,
+} from '../lib/media-helpers';
+import {
+  grabErrorText,
+  grabStatusBadgeClass,
+  grabStatusText,
+  type GrabErrorLabels,
+} from '../lib/grab-helpers';
 import { movieIdentifyConfirmLabel, movieManagementErrorText } from './movie-helpers';
 import { ReleaseSearchPanel } from './ReleaseSearchPanel';
 
@@ -14,6 +26,8 @@ const secondaryButtonClass =
 const monitoredButtonClass =
   'rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-1.5 text-sm text-emerald-300 transition hover:bg-emerald-900/40 disabled:opacity-40';
 
+const grabErrorLabels: GrabErrorLabels = { module: 'Movies', scope: 'movie' };
+
 /**
  * Movie detail page (issue #38): the metadata header and the management
  * flows that make the Movies module usable end-to-end — the movie-level
@@ -21,7 +35,9 @@ const monitoredButtonClass =
  * TMDB identify flow. Movies are flat, so there is no seasons tree and no
  * replacement purge (#131): replacing a wrong match simply swaps the id and
  * the new match's metadata arrives on the next metadata refresh. Release
- * search is the shared panel (#140) over the movie endpoint.
+ * search is the shared panel (#140) over the movie endpoint; the
+ * acquisition half (#145) wires its grab button for admins and renders the
+ * movie's grab history beneath it.
  */
 export default function MovieDetail() {
   const { id } = useParams<{ id: string }>();
@@ -75,6 +91,14 @@ function MovieDetailBody({ detail, isAdmin }: { detail: MovieLibraryDetailDto; i
   const profiles = useQuery({
     queryKey: ['movie-quality-profiles'],
     queryFn: api.movieQualityProfiles,
+    enabled: isAdmin,
+  });
+
+  // The movie's grab history (#145) — admin-only like the rest of the
+  // acquisition surface; a successful grab invalidates it.
+  const grabs = useQuery({
+    queryKey: ['movies', 'grabs', detail.id],
+    queryFn: () => api.movieGrabs(detail.id),
     enabled: isAdmin,
   });
 
@@ -237,7 +261,63 @@ function MovieDetailBody({ detail, isAdmin }: { detail: MovieLibraryDetailDto; i
         placeholder="Movie title…"
         guidance={`Searches your configured indexers for movie releases — e.g. “${detail.title} 1080p”.`}
         search={(q) => api.movieReleasesSearch(q)}
+        grab={
+          isAdmin
+            ? {
+                grab: (release) =>
+                  api.movieGrabRelease({
+                    title: release.title,
+                    downloadUrl: release.downloadUrl,
+                    guid: release.guid,
+                    size: release.size,
+                    seeders: release.seeders,
+                    category: release.category,
+                    movieId: detail.id,
+                  }),
+                errorText: (error) => grabErrorText(error, grabErrorLabels),
+                onGrabbed: () => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ['movies', 'grabs', detail.id],
+                  });
+                },
+              }
+            : undefined
+        }
       />
+
+      {isAdmin && grabs.data !== undefined && grabs.data.grabs.length > 0 && (
+        <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+          <div>
+            <h2 className="text-lg font-semibold">Grabs</h2>
+            <p className="text-sm text-zinc-500">
+              Releases pushed to download clients — manual grabs and the
+              wanted-movie sweep alike. The import pipeline stamps each one
+              once it places the files.
+            </p>
+          </div>
+          <ul className="divide-y divide-zinc-800">
+            {grabs.data.grabs.map((grab) => (
+              <li key={grab.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-zinc-200">{grab.title}</p>
+                  <p className="text-xs text-zinc-500">
+                    {grab.clientName} · {formatReleaseSize(grab.size)} ·{' '}
+                    {seedersLabel(grab.seeders)} · {grab.createdAt.slice(0, 16).replace('T', ' ')}
+                  </p>
+                  {grab.status === 'failed' && grab.reason !== null && (
+                    <p className="text-xs text-red-400">Import failed: {grab.reason}</p>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${grabStatusBadgeClass(grab.status)}`}
+                >
+                  {grabStatusText(grab.status)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {isAdmin && panelMode !== null && (
         <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">

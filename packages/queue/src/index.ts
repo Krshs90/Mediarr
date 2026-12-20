@@ -14,6 +14,7 @@ export const JOB_NAMES = {
   tvImport: 'tv.import',
   tvMetadataRefresh: 'tv.metadata-refresh',
   tvRegrade: 'tv.regrade',
+  movieWantedSearch: 'movie.wanted-search',
   movieImport: 'movie.import',
   movieMetadataRefresh: 'movie.metadata-refresh',
   movieRegrade: 'movie.regrade',

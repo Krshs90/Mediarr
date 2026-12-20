@@ -34,7 +34,7 @@ import { createDownloadImportSettingsStore } from './download-import/settings.js
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
 import { createDownloadGrabStore } from './grabs/store.js';
 import { createGrabService } from './grabs/service.js';
-import { tvGrabRoutes } from './grabs/routes.js';
+import { movieGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -484,6 +484,31 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     movieManagementRoutes({
       service: createMovieManagementService({ store: createMovieManagementStore(deps.db) }),
+    }),
+  );
+  // Movie grabs (#145): the manual half of the movie acquisition chain —
+  // the mirror of the TV mount (#29): admin-only, and the wanted-movie
+  // sweep (#145) runs the same parameterized grab service worker-side.
+  const grabMoviesDefaultsStore = createDownloadDefaultsStore(deps.db);
+  const grabMovieStore = createMovieManagementStore(deps.db);
+  app.use(
+    `${API_PREFIX}/movies/grabs`,
+    requireAuthMiddleware,
+    requireAdmin,
+    movieGrabRoutes({
+      service: createGrabService({
+        moduleId: 'movies',
+        grabStore: createDownloadGrabStore(deps.db),
+        clientService: createDownloadClientService({
+          store: createDownloadClientStore(deps.db),
+          credentialKey: deps.config.credentialKey,
+          defaultsStore: grabMoviesDefaultsStore,
+        }),
+        defaultsStore: grabMoviesDefaultsStore,
+        rootFolderStore: createRootFolderStore(deps.db),
+        scopeExists: async (movieId) =>
+          (await grabMovieStore.getMovie(movieId)) !== null,
+      }),
     }),
   );
   // Movie re-grade (issue #37): re-parses stored movie qualities across

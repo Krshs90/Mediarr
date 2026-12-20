@@ -310,6 +310,12 @@ export const movies = pgTable('movies', {
   // Quality slot (jsonb) until movie quality profiles (issue #37) define
   // its shape — same convention as tv_episodes.quality.
   quality: jsonb('quality'),
+  // Wanted-movie auto-search (#145): when the sweep last searched this
+  // movie. Mirrors tv_episodes.last_wanted_search_at — null means never
+  // searched; the sweep searches those first and skips movies searched
+  // within its cooldown, so a backlog of unmatchable releases can't
+  // starve the rest of the queue.
+  lastWantedSearchAt: timestamp('last_wanted_search_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique().on(table.tmdbId),
@@ -599,9 +605,10 @@ export const downloadImports = pgTable(
 // vocabulary can grow without an ALTER TYPE). The import sweep stamps the
 // status from its own outcome, so `sent` rows become `imported`/`failed`
 // exactly once per torrent. `module_id` reuses the root-folder enum; the
-// scope column is TV's series for now — other modules' grab slices add
-// their own scope columns (#145 movies, ...) additively, and the service
-// layer validates the scope per module.
+// scope columns grow additively per module's grab slice (#29 shipped TV's
+// series scope, #145 adds movies'), and the service layer validates the
+// scope per module. A movie grab's in-flight dedupe reads the row's own
+// scope column — no mapping table (that stays TV-only, #29).
 export const downloadGrabStatusEnum = pgEnum('download_grab_status', [
   'sent',
   'imported',
@@ -617,6 +624,10 @@ export const downloadGrabs = pgTable(
     // the shared table can grow scope columns for other modules; the TV
     // grab service requires it. Deleting a series removes its grabs.
     seriesId: uuid('series_id').references(() => tvSeries.id, { onDelete: 'cascade' }),
+    // The movie the release was grabbed for (#145). Nullable like the TV
+    // scope column; the movies grab service requires it. Deleting a movie
+    // removes its grabs.
+    movieId: uuid('movie_id').references(() => movies.id, { onDelete: 'cascade' }),
     // Release snapshot — indexer search results are not persisted, so the
     // grab row carries what the search produced at grab time.
     title: text('title').notNull(),
@@ -648,6 +659,8 @@ export const downloadGrabs = pgTable(
   },
   (table) => [
     index().on(table.seriesId),
+    // The movies grab history + in-flight dedupe query by movie (#145).
+    index().on(table.movieId),
     // The import sweep's attribution join.
     index().on(table.clientId, table.torrentId),
   ],

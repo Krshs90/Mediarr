@@ -2,6 +2,11 @@ import { z } from 'zod';
 import { QUALITY, type IndexerRelease, type TvQuality } from '@mediarr/shared';
 import { meetsProfile, parseEpisodePath, parseQuality, parseSeriesTitle } from '@mediarr/module-tv';
 import { isGrabbableLink, type GrabService } from '../grabs/service.js';
+import {
+  pickBetterRelease,
+  searchErrorCode,
+  titlesMatch,
+} from '../grabs/release-selection.js';
 import type { DownloadGrabStore } from '../grabs/store.js';
 import type { IndexerSearchService } from '../indexers/search.js';
 import type { IndexerStore } from '../indexers/store.js';
@@ -69,50 +74,6 @@ export interface TvWantedSearchSummary {
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
-}
-
-/** Title comparison for release matching: case- and punctuation-insensitive. */
-function normalizeTitle(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-function titlesMatch(candidate: string | null, seriesTitle: string): boolean {
-  return candidate !== null && normalizeTitle(candidate) === normalizeTitle(seriesTitle);
-}
-
-/**
- * Best-release selection (#29): most seeders wins, ties go to the larger
- * file, then a deterministic title order. Sonarr's selection is richer
- * (preferred words, custom formats); this is the v1 rule — deterministic
- * for tests and never arbitrary.
- */
-function pickBetterRelease(
-  current: IndexerRelease | null,
-  candidate: IndexerRelease,
-): IndexerRelease {
-  if (current === null) {
-    return candidate;
-  }
-  const candidateSeeds = candidate.seeders ?? -1;
-  const currentSeeds = current.seeders ?? -1;
-  if (candidateSeeds !== currentSeeds) {
-    return candidateSeeds > currentSeeds ? candidate : current;
-  }
-  const candidateSize = candidate.size ?? -1;
-  const currentSize = current.size ?? -1;
-  if (candidateSize !== currentSize) {
-    return candidateSize > currentSize ? candidate : current;
-  }
-  return candidate.title < current.title ? candidate : current;
-}
-
-/**
- * Static reason code for a per-episode failure: the search and grab
- * services carry static codes; anything else is an internal fault.
- */
-function searchErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown })?.code;
-  return typeof code === 'string' ? code : 'internal_error';
 }
 
 function parseProfileQualities(value: unknown): TvQuality[] | null {

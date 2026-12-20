@@ -1,17 +1,21 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import type { RootFolderModule, TvGrabStatus } from '@mediarr/shared';
+import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
 
 /**
- * Persistence surface for grab records (#29) — one row per release pushed
- * to a download client, plus the episode scope the wanted-episode sweep
- * records. Same test seam as every other store: the grab service and the
- * import sweep run against a fake without a live Postgres.
+ * Persistence surface for grab records (#29, movie scope #145) — one row
+ * per release pushed to a download client, plus the episode scope the
+ * wanted-episode sweep records. Each module's scope lives in its own
+ * column (TV: `seriesId`, movies: `movieId`); a movie grab's in-flight
+ * dedupe reads the row's own column, so no mapping table grows for it.
+ * Same test seam as every other store: the grab service and the import
+ * sweep run against a fake without a live Postgres.
  */
 export interface DownloadGrabRow {
   id: string;
   moduleId: RootFolderModule;
   seriesId: string | null;
+  movieId: string | null;
   title: string;
   downloadUrl: string;
   guid: string | null;
@@ -20,7 +24,7 @@ export interface DownloadGrabRow {
   category: number | null;
   clientId: string;
   torrentId: string | null;
-  status: TvGrabStatus;
+  status: GrabStatus;
   /** Static import-reason code once the sweep stamps a failure; null otherwise. */
   reason: string | null;
   rootFolderId: string | null;
@@ -34,6 +38,7 @@ export interface DownloadGrabRowWithClient extends DownloadGrabRow {
 export interface DownloadGrabNewRow {
   moduleId: RootFolderModule;
   seriesId: string | null;
+  movieId: string | null;
   title: string;
   downloadUrl: string;
   guid: string | null;
@@ -42,7 +47,7 @@ export interface DownloadGrabNewRow {
   category: number | null;
   clientId: string;
   torrentId: string | null;
-  status: TvGrabStatus;
+  status: GrabStatus;
   reason: string | null;
   rootFolderId: string | null;
 }
@@ -84,9 +89,13 @@ export interface DownloadGrabStore {
   grabsByGuids(
     moduleId: RootFolderModule,
     guids: string[],
-  ): Promise<Map<string, { status: TvGrabStatus; createdAt: Date }>>;
+  ): Promise<Map<string, { status: GrabStatus; createdAt: Date }>>;
   /** Episode ids with an in-flight (`sent`) grab — the wanted sweep's dedupe. */
   inFlightEpisodeIds(): Promise<Set<string>>;
+  /** Newest first — the per-movie history surface (#145). */
+  listByMovie(movieId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
+  /** Movie ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#145). */
+  inFlightMovieIds(): Promise<Set<string>>;
 }
 
 export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
@@ -182,7 +191,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
     },
 
     async grabsByGuids(moduleId, guids) {
-      const result = new Map<string, { status: TvGrabStatus; createdAt: Date }>();
+      const result = new Map<string, { status: GrabStatus; createdAt: Date }>();
       if (guids.length === 0) {
         return result;
       }
@@ -211,6 +220,37 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .innerJoin(grabs, eq(grabEpisodes.grabId, grabs.id))
         .where(eq(grabs.status, 'sent'));
       return new Set(rows.map((row) => row.episodeId));
+    },
+
+    async listByMovie(movieId, limit) {
+      return db
+        .select({
+          grab: grabs,
+          clientName: schema.downloadClients.name,
+        })
+        .from(grabs)
+        .innerJoin(schema.downloadClients, eq(grabs.clientId, schema.downloadClients.id))
+        .where(eq(grabs.movieId, movieId))
+        .orderBy(desc(grabs.createdAt))
+        .limit(limit)
+        .then((rows) =>
+          rows.map(({ grab, clientName }) => ({ ...grab, clientName })),
+        );
+    },
+
+    async inFlightMovieIds() {
+      // The movie scope lives on the grab row itself (#145) — no mapping
+      // table; the isNull filter keeps the set typed (a movie grab always
+      // carries its scope).
+      const rows = await db
+        .select({ movieId: grabs.movieId })
+        .from(grabs)
+        .where(and(eq(grabs.status, 'sent'), isNotNull(grabs.movieId)));
+      return new Set(
+        rows
+          .map((row) => row.movieId)
+          .filter((movieId): movieId is string => movieId !== null),
+      );
     },
   };
 }

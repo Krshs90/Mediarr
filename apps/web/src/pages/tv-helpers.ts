@@ -1,6 +1,5 @@
 import type {
   TvCalendarEpisodeDto,
-  TvGrabStatus,
   TvMetadataSearchHit,
   TvSeriesStatsDto,
 } from '@mediarr/shared';
@@ -164,54 +163,4 @@ export function seriesReplaceConfirmLabel(
   const year = hit.firstAiredAt === null ? null : hit.firstAiredAt.slice(0, 4);
   const target = year === null ? `"${hit.title}"` : `"${hit.title}" (${year})`;
   return `Replace the match with ${target}? The series is currently matched to TMDB ${currentTmdbId}.`;
-}
-
-/**
- * Error text for the grab button (issue #29): the codes a user can act on
- * get specific sentences — an ungrabbable link, a missing acquisition
- * default, a vanished scope, and the download-client's own refusals. The
- * codes are static server-side; none leaks upstream text.
- */
-export function grabErrorText(error: unknown): string {
-  if (error instanceof ApiError) {
-    const code = apiErrorCode(error);
-    if (code === 'not_grabbable') {
-      return 'This release can’t be pushed to a download client — only magnet and .torrent links are grabbable.';
-    }
-    if (code === 'no_default_client') {
-      return 'No default download client for TV — set one in Settings → Download clients.';
-    }
-    if (code === 'not_found') {
-      return 'The series or download client no longer exists.';
-    }
-    if (error.status === 502) {
-      return 'The download client didn’t accept the torrent — check its health in Settings.';
-    }
-    return `Request failed (HTTP ${error.status}).`;
-  }
-  return 'Something went wrong.';
-}
-
-/** Grab history status label (issue #29). */
-export function grabStatusText(status: TvGrabStatus): string {
-  switch (status) {
-    case 'sent':
-      return 'Sent';
-    case 'imported':
-      return 'Imported';
-    case 'failed':
-      return 'Failed';
-  }
-}
-
-/** Grab history badge classes (issue #29): sent neutral, imported green, failed red. */
-export function grabStatusBadgeClass(status: TvGrabStatus): string {
-  switch (status) {
-    case 'sent':
-      return 'bg-zinc-800 text-zinc-300';
-    case 'imported':
-      return 'bg-emerald-500/15 text-emerald-400';
-    case 'failed':
-      return 'bg-red-500/15 text-red-400';
-  }
 }
