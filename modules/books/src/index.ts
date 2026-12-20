@@ -152,9 +152,8 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
     descriptor: {
       id: 'books',
       name: 'Books',
-      version: '0.1.0',
       description:
-        'Books library tracking — the Readarr-equivalent module. OpenLibrary metadata lands in M7 (#43); library, quality and UI views follow across the milestone.',
+        'Books library tracking — the Readarr-equivalent module. OpenLibrary metadata, quality profiles and library views.',
     },
     createRouter(ctx: ModuleContext): Router {
       const router = Router();
@@ -224,7 +223,7 @@ export function createBooksModule(options: BooksModuleOptions = {}): MediarrModu
       // books module routes it at mediaType 'books' — the shared category
       // map (#46) decides which indexer categories contribute. Like the TV,
       // movies and music routes, any signed-in user may query it; without
-      // the capability wired the route answers 503. Grabbing lives with M10
+      // the capability wired the route answers 503. Grabbing shipped with M10
       // (#176).
       router.get('/releases/search', async (req: Request, res: Response) => {
         const indexerSearch = ctx.indexerSearch;

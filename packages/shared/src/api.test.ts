@@ -183,7 +183,9 @@ describe('API token schemas (issue #215)', () => {
 });
 
 describe('module visibility schemas (issue #166)', () => {
-  it('accepts slug-shaped module ids, including the games stub', () => {
+  it('accepts slug-shaped module ids, including ids outside the registry', () => {
+    // 'games' is no longer a web module — #213 removed its stub; slug-shaped
+    // ids stay valid so a previously stored hidden value keeps parsing.
     expect(MODULE_VISIBILITY_REQUEST.parse({ hidden: ['tv', 'books', 'games'] })).toEqual({
       hidden: ['tv', 'books', 'games'],
     });

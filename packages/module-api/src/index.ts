@@ -17,7 +17,6 @@ export interface ModuleDescriptor {
   id: string;
   /** Human-readable name shown in the UI. */
   name: string;
-  version: string;
   description: string;
 }
 

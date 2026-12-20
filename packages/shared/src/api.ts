@@ -100,7 +100,6 @@ export const API_TOKEN_LIMIT_PER_USER = 25;
 export const MODULE_DTO = z.object({
   id: z.string(),
   name: z.string(),
-  version: z.string(),
   description: z.string(),
   path: z.string(),
 });
@@ -109,8 +108,9 @@ export type ModuleDto = z.infer<typeof MODULE_DTO>;
 /**
  * Module visibility (issue #166): the global hidden-module list — a
  * presentational preference stored server-side and applied to every user.
- * The web-only games stub is hideable even though the registry does not
- * know it, so the request validates id shape, not registry membership.
+ * The request validates id shape, not registry membership — an id the
+ * registry does not know stays a valid stored value (the web-only games
+ * stub was hideable this way until #213 removed it).
  */
 export const MODULE_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 /** Bounds the stored list — one entry per module, with headroom for stubs. */
@@ -1207,7 +1207,7 @@ export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
  * block at 7020 — the older mirror labels the 7000 block "Other" where the
  * Torznab 1.3 spec names it "Books"; the ids are identical either way.
  * Mags (7010) and Comics (7030) share the books block but are content
- * types the module doesn't track; games join with their module (M8+);
+ * types the module doesn't track; games join with their module (M15);
  * music audiobooks (3030) stay out until M11.
  */
 export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {

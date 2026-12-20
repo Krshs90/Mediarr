@@ -180,7 +180,6 @@ describe('books module wiring', () => {
     const mod = createBooksModule();
     expect(mod.descriptor.id).toBe('books');
     expect(mod.descriptor.name).toBe('Books');
-    expect(mod.descriptor.version).toBe('0.1.0');
   });
 
   it('builds a provider without any configuration — OpenLibrary is anonymous', async () => {

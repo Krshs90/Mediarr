@@ -42,7 +42,7 @@ module-api → queue → modules → server → web.
 Every media type implements `MediarrModule` from `@mediarr/module-api`:
 
 - a **descriptor** — a stable machine `id` (`tv`, `movies`, `music`,
-  `books`), a display `name`, a `version`, and a `description`;
+  `books`), a display `name`, and a `description`;
 - `createRouter(ctx)` — returns the module's Express router;
 - an optional `onStartup(ctx)` hook, awaited at boot.
 

@@ -144,7 +144,8 @@ describe('PUT /api/v1/modules/visibility', () => {
     const bodies: unknown[] = [
       {},
       { hidden: 'books' },
-      // Ids are lowercase slugs — the web-only games stub passes, these fail.
+      // Ids are lowercase slugs — shape is validated, not registry
+      // membership (#166); these fail.
       { hidden: ['TV'] },
       { hidden: ['tv shows'] },
       { hidden: ['-tv'] },

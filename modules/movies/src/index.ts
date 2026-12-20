@@ -160,9 +160,8 @@ export function createMoviesModule(options: MoviesModuleOptions = {}): MediarrMo
     descriptor: {
       id: 'movies',
       name: 'Movies',
-      version: '0.1.0',
       description:
-        'Movie library tracking — the Radarr-equivalent module. Import, metadata, collection and library views ship across M5.',
+        'Movie library tracking — the Radarr-equivalent module. Library import, TMDB metadata, collections and library views.',
     },
     createRouter(ctx: ModuleContext): Router {
       const router = Router();
@@ -260,7 +259,7 @@ export function createMoviesModule(options: MoviesModuleOptions = {}): MediarrMo
       // movie module routes it at mediaType 'movies' — the shared category
       // map (#38) decides which indexer categories contribute. Like the TV
       // route, any signed-in user may query it; without the capability
-      // wired the route answers 503. Grabbing lives with M10.
+      // wired the route answers 503. Grabbing shipped with M10.
       router.get('/releases/search', async (req: Request, res: Response) => {
         const indexerSearch = ctx.indexerSearch;
         if (!indexerSearch) {

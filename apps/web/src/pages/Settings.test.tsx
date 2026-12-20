@@ -19,16 +19,15 @@ vi.mock('../lib/api', async (importOriginal) => {
 });
 
 const MODULES: ModuleDto[] = [
-  { id: 'tv', name: 'TV', version: '0.1.0', description: '', path: '/api/v1/modules/tv' },
+  { id: 'tv', name: 'TV', description: '', path: '/api/v1/modules/tv' },
   {
     id: 'movies',
     name: 'Movies',
-    version: '0.1.0',
     description: '',
     path: '/api/v1/modules/movies',
   },
-  { id: 'music', name: 'Music', version: '0.1.0', description: '', path: '/api/v1/modules/music' },
-  { id: 'books', name: 'Books', version: '0.1.0', description: '', path: '/api/v1/modules/books' },
+  { id: 'music', name: 'Music', description: '', path: '/api/v1/modules/music' },
+  { id: 'books', name: 'Books', description: '', path: '/api/v1/modules/books' },
 ];
 
 function renderSettings(initialEntry: string) {

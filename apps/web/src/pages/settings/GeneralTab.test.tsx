@@ -44,8 +44,8 @@ const HEALTH: HealthResponse = {
 };
 
 const MODULES: ModuleDto[] = [
-  { id: 'tv', name: 'TV', version: '0.1.0', description: '', path: '/api/v1/modules/tv' },
-  { id: 'books', name: 'Books', version: '0.1.0', description: '', path: '/api/v1/modules/books' },
+  { id: 'tv', name: 'TV', description: '', path: '/api/v1/modules/tv' },
+  { id: 'books', name: 'Books', description: '', path: '/api/v1/modules/books' },
 ];
 
 function renderGeneralTab() {
