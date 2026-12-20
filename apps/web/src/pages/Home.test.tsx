@@ -24,7 +24,6 @@ const MODULES: ModuleDto[] = [
   {
     id: 'tv',
     name: 'TV',
-    version: '0.1.0',
     description: 'TV library management',
     path: '/api/v1/modules/tv',
   },
@@ -33,7 +32,6 @@ const MODULES: ModuleDto[] = [
 const BOOKS_MODULE: ModuleDto = {
   id: 'books',
   name: 'Books',
-  version: '0.1.0',
   description: 'Books library management',
   path: '/api/v1/modules/books',
 };

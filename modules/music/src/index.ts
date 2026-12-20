@@ -146,9 +146,8 @@ export function createMusicModule(options: MusicModuleOptions = {}): MediarrModu
     descriptor: {
       id: 'music',
       name: 'Music',
-      version: '0.1.0',
       description:
-        'Music library tracking — the Lidarr-equivalent module. MusicBrainz metadata and Cover Art Archive artwork land in M6 (#39); library, quality and UI views follow across the milestone.',
+        'Music library tracking — the Lidarr-equivalent module. MusicBrainz metadata, Cover Art Archive artwork, quality profiles and library views.',
     },
     createRouter(ctx: ModuleContext): Router {
       const router = Router();
@@ -223,7 +222,7 @@ export function createMusicModule(options: MusicModuleOptions = {}): MediarrModu
       // music module routes it at mediaType 'music' — the shared category
       // map (#42) decides which indexer categories contribute. Like the TV
       // and movies routes, any signed-in user may query it; without the
-      // capability wired the route answers 503. Grabbing lives with M10 (#161).
+      // capability wired the route answers 503. Grabbing shipped with M10 (#161).
       router.get('/releases/search', async (req: Request, res: Response) => {
         const indexerSearch = ctx.indexerSearch;
         if (!indexerSearch) {

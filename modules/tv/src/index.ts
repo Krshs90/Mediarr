@@ -179,9 +179,8 @@ export function createTvModule(options: TvModuleOptions = {}): MediarrModule {
     descriptor: {
       id: 'tv',
       name: 'TV',
-      version: '0.1.0',
       description:
-        'Series and episode tracking — the Sonarr-equivalent module. Library data arrives with milestone M3.',
+        'Series and episode tracking — the Sonarr-equivalent module. Library import, calendar and missing episodes, TMDB metadata and release search.',
     },
     createRouter(ctx: ModuleContext): Router {
       const router = Router();
@@ -281,7 +280,7 @@ export function createTvModule(options: TvModuleOptions = {}): MediarrModule {
       // Release search through the indexer search service (issue #78): the
       // in-process equivalent of Prowlarr's app sync. Like the other module
       // reads, any signed-in user may query it; without the capability
-      // wired the route answers 503. Grabbing lives with M10.
+      // wired the route answers 503. Grabbing shipped with M10.
       router.get('/releases/search', async (req: Request, res: Response) => {
         const indexerSearch = ctx.indexerSearch;
         if (!indexerSearch) {

@@ -175,7 +175,6 @@ describe('music module wiring', () => {
     const mod = createMusicModule();
     expect(mod.descriptor.id).toBe('music');
     expect(mod.descriptor.name).toBe('Music');
-    expect(mod.descriptor.version).toBe('0.1.0');
   });
 
   it('builds a provider without any configuration — MusicBrainz is anonymous', async () => {
