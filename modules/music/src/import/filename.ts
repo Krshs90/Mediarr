@@ -1,5 +1,6 @@
 /**
- * Music track filename/path parse rules (issue #160) — pure logic, no I/O.
+ * Music track filename/path + release-title parse rules (issues #160,
+ * #161) — pure logic, no I/O.
  *
  * The music import engine attributes tracks from synced media-server audio
  * items. The walker reports file paths, track numbers (IndexNumber) and
@@ -21,7 +22,7 @@
  * ever guessed across fields.
  */
 
-import type { MusicFileQuality } from '@mediarr/shared';
+import { MUSIC_QUALITY_FORMATS, type MusicFileQuality } from '@mediarr/shared';
 
 export interface MusicPathParse {
   artist: string | null;
@@ -86,6 +87,34 @@ export function parseMusicQuality(filePath: string): MusicFileQuality | null {
   }
   const baseName = fileName.slice(0, dot);
   const kbps = KBPS_TOKEN.exec(baseName);
+  const bitrateKbps = kbps !== null ? Number(kbps[1]) : null;
+  return { format, bitrateKbps, gradedFrom: 'filename' };
+}
+
+/**
+ * Release-title quality grading (#161) — the wanted-album sweep's gate.
+ * A release title carries the format as a standalone token ("[FLAC]",
+ * "- MP3", "MP3-320"); the pattern is built from the code-managed format
+ * catalog (#41), never user input, and word boundaries keep format words
+ * inside album titles ("Wavering") from grading. The first token wins —
+ * the same deterministic tie-break the file grader and the movies quality
+ * matrix use. An explicit bitrate token ("320kbps") records bitrateKbps
+ * like the file grader does; a bare "320" after a format is never guessed
+ * as a bitrate. A title with no format token grades null: the sweep never
+ * auto-grabs an ungraded release, and the result carries MUSIC_FILE_QUALITY
+ * because the sweep grades releases through the same allow-list check
+ * files use (the release title IS the downloaded content's name).
+ */
+// eslint-disable-next-line security/detect-non-literal-regexp -- MUSIC_QUALITY_FORMATS is a static, code-managed catalog constant from @mediarr/shared
+const RELEASE_FORMAT_PATTERN = new RegExp(`\\b(${MUSIC_QUALITY_FORMATS.join('|')})\\b`, 'i');
+
+export function parseMusicReleaseQuality(releaseTitle: string): MusicFileQuality | null {
+  const token = RELEASE_FORMAT_PATTERN.exec(releaseTitle)?.[1]?.toLowerCase();
+  const format = MUSIC_QUALITY_FORMATS.find((value) => value === token) ?? null;
+  if (format === null) {
+    return null;
+  }
+  const kbps = KBPS_TOKEN.exec(releaseTitle);
   const bitrateKbps = kbps !== null ? Number(kbps[1]) : null;
   return { format, bitrateKbps, gradedFrom: 'filename' };
 }

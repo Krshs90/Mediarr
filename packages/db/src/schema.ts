@@ -383,6 +383,12 @@ export const musicAlbums = pgTable(
     // define its shape — music grades on format/bitrate, not resolution,
     // same convention as tv_episodes.quality / movies.quality.
     quality: jsonb('quality'),
+    // Wanted-album auto-search (#161): when the sweep last searched this
+    // album. Mirrors movies.last_wanted_search_at (#145) — null means
+    // never searched; the sweep searches those first and skips albums
+    // searched within its cooldown, so a backlog of unmatchable releases
+    // can't starve the rest of the queue.
+    lastWantedSearchAt: timestamp('last_wanted_search_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -606,9 +612,10 @@ export const downloadImports = pgTable(
 // status from its own outcome, so `sent` rows become `imported`/`failed`
 // exactly once per torrent. `module_id` reuses the root-folder enum; the
 // scope columns grow additively per module's grab slice (#29 shipped TV's
-// series scope, #145 adds movies'), and the service layer validates the
-// scope per module. A movie grab's in-flight dedupe reads the row's own
-// scope column — no mapping table (that stays TV-only, #29).
+// series scope, #145 movies', #161 music's), and the service layer
+// validates the scope per module. A movie or music grab's in-flight dedupe
+// reads the row's own scope column — no mapping table (that stays TV-only,
+// #29).
 export const downloadGrabStatusEnum = pgEnum('download_grab_status', [
   'sent',
   'imported',
@@ -628,6 +635,10 @@ export const downloadGrabs = pgTable(
     // scope column; the movies grab service requires it. Deleting a movie
     // removes its grabs.
     movieId: uuid('movie_id').references(() => movies.id, { onDelete: 'cascade' }),
+    // The album the release was grabbed for (#161). Nullable like the TV
+    // scope column; the music grab service requires it. Deleting an album
+    // removes its grabs.
+    albumId: uuid('album_id').references(() => musicAlbums.id, { onDelete: 'cascade' }),
     // Release snapshot — indexer search results are not persisted, so the
     // grab row carries what the search produced at grab time.
     title: text('title').notNull(),
@@ -661,6 +672,8 @@ export const downloadGrabs = pgTable(
     index().on(table.seriesId),
     // The movies grab history + in-flight dedupe query by movie (#145).
     index().on(table.movieId),
+    // The music grab history + in-flight dedupe query by album (#161).
+    index().on(table.albumId),
     // The import sweep's attribution join.
     index().on(table.clientId, table.torrentId),
   ],

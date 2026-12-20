@@ -232,6 +232,7 @@ function grabRow(overrides: Partial<DownloadGrabRow> & { id: string }): Download
     moduleId: 'tv',
     seriesId: null,
     movieId: null,
+    albumId: null,
     title: `grab-${overrides.id}`,
     downloadUrl: `magnet:?xt=urn:btih:${'0'.repeat(40)}`,
     guid: null,

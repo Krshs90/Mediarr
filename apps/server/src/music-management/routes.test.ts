@@ -30,6 +30,9 @@ function createFakeStore(): MusicAdminStore & {
       albums.set(id, monitored);
       return true;
     },
+    async getAlbum(id) {
+      return albums.has(id) ? { id } : null;
+    },
   };
 }
 

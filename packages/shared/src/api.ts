@@ -1505,12 +1505,12 @@ export type GrabStatus = z.infer<typeof GRAB_STATUS>;
 
 /**
  * The release-snapshot base every module's grab request carries
- * (#29/#145): indexer search results are not persisted, so the grab
+ * (#29/#145/#161): indexer search results are not persisted, so the grab
  * carries what the search produced. `clientId` overrides the module's
  * default client; `rootFolderId` overrides where the import sweep places
  * the files (#32 deferred root-folder-at-grab-time to the grab pipelines);
  * both are optional. Each module extends the base with its own scope id —
- * the wire DTOs stay module-explicit (`seriesId`/`movieId`).
+ * the wire DTOs stay module-explicit (`seriesId`/`movieId`/`albumId`).
  */
 export const GRAB_REQUEST_BASE = z.object({
   title: z.string().trim().min(1).max(500),
@@ -1536,8 +1536,14 @@ export const MOVIE_GRAB_REQUEST = GRAB_REQUEST_BASE.extend({
 });
 export type MovieGrabRequest = z.infer<typeof MOVIE_GRAB_REQUEST>;
 
+/** Grab request (#161): the release snapshot plus the album it targets. */
+export const MUSIC_GRAB_REQUEST = GRAB_REQUEST_BASE.extend({
+  albumId: z.string().uuid(),
+});
+export type MusicGrabRequest = z.infer<typeof MUSIC_GRAB_REQUEST>;
+
 /**
- * The grab-DTO fields every module's history surface shares (#29/#145).
+ * The grab-DTO fields every module's history surface shares (#29/#145/#161).
  * `clientName` is joined server-side so the history surface never needs
  * the client list; `torrentId` is null until the client reports the
  * torrent's identity (qBittorrent .torrent adds return no id up front).
@@ -1571,6 +1577,12 @@ export const MOVIE_GRAB_DTO = GRAB_DTO_BASE.extend({
 });
 export type MovieGrabDto = z.infer<typeof MOVIE_GRAB_DTO>;
 
+/** One music grab (#161); the scope id names the album. */
+export const MUSIC_GRAB_DTO = GRAB_DTO_BASE.extend({
+  albumId: z.string(),
+});
+export type MusicGrabDto = z.infer<typeof MUSIC_GRAB_DTO>;
+
 export const TV_GRAB_LIST_RESPONSE = z.object({
   grabs: z.array(TV_GRAB_DTO),
 });
@@ -1580,6 +1592,11 @@ export const MOVIE_GRAB_LIST_RESPONSE = z.object({
   grabs: z.array(MOVIE_GRAB_DTO),
 });
 export type MovieGrabListResponse = z.infer<typeof MOVIE_GRAB_LIST_RESPONSE>;
+
+export const MUSIC_GRAB_LIST_RESPONSE = z.object({
+  grabs: z.array(MUSIC_GRAB_DTO),
+});
+export type MusicGrabListResponse = z.infer<typeof MUSIC_GRAB_LIST_RESPONSE>;
 
 /**
  * Search fan-out outcome: merged, deduplicated releases plus per-indexer

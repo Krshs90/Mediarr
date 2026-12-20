@@ -3,9 +3,11 @@ import type { IndexerRelease } from '@mediarr/shared';
 /**
  * The wanted sweeps' shared release logic — extracted from the
  * wanted-episode sweep (#29) so the wanted-movie sweep (#145) uses the
- * same rules; #161/#176 reuse them when their slices ship. The sweeps'
- * matching differs only in the parsers they feed these: title comparison,
- * best-release selection, and the static codes the sweeps log.
+ * same rules; #161 (music) and #176 (books) reuse them too. The sweeps'
+ * matching differs only in the matchers they feed these: title
+ * comparison, best-release selection, and the static codes the sweeps
+ * log. Music's two-entity releases (#161) match with
+ * releaseCarriesNames instead of exact title comparison.
  */
 
 /** Title comparison for release matching: case- and punctuation-insensitive. */
@@ -20,6 +22,25 @@ export function normalizeTitle(value: string): string {
  */
 export function titlesMatch(candidate: string | null, trackedTitle: string): boolean {
   return candidate !== null && normalizeTitle(candidate) === normalizeTitle(trackedTitle);
+}
+
+/**
+ * Entity-name check for release matching (#161): the normalized release
+ * title must carry every given name as a whole-token sequence. Music
+ * releases name two entities in one title ("Artist - Album (Year)
+ * [Format]"), and scene separators make artist/album boundary parsing a
+ * guessing game — so the music sweep checks that a release names BOTH
+ * its artist and its album instead of parsing boundaries out of it. The
+ * padded-token comparison keeps "ok computer" from matching
+ * "ok computerize"; the never-guess posture holds: a release naming only
+ * one entity (or neither) never matches.
+ */
+export function releaseCarriesNames(releaseTitle: string, names: string[]): boolean {
+  const haystack = ` ${normalizeTitle(releaseTitle)} `;
+  return names.every((name) => {
+    const needle = normalizeTitle(name);
+    return needle !== '' && haystack.includes(` ${needle} `);
+  });
 }
 
 /**

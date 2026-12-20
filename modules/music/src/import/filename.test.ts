@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMusicQuality, parseMusicTrackPath } from './filename.js';
+import { parseMusicQuality, parseMusicReleaseQuality, parseMusicTrackPath } from './filename.js';
 
 describe('parseMusicTrackPath — filenames', () => {
   it('parses the Kodi-style four-token name, original case preserved', () => {
@@ -169,5 +169,41 @@ describe('parseMusicQuality — extension + explicit bitrate only (issue #41)', 
       bitrateKbps: null,
       gradedFrom: 'filename',
     });
+  });
+});
+
+describe('parseMusicReleaseQuality (#161 wanted album sweep)', () => {
+  it('grades the release title\'s format token, case-insensitively', () => {
+    expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997) [FLAC]')).toEqual({
+      format: 'flac',
+      bitrateKbps: null,
+      gradedFrom: 'filename',
+    });
+    expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997) [flac]')?.format).toBe('flac');
+    expect(parseMusicReleaseQuality('Daft Punk - Discovery (2001) - MP3')?.format).toBe('mp3');
+    // The hyphen is a word boundary: "MP3-320" grades as mp3.
+    expect(parseMusicReleaseQuality('Album - Track MP3-320')?.format).toBe('mp3');
+  });
+
+  it('grades the first format token and ignores format words inside titles', () => {
+    // First token wins — the deterministic tie-break the file grader uses.
+    expect(parseMusicReleaseQuality('FLAC album MP3 remix')?.format).toBe('flac');
+    // "Wavering" contains "wav" but the word boundary keeps it ungraded.
+    expect(parseMusicReleaseQuality('Some Band - Wavering (1997)')).toBeNull();
+    expect(parseMusicReleaseQuality('AACident - No Format Here')).toBeNull();
+  });
+
+  it('records an explicit kbps token and never infers a bare number', () => {
+    expect(parseMusicReleaseQuality('Album - Song 320kbps MP3')?.bitrateKbps).toBe(320);
+    expect(parseMusicReleaseQuality('Album - Song 192 kbps MP3')?.bitrateKbps).toBe(192);
+    // A bare "320" after a format is never guessed as a bitrate.
+    expect(parseMusicReleaseQuality('Album - Song MP3 320')?.bitrateKbps).toBeNull();
+    // Years and track numbers are not bitrates.
+    expect(parseMusicReleaseQuality('1999 - 01 - Song (1963) FLAC')?.bitrateKbps).toBeNull();
+  });
+
+  it('stays null for titles without a format token — the sweep never guesses', () => {
+    expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997)')).toBeNull();
+    expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997) [REMASTERED]')).toBeNull();
   });
 });

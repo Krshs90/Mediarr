@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import type { IndexerRelease, MovieGrabRequest, TvGrabRequest } from '@mediarr/shared';
+import type {
+  IndexerRelease,
+  MovieGrabRequest,
+  MusicGrabRequest,
+  TvGrabRequest,
+} from '@mediarr/shared';
 import type { DownloadGrabRowWithClient } from '../grabs/store.js';
 import type { IndexerRow } from '../indexers/store.js';
 import type { QualityProfileRow } from '../quality-profiles/store.js';
@@ -103,7 +108,9 @@ function profileRow(overrides: Partial<QualityProfileRow> = {}): QualityProfileR
   };
 }
 
-function makeGrabRow(request: TvGrabRequest | MovieGrabRequest): DownloadGrabRowWithClient {
+function makeGrabRow(
+  request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest,
+): DownloadGrabRowWithClient {
   return {
     id: 'grab-1',
     moduleId: 'tv',
@@ -111,6 +118,7 @@ function makeGrabRow(request: TvGrabRequest | MovieGrabRequest): DownloadGrabRow
     // because the fake implements the parameterized grab service (#145).
     seriesId: 'seriesId' in request ? request.seriesId : null,
     movieId: 'movieId' in request ? request.movieId : null,
+    albumId: 'albumId' in request ? request.albumId : null,
     title: request.title,
     downloadUrl: request.downloadUrl,
     guid: request.guid ?? null,
@@ -146,7 +154,7 @@ function createHarness(options: HarnessOptions = {}) {
   const searchQueries: string[] = [];
   const grabsByGuidsGuids: string[][] = [];
   const grabCalls: Array<{
-    request: TvGrabRequest | MovieGrabRequest;
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
     episodeIds?: string[];
   }> = [];
   const profileGetCalls: string[] = [];

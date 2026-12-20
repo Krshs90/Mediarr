@@ -5,6 +5,13 @@ import type { MusicAlbumDetailDto } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { ArtworkImage } from '../components/ArtworkImage';
+import { formatReleaseSize, seedersLabel } from '../lib/media-helpers';
+import {
+  grabErrorText,
+  grabStatusBadgeClass,
+  grabStatusText,
+  type GrabErrorLabels,
+} from '../lib/grab-helpers';
 import {
   formatTrackDuration,
   musicManagementErrorText,
@@ -19,12 +26,15 @@ const secondaryButtonClass =
 const monitoredButtonClass =
   'rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-1.5 text-sm text-emerald-300 transition hover:bg-emerald-900/40 disabled:opacity-40';
 
+const grabErrorLabels: GrabErrorLabels = { module: 'Music', scope: 'album' };
+
 /**
  * Album detail page (issue #42): the track list and the album-level
  * monitored toggle for admins (Lidarr monitors albums too). The release
  * search prefills "artist album" — the shape music indexers answer best.
  * Tracks carry their stored format badge (#41) or a "No file" pill; the
- * grade is never guessed.
+ * grade is never guessed. The acquisition half (#161) wires the grab
+ * button for admins and renders the album's grab history beneath it.
  */
 export default function AlbumDetail() {
   const { id } = useParams<{ id: string }>();
@@ -106,6 +116,14 @@ function AlbumDetailBody({
       void queryClient.invalidateQueries({ queryKey: ['music'] });
     },
     onError: (err) => setActionError(musicManagementErrorText(err)),
+  });
+
+  // The album's grab history (#161) — admin-only like the rest of the
+  // acquisition surface; a successful grab invalidates it.
+  const grabs = useQuery({
+    queryKey: ['music', 'grabs', detail.album.id],
+    queryFn: () => api.musicGrabs(detail.album.id),
+    enabled: isAdmin,
   });
 
   const trackedFiles = detail.tracks.filter((track) => track.filePath !== null).length;
@@ -238,7 +256,63 @@ function AlbumDetailBody({
           artistName === null ? detail.album.title : `${artistName} ${detail.album.title}`
         } flac”.`}
         search={(q) => api.musicReleasesSearch(q)}
+        grab={
+          isAdmin
+            ? {
+                grab: (release) =>
+                  api.musicGrabRelease({
+                    title: release.title,
+                    downloadUrl: release.downloadUrl,
+                    guid: release.guid,
+                    size: release.size,
+                    seeders: release.seeders,
+                    category: release.category,
+                    albumId: detail.album.id,
+                  }),
+                errorText: (error) => grabErrorText(error, grabErrorLabels),
+                onGrabbed: () => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ['music', 'grabs', detail.album.id],
+                  });
+                },
+              }
+            : undefined
+        }
       />
+
+      {isAdmin && grabs.data !== undefined && grabs.data.grabs.length > 0 && (
+        <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+          <div>
+            <h2 className="text-lg font-semibold">Grabs</h2>
+            <p className="text-sm text-zinc-500">
+              Releases pushed to download clients — manual grabs and the
+              wanted-album sweep alike. The import pipeline stamps each one
+              once it places the files.
+            </p>
+          </div>
+          <ul className="divide-y divide-zinc-800">
+            {grabs.data.grabs.map((grab) => (
+              <li key={grab.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-zinc-200">{grab.title}</p>
+                  <p className="text-xs text-zinc-500">
+                    {grab.clientName} · {formatReleaseSize(grab.size)} ·{' '}
+                    {seedersLabel(grab.seeders)} · {grab.createdAt.slice(0, 16).replace('T', ' ')}
+                  </p>
+                  {grab.status === 'failed' && grab.reason !== null && (
+                    <p className="text-xs text-red-400">Import failed: {grab.reason}</p>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${grabStatusBadgeClass(grab.status)}`}
+                >
+                  {grabStatusText(grab.status)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </>
   );
 }

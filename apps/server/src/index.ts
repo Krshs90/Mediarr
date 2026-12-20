@@ -91,6 +91,12 @@ import {
   runMovieWantedSearch,
   type MovieWantedSearchDeps,
 } from './movie-wanted/search.js';
+import { createMusicWantedStore } from './music-wanted/store.js';
+import {
+  MUSIC_WANTED_SEARCH_INTERVAL_MS,
+  runMusicWantedSearch,
+  type MusicWantedSearchDeps,
+} from './music-wanted/search.js';
 import { createEpisodeNamingStore } from './episode-naming/store.js';
 import { createMovieNamingStore } from './movie-naming/store.js';
 import { createMusicNamingStore } from './music-naming/store.js';
@@ -219,6 +225,23 @@ async function main(): Promise<void> {
       return row !== undefined;
     },
   });
+  // The worker-side music grab service (#161) for the wanted-album sweep —
+  // the admin API builds its own in app.ts.
+  const musicGrabService = createGrabService({
+    moduleId: 'music',
+    grabStore: downloadGrabStore,
+    clientService: downloadClientService,
+    defaultsStore: createDownloadDefaultsStore(db),
+    rootFolderStore: createRootFolderStore(db),
+    scopeExists: async (albumId) => {
+      const [row] = await db
+        .select({ id: schema.musicAlbums.id })
+        .from(schema.musicAlbums)
+        .where(eq(schema.musicAlbums.id, albumId))
+        .limit(1);
+      return row !== undefined;
+    },
+  });
   const downloadImportDeps: DownloadImportDeps = {
     clientService: downloadClientService,
     importStore: createDownloadImportStore(db),
@@ -252,6 +275,14 @@ async function main(): Promise<void> {
     indexerSearch: indexerSearchService,
     indexerStore,
     profileStore: createQualityProfileStore(db, 'movies'),
+  };
+  const musicWantedSearchDeps: MusicWantedSearchDeps = {
+    wantedStore: createMusicWantedStore(db),
+    grabStore: downloadGrabStore,
+    grabService: musicGrabService,
+    indexerSearch: indexerSearchService,
+    indexerStore,
+    profileStore: createQualityProfileStore(db, 'music'),
   };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
@@ -306,6 +337,10 @@ async function main(): Promise<void> {
     [JOB_NAMES.movieWantedSearch]: async () => {
       const summary = await runMovieWantedSearch(movieWantedSearchDeps, logger);
       logger.info(summary, 'Movie wanted search completed');
+    },
+    [JOB_NAMES.musicWantedSearch]: async () => {
+      const summary = await runMusicWantedSearch(musicWantedSearchDeps, logger);
+      logger.info(summary, 'Music wanted search completed');
     },
     [JOB_NAMES.movieImport]: async () => {
       const summary = await runMovieImport(createMovieImportStore(db));
@@ -418,6 +453,18 @@ async function main(): Promise<void> {
     { every: MOVIE_WANTED_SEARCH_INTERVAL_MS },
     {
       name: JOB_NAMES.movieWantedSearch,
+      data: {},
+      opts: { removeOnComplete: true, removeOnFail: true },
+    },
+  );
+  // Wanted-album auto-search (#161): the music-side mirror — searches
+  // incomplete albums through the indexer fan-out and auto-grabs releases
+  // that name both artist and album; same cadence and budget posture.
+  await queue.upsertJobScheduler(
+    JOB_NAMES.musicWantedSearch,
+    { every: MUSIC_WANTED_SEARCH_INTERVAL_MS },
+    {
+      name: JOB_NAMES.musicWantedSearch,
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },

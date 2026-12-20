@@ -34,7 +34,7 @@ import { createDownloadImportSettingsStore } from './download-import/settings.js
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
 import { createDownloadGrabStore } from './grabs/store.js';
 import { createGrabService } from './grabs/service.js';
-import { movieGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
+import { movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -405,6 +405,31 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     musicManagementRoutes({
       service: createMusicManagementService({ store: createMusicManagementStore(deps.db) }),
+    }),
+  );
+  // Music grabs (#161): the manual half of the music acquisition chain —
+  // the mirror of the movie mount (#145): admin-only, and the wanted-album
+  // sweep (#161) runs the same parameterized grab service worker-side.
+  const grabMusicDefaultsStore = createDownloadDefaultsStore(deps.db);
+  const grabMusicAlbumStore = createMusicManagementStore(deps.db);
+  app.use(
+    `${API_PREFIX}/music/grabs`,
+    requireAuthMiddleware,
+    requireAdmin,
+    musicGrabRoutes({
+      service: createGrabService({
+        moduleId: 'music',
+        grabStore: createDownloadGrabStore(deps.db),
+        clientService: createDownloadClientService({
+          store: createDownloadClientStore(deps.db),
+          credentialKey: deps.config.credentialKey,
+          defaultsStore: grabMusicDefaultsStore,
+        }),
+        defaultsStore: grabMusicDefaultsStore,
+        rootFolderStore: createRootFolderStore(deps.db),
+        scopeExists: async (albumId) =>
+          (await grabMusicAlbumStore.getAlbum(albumId)) !== null,
+      }),
     }),
   );
   // Music re-grade (issue #41): re-parses stored track qualities across

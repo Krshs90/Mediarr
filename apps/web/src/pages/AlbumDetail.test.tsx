@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import AlbumDetail from './AlbumDetail';
 import { api, ApiError } from '../lib/api';
 import { AuthProvider } from '../lib/auth';
-import type { MusicAlbumDetailDto, MusicTrackDto, UserDto } from '@mediarr/shared';
+import type { MusicAlbumDetailDto, MusicGrabDto, MusicTrackDto, UserDto } from '@mediarr/shared';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
@@ -17,6 +17,8 @@ vi.mock('../lib/api', async (importOriginal) => {
       musicAlbumDetail: vi.fn(),
       musicArtistDetail: vi.fn(),
       musicReleasesSearch: vi.fn(),
+      musicGrabRelease: vi.fn(),
+      musicGrabs: vi.fn(),
       setAlbumMonitored: vi.fn(),
     },
   };
@@ -74,6 +76,31 @@ function detailFixture(
   };
 }
 
+const GRAB_RELEASE_TITLE = 'The Beatels - Please Please Me (1963) [FLAC]';
+const GRAB_MAGNET =
+  'magnet:?xt=urn:btih:ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12&tr=http://tracker.example/announce';
+
+function grabDto(overrides: Partial<MusicGrabDto> = {}): MusicGrabDto {
+  return {
+    id: 'grab-1',
+    albumId: 'album-1',
+    title: GRAB_RELEASE_TITLE,
+    downloadUrl: GRAB_MAGNET,
+    guid: 'guid-1',
+    size: 204800,
+    seeders: 4,
+    category: 3010,
+    clientId: 'client-1',
+    clientName: 'Home Transmission',
+    torrentId: 'torrent-1',
+    status: 'sent',
+    reason: null,
+    rootFolderId: null,
+    createdAt: '2026-12-18T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
 function renderDetail(user: UserDto = ADMIN) {
   vi.mocked(api.me).mockResolvedValue({ user });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -97,6 +124,8 @@ beforeEach(() => {
   vi.mocked(api.musicAlbumDetail).mockReset();
   vi.mocked(api.musicArtistDetail).mockReset();
   vi.mocked(api.musicReleasesSearch).mockReset();
+  vi.mocked(api.musicGrabRelease).mockReset();
+  vi.mocked(api.musicGrabs).mockReset();
   vi.mocked(api.setAlbumMonitored).mockReset();
   // Defaults: a loaded detail, the artist row resolved, empty search results.
   vi.mocked(api.musicAlbumDetail).mockResolvedValue(detailFixture());
@@ -115,6 +144,8 @@ beforeEach(() => {
     albums: [],
   });
   vi.mocked(api.musicReleasesSearch).mockResolvedValue({ results: [], errors: [] });
+  vi.mocked(api.musicGrabRelease).mockResolvedValue(grabDto());
+  vi.mocked(api.musicGrabs).mockResolvedValue({ grabs: [] });
   vi.mocked(api.setAlbumMonitored).mockResolvedValue({ albumId: 'album-1', monitored: false });
 });
 
@@ -250,5 +281,104 @@ describe('album release search (issue #42)', () => {
 
     const input = await screen.findByRole('textbox', { name: 'Release search query' });
     expect(input).toHaveValue('Please Please Me');
+  });
+});
+
+describe('album grab capability (#161)', () => {
+  /** One search result the panel renders — the grab target. */
+  function searchWithOneRelease() {
+    vi.mocked(api.musicReleasesSearch).mockResolvedValue({
+      results: [
+        {
+          title: GRAB_RELEASE_TITLE,
+          size: 204800,
+          seeders: 4,
+          leechers: 0,
+          downloadUrl: GRAB_MAGNET,
+          guid: 'guid-1',
+          category: 3010,
+        },
+      ],
+      errors: [],
+    });
+  }
+
+  it('grabs a searched release with the album scope and refreshes the history', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    renderDetail();
+
+    // Wait for the artist row first: the panel remounts on the resolved
+    // artist name, which would wipe an earlier search's results.
+    expect(await screen.findByRole('link', { name: 'The Beatels' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    await user.click(await screen.findByRole('button', { name: 'Grab' }));
+
+    expect(api.musicGrabRelease).toHaveBeenCalledWith({
+      title: GRAB_RELEASE_TITLE,
+      downloadUrl: GRAB_MAGNET,
+      guid: 'guid-1',
+      size: 204800,
+      seeders: 4,
+      category: 3010,
+      albumId: 'album-1',
+    });
+    // The button confirms the grab, and the history query is scoped to
+    // this album (the invalidation refires it).
+    expect(await screen.findByRole('button', { name: 'Grabbed' })).toBeInTheDocument();
+    expect(api.musicGrabs).toHaveBeenCalledWith('album-1');
+  });
+
+  it('renders the album grab history', async () => {
+    vi.mocked(api.musicGrabs).mockResolvedValue({ grabs: [grabDto()] });
+    renderDetail();
+
+    expect(await screen.findByRole('heading', { name: 'Grabs' })).toBeInTheDocument();
+    expect(screen.getByText(GRAB_RELEASE_TITLE)).toBeInTheDocument();
+    expect(screen.getByText('Sent')).toBeInTheDocument();
+  });
+
+  it('shows a failed import reason on the history row', async () => {
+    vi.mocked(api.musicGrabs).mockResolvedValue({
+      grabs: [grabDto({ status: 'failed', reason: 'no_root_folder' })],
+    });
+    renderDetail();
+
+    expect(await screen.findByText('Import failed: no_root_folder')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+  });
+
+  it('shows a grab failure under the release row', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    vi.mocked(api.musicGrabRelease).mockRejectedValue(
+      new ApiError(400, { error: 'not_grabbable' }),
+    );
+    renderDetail();
+
+    // Wait for the artist row before searching (the panel remount wipes
+    // an earlier search's results).
+    expect(await screen.findByRole('link', { name: 'The Beatels' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    await user.click(screen.getByRole('button', { name: 'Grab' }));
+
+    expect(await screen.findByText(/pushed to a download client/)).toBeInTheDocument();
+  });
+
+  it('hides the grab button and history from non-admin users', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    renderDetail(VIEWER);
+
+    // The search itself stays user-scoped; only the acquisition surface
+    // is admin-only. Wait for the artist row before searching (the panel
+    // remount wipes an earlier search's results).
+    expect(await screen.findByRole('link', { name: 'The Beatels' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    expect(await screen.findByText(GRAB_RELEASE_TITLE)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Grab' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Grabs' })).not.toBeInTheDocument();
+    expect(api.musicGrabs).not.toHaveBeenCalled();
+    expect(api.musicGrabRelease).not.toHaveBeenCalled();
   });
 });
