@@ -4,15 +4,15 @@ import { Link } from 'react-router-dom';
 import type { BookAuthorDto, BookWantedEditionDto } from '@mediarr/shared';
 import { api } from '../lib/api';
 import { ArtworkImage } from '../components/ArtworkImage';
-import { bookQualityBadgeText, wantedEditionLabel } from './book-helpers';
+import { authorPhotoUrl, bookQualityBadgeText, wantedEditionLabel } from './book-helpers';
 
 /**
  * Books page (issue #46): the tracked author library renders as the same
  * Seerr-style grid the TV, movies and music pages use (#124/#38/#42), and
  * the wanted view (#45) — upgrade candidates below their author's profile
- * cutoff — stays reachable behind the toggle. Book rows carry no
- * media-server artwork — the artwork work (#172, M14) is music-only — so
- * every card renders the initial tile. Cards link to the
+ * cutoff — stays reachable behind the toggle. Matched authors render
+ * their OpenLibrary photo, derived from the author key (#192); unmatched
+ * and photo-less authors keep the initial tile. Cards link to the
  * /books/authors/:id detail route.
  */
 
@@ -88,10 +88,11 @@ function BooksLibrary() {
 }
 
 /**
- * One library card (#46): the initial tile (book rows carry no artwork —
- * #172 is music-only); plus the author name and the monitored dot.
- * Unmonitored authors dim — the monitoring state renders per card like
- * the music grid (#42).
+ * One library card (#46/#192): the author's OpenLibrary photo when the
+ * row is matched to an author key — photo-less authors downgrade to the
+ * initial tile through ArtworkImage's placeholder check — plus the author
+ * name and the monitored dot. Unmonitored authors dim — the monitoring
+ * state renders per card like the music grid (#42).
  */
 function AuthorCard({ author }: { author: BookAuthorDto }) {
   return (
@@ -105,7 +106,7 @@ function AuthorCard({ author }: { author: BookAuthorDto }) {
         }`}
       >
         <ArtworkImage
-          src={null}
+          src={authorPhotoUrl(author.authorKey)}
           name={author.name}
           fallbackClassName="flex h-full w-full items-center justify-center bg-zinc-800/60 text-4xl font-bold text-zinc-600"
         />

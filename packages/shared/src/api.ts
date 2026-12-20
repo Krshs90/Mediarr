@@ -2083,9 +2083,9 @@ export type BookEditionDto = z.infer<typeof BOOK_EDITION_DTO>;
 
 /**
  * Library views (issue #46): the author grid the Books page consumes and
- * the author/book detail reads behind it. The rows carry no media-server
- * artwork — the artwork work (#172, M14) is music-only — so the grid
- * renders initial tiles.
+ * the author/book detail reads behind it. authorKey doubles as the
+ * OpenLibrary photo key — the grid derives each matched author's photo
+ * URL from it (#192) — while the detail reads render no artwork.
  */
 export const BOOK_LIBRARY_LIST_RESPONSE_DTO = z.object({
   authors: z.array(BOOK_AUTHOR_DTO),

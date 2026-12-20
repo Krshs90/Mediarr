@@ -3,11 +3,15 @@ import { posterInitial } from '../lib/media-helpers';
 
 /**
  * An artwork tile with a graceful fallback (issue #172): renders the
- * proxied media-server image when the DTO carries one, and the initial
- * tile — the library's original look (#42) — when it doesn't, or when the
- * image fails to load (media server down, image removed mid-session). The
- * failure is tracked per URL, so navigating to a row with different
- * artwork retries instead of inheriting the previous row's failure.
+ * image when the row carries one, and the initial tile — the library's
+ * original look (#42) — when it doesn't, or when the image fails to load
+ * (media server down, image removed mid-session). A source's empty
+ * placeholder counts as a failure too: covers.openlibrary.org answers 200
+ * with a 1×1 GIF for photo-less authors (#192, live-verified), which the
+ * onLoad pixel check downgrades instead of stretching a transparent
+ * pixel over the card. The failure is tracked per URL, so navigating to
+ * a row with different artwork retries instead of inheriting the previous
+ * row's failure.
  */
 export function ArtworkImage({
   src,
@@ -38,6 +42,12 @@ export function ArtworkImage({
       loading="lazy"
       className={imageClassName}
       onError={() => setFailedSrc(src)}
+      onLoad={(event) => {
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (naturalWidth <= 1 || naturalHeight <= 1) {
+          setFailedSrc(src);
+        }
+      }}
     />
   );
 }

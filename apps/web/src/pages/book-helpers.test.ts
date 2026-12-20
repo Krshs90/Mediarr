@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../lib/api';
 import {
+  authorPhotoUrl,
   bookFormatLabel,
   bookManagementErrorText,
   bookQualityBadgeText,
@@ -65,5 +66,25 @@ describe('bookManagementErrorText', () => {
 
   it('handles non-API errors', () => {
     expect(bookManagementErrorText(new Error('boom'))).toBe('Something went wrong.');
+  });
+});
+
+describe('authorPhotoUrl (issue #192)', () => {
+  it('derives the covers URL from an OpenLibrary author key', () => {
+    expect(authorPhotoUrl('OL27695A')).toBe(
+      'https://covers.openlibrary.org/a/olid/OL27695A-M.jpg',
+    );
+  });
+
+  it('returns null for unmatched authors', () => {
+    expect(authorPhotoUrl(null)).toBeNull();
+  });
+
+  it('returns null for malformed keys rather than building a guessed URL', () => {
+    expect(authorPhotoUrl('')).toBeNull();
+    expect(authorPhotoUrl('OL27695')).toBeNull();
+    expect(authorPhotoUrl('OL27695W')).toBeNull();
+    expect(authorPhotoUrl('ol27695a')).toBeNull();
+    expect(authorPhotoUrl('OL27695A/../../etc/passwd')).toBeNull();
   });
 });

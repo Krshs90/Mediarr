@@ -51,3 +51,41 @@ describe('ArtworkImage (issue #172)', () => {
     expect(screen.queryByText('A')).not.toBeInTheDocument();
   });
 });
+
+describe('ArtworkImage placeholder downgrade (issue #192)', () => {
+  const COVER_SRC = 'https://covers.openlibrary.org/a/olid/OL16567501A-M.jpg';
+
+  /**
+   * jsdom never decodes images, so the load-event tests stub the natural
+   * dimensions the real responses carry (live-verified: the photo-less
+   * answer is a 1×1 GIF; an M-size author photo is 180×228).
+   */
+  function stubNaturalSize(image: Element, width: number, height: number): void {
+    Object.defineProperty(image, 'naturalWidth', { configurable: true, value: width });
+    Object.defineProperty(image, 'naturalHeight', { configurable: true, value: height });
+  }
+
+  it('downgrades a source placeholder to the initial tile on load', () => {
+    render(<ArtworkImage src={COVER_SRC} name="Akon" fallbackClassName={FALLBACK_CLASS} />);
+
+    const image = document.querySelector('img');
+    expect(image).not.toBeNull();
+    stubNaturalSize(image as Element, 1, 1);
+    fireEvent.load(image as Element);
+
+    expect(document.querySelector('img')).toBeNull();
+    expect(screen.getByText('A')).toBeInTheDocument();
+  });
+
+  it('keeps a real photo mounted when it loads', () => {
+    render(<ArtworkImage src={COVER_SRC} name="Akon" fallbackClassName={FALLBACK_CLASS} />);
+
+    const image = document.querySelector('img');
+    expect(image).not.toBeNull();
+    stubNaturalSize(image as Element, 180, 228);
+    fireEvent.load(image as Element);
+
+    expect(document.querySelector('img')).not.toBeNull();
+    expect(screen.queryByText('A')).not.toBeInTheDocument();
+  });
+});
