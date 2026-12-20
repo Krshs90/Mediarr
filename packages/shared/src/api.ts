@@ -1510,7 +1510,7 @@ export type GrabStatus = z.infer<typeof GRAB_STATUS>;
  * default client; `rootFolderId` overrides where the import sweep places
  * the files (#32 deferred root-folder-at-grab-time to the grab pipelines);
  * both are optional. Each module extends the base with its own scope id —
- * the wire DTOs stay module-explicit (`seriesId`/`movieId`/`albumId`).
+ * the wire DTOs stay module-explicit (`seriesId`/`movieId`/`albumId`/`bookId`).
  */
 export const GRAB_REQUEST_BASE = z.object({
   title: z.string().trim().min(1).max(500),
@@ -1541,6 +1541,12 @@ export const MUSIC_GRAB_REQUEST = GRAB_REQUEST_BASE.extend({
   albumId: z.string().uuid(),
 });
 export type MusicGrabRequest = z.infer<typeof MUSIC_GRAB_REQUEST>;
+
+/** Grab request (#176): the release snapshot plus the book it targets. */
+export const BOOK_GRAB_REQUEST = GRAB_REQUEST_BASE.extend({
+  bookId: z.string().uuid(),
+});
+export type BookGrabRequest = z.infer<typeof BOOK_GRAB_REQUEST>;
 
 /**
  * The grab-DTO fields every module's history surface shares (#29/#145/#161).
@@ -1583,6 +1589,12 @@ export const MUSIC_GRAB_DTO = GRAB_DTO_BASE.extend({
 });
 export type MusicGrabDto = z.infer<typeof MUSIC_GRAB_DTO>;
 
+/** One book grab (#176); the scope id names the book. */
+export const BOOK_GRAB_DTO = GRAB_DTO_BASE.extend({
+  bookId: z.string(),
+});
+export type BookGrabDto = z.infer<typeof BOOK_GRAB_DTO>;
+
 export const TV_GRAB_LIST_RESPONSE = z.object({
   grabs: z.array(TV_GRAB_DTO),
 });
@@ -1597,6 +1609,11 @@ export const MUSIC_GRAB_LIST_RESPONSE = z.object({
   grabs: z.array(MUSIC_GRAB_DTO),
 });
 export type MusicGrabListResponse = z.infer<typeof MUSIC_GRAB_LIST_RESPONSE>;
+
+export const BOOK_GRAB_LIST_RESPONSE = z.object({
+  grabs: z.array(BOOK_GRAB_DTO),
+});
+export type BookGrabListResponse = z.infer<typeof BOOK_GRAB_LIST_RESPONSE>;
 
 /**
  * Search fan-out outcome: merged, deduplicated releases plus per-indexer

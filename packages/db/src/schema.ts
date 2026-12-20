@@ -474,6 +474,12 @@ export const bookBooks = pgTable(
     workKey: text('work_key'),
     year: integer('year'),
     monitored: boolean('monitored').notNull().default(true),
+    // Wanted-book auto-search (#176): when the sweep last searched this
+    // book. Mirrors music_albums.last_wanted_search_at (#161) — null means
+    // never searched; the sweep searches those first and skips books
+    // searched within its cooldown, so a backlog of unmatchable releases
+    // can't starve the rest of the queue.
+    lastWantedSearchAt: timestamp('last_wanted_search_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [unique().on(table.workKey), index().on(table.authorId)],
@@ -639,6 +645,10 @@ export const downloadGrabs = pgTable(
     // scope column; the music grab service requires it. Deleting an album
     // removes its grabs.
     albumId: uuid('album_id').references(() => musicAlbums.id, { onDelete: 'cascade' }),
+    // The book the release was grabbed for (#176). Nullable like the TV
+    // scope column; the books grab service requires it. Deleting a book
+    // removes its grabs.
+    bookId: uuid('book_id').references(() => bookBooks.id, { onDelete: 'cascade' }),
     // Release snapshot — indexer search results are not persisted, so the
     // grab row carries what the search produced at grab time.
     title: text('title').notNull(),
@@ -674,6 +684,8 @@ export const downloadGrabs = pgTable(
     index().on(table.movieId),
     // The music grab history + in-flight dedupe query by album (#161).
     index().on(table.albumId),
+    // The books grab history + in-flight dedupe query by book (#176).
+    index().on(table.bookId),
     // The import sweep's attribution join.
     index().on(table.clientId, table.torrentId),
   ],

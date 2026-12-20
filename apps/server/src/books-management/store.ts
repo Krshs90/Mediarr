@@ -13,6 +13,8 @@ export interface BookAdminStore {
   setAuthorMonitored(id: string, monitored: boolean): Promise<boolean>;
   /** Writes the book's monitored flag; false when no such book exists. */
   setBookMonitored(id: string, monitored: boolean): Promise<boolean>;
+  /** The book's id when it exists — the grab mount's scope check (#176). */
+  getBook(id: string): Promise<{ id: string } | null>;
 }
 
 export function createBooksManagementStore(db: MediarrDb): BookAdminStore {
@@ -33,6 +35,15 @@ export function createBooksManagementStore(db: MediarrDb): BookAdminStore {
         .where(eq(schema.bookBooks.id, id))
         .returning({ id: schema.bookBooks.id });
       return updated !== undefined;
+    },
+
+    async getBook(id) {
+      const [row] = await db
+        .select({ id: schema.bookBooks.id })
+        .from(schema.bookBooks)
+        .where(eq(schema.bookBooks.id, id))
+        .limit(1);
+      return row ?? null;
     },
   };
 }

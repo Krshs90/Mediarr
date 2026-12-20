@@ -1,6 +1,9 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { z } from 'zod';
 import {
+  BOOK_GRAB_DTO,
+  BOOK_GRAB_LIST_RESPONSE,
+  BOOK_GRAB_REQUEST,
   MOVIE_GRAB_DTO,
   MOVIE_GRAB_LIST_RESPONSE,
   MOVIE_GRAB_REQUEST,
@@ -16,13 +19,13 @@ import type { DownloadGrabRowWithClient } from './store.js';
 import { GrabError, type GrabService } from './service.js';
 
 /**
- * The grab API (#29 TV, #145 movies, #161 music): the manual half of the
- * acquisition chain — grab a release from the module's release search
- * into a download client, and read the module's grab history. Admin-only
- * like the rest of the mutation surface (grabbing changes library state);
- * the user-facing search stays on the module router. Mounted at
- * /api/v1/tv/grabs, /api/v1/movies/grabs and /api/v1/music/grabs in
- * app.ts — one service, module-explicit routes.
+ * The grab API (#29 TV, #145 movies, #161 music, #176 books): the manual
+ * half of the acquisition chain — grab a release from the module's release
+ * search into a download client, and read the module's grab history.
+ * Admin-only like the rest of the mutation surface (grabbing changes
+ * library state); the user-facing search stays on the module router.
+ * Mounted at /api/v1/tv/grabs, /api/v1/movies/grabs, /api/v1/music/grabs
+ * and /api/v1/books/grabs in app.ts — one service, module-explicit routes.
  */
 
 const TV_LIST_QUERY = z.object({
@@ -35,6 +38,10 @@ const MOVIE_LIST_QUERY = z.object({
 
 const MUSIC_LIST_QUERY = z.object({
   albumId: z.string().uuid(),
+});
+
+const BOOK_LIST_QUERY = z.object({
+  bookId: z.string().uuid(),
 });
 
 /**
@@ -83,6 +90,14 @@ function toMusicDto(row: DownloadGrabRowWithClient) {
   return {
     // Music grabs always carry the album scope (#161); same fallback note.
     albumId: row.albumId ?? '',
+    ...grabDtoBase(row),
+  };
+}
+
+function toBookDto(row: DownloadGrabRowWithClient) {
+  return {
+    // Book grabs always carry the book scope (#176); same fallback note.
+    bookId: row.bookId ?? '',
     ...grabDtoBase(row),
   };
 }
@@ -203,6 +218,49 @@ export function musicGrabRoutes(deps: MusicGrabRouteDeps): Router {
         return;
       }
       res.status(201).json(MUSIC_GRAB_DTO.parse(toMusicDto(await deps.service.grab(parsed.data))));
+    } catch (error) {
+      respondError(res, next, error);
+    }
+  });
+
+  return router;
+}
+
+export interface BookGrabRouteDeps {
+  service: GrabService;
+}
+
+/**
+ * The book grab API (#176): the books-side mirror of musicGrabRoutes —
+ * same static codes, same admin gating (the mount's concern), same wire
+ * boundary, module-explicit scope id.
+ */
+export function bookGrabRoutes(deps: BookGrabRouteDeps): Router {
+  const router = Router();
+
+  // The book's grab history, newest first.
+  router.get('/', async (req, res, next) => {
+    try {
+      const parsed = BOOK_LIST_QUERY.safeParse(req.query);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      const grabs = await deps.service.listByBook(parsed.data.bookId);
+      res.json(BOOK_GRAB_LIST_RESPONSE.parse({ grabs: grabs.map(toBookDto) }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/', async (req, res, next) => {
+    try {
+      const parsed = BOOK_GRAB_REQUEST.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      res.status(201).json(BOOK_GRAB_DTO.parse(toBookDto(await deps.service.grab(parsed.data))));
     } catch (error) {
       respondError(res, next, error);
     }

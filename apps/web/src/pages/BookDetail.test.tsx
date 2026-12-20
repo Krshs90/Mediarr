@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import BookDetail from './BookDetail';
 import { api, ApiError } from '../lib/api';
 import { AuthProvider } from '../lib/auth';
-import type { BookBookDetailDto, BookEditionDto, UserDto } from '@mediarr/shared';
+import type { BookBookDetailDto, BookEditionDto, BookGrabDto, UserDto } from '@mediarr/shared';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
@@ -17,6 +17,8 @@ vi.mock('../lib/api', async (importOriginal) => {
       bookDetail: vi.fn(),
       bookAuthorDetail: vi.fn(),
       bookReleasesSearch: vi.fn(),
+      bookGrabRelease: vi.fn(),
+      bookGrabs: vi.fn(),
       setBookMonitored: vi.fn(),
     },
   };
@@ -69,6 +71,31 @@ function detailFixture(
   };
 }
 
+const GRAB_RELEASE_TITLE = 'Rick Riordan - The Lightning Thief (2005) [EPUB]';
+const GRAB_MAGNET =
+  'magnet:?xt=urn:btih:ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12&tr=http://tracker.example/announce';
+
+function grabDto(overrides: Partial<BookGrabDto> = {}): BookGrabDto {
+  return {
+    id: 'grab-1',
+    bookId: 'book-1',
+    title: GRAB_RELEASE_TITLE,
+    downloadUrl: GRAB_MAGNET,
+    guid: 'guid-1',
+    size: 2048,
+    seeders: 4,
+    category: 7020,
+    clientId: 'client-1',
+    clientName: 'Home Transmission',
+    torrentId: 'torrent-1',
+    status: 'sent',
+    reason: null,
+    rootFolderId: null,
+    createdAt: '2026-12-18T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
 function renderDetail(user: UserDto = ADMIN) {
   vi.mocked(api.me).mockResolvedValue({ user });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -92,6 +119,8 @@ beforeEach(() => {
   vi.mocked(api.bookDetail).mockReset();
   vi.mocked(api.bookAuthorDetail).mockReset();
   vi.mocked(api.bookReleasesSearch).mockReset();
+  vi.mocked(api.bookGrabRelease).mockReset();
+  vi.mocked(api.bookGrabs).mockReset();
   vi.mocked(api.setBookMonitored).mockReset();
   // Defaults: a loaded detail, the author row resolved, empty search results.
   vi.mocked(api.bookDetail).mockResolvedValue(detailFixture());
@@ -109,6 +138,8 @@ beforeEach(() => {
     books: [],
   });
   vi.mocked(api.bookReleasesSearch).mockResolvedValue({ results: [], errors: [] });
+  vi.mocked(api.bookGrabRelease).mockResolvedValue(grabDto());
+  vi.mocked(api.bookGrabs).mockResolvedValue({ grabs: [] });
   vi.mocked(api.setBookMonitored).mockResolvedValue({ bookId: 'book-1', monitored: false });
 });
 
@@ -243,5 +274,104 @@ describe('book release search (issue #46)', () => {
 
     const input = await screen.findByRole('textbox', { name: 'Release search query' });
     expect(input).toHaveValue('The Lightning Thief');
+  });
+});
+
+describe('book grab capability (#176)', () => {
+  /** One search result the panel renders — the grab target. */
+  function searchWithOneRelease() {
+    vi.mocked(api.bookReleasesSearch).mockResolvedValue({
+      results: [
+        {
+          title: GRAB_RELEASE_TITLE,
+          size: 2048,
+          seeders: 4,
+          leechers: 0,
+          downloadUrl: GRAB_MAGNET,
+          guid: 'guid-1',
+          category: 7020,
+        },
+      ],
+      errors: [],
+    });
+  }
+
+  it('grabs a searched release with the book scope and refreshes the history', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    renderDetail();
+
+    // Wait for the author row first: the panel remounts on the resolved
+    // author name, which would wipe an earlier search's results.
+    expect(await screen.findByRole('link', { name: 'Rick Riordan' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    await user.click(await screen.findByRole('button', { name: 'Grab' }));
+
+    expect(api.bookGrabRelease).toHaveBeenCalledWith({
+      title: GRAB_RELEASE_TITLE,
+      downloadUrl: GRAB_MAGNET,
+      guid: 'guid-1',
+      size: 2048,
+      seeders: 4,
+      category: 7020,
+      bookId: 'book-1',
+    });
+    // The button confirms the grab, and the history query is scoped to
+    // this book (the invalidation refires it).
+    expect(await screen.findByRole('button', { name: 'Grabbed' })).toBeInTheDocument();
+    expect(api.bookGrabs).toHaveBeenCalledWith('book-1');
+  });
+
+  it('renders the book grab history', async () => {
+    vi.mocked(api.bookGrabs).mockResolvedValue({ grabs: [grabDto()] });
+    renderDetail();
+
+    expect(await screen.findByRole('heading', { name: 'Grabs' })).toBeInTheDocument();
+    expect(screen.getByText(GRAB_RELEASE_TITLE)).toBeInTheDocument();
+    expect(screen.getByText('Sent')).toBeInTheDocument();
+  });
+
+  it('shows a failed import reason on the history row', async () => {
+    vi.mocked(api.bookGrabs).mockResolvedValue({
+      grabs: [grabDto({ status: 'failed', reason: 'no_root_folder' })],
+    });
+    renderDetail();
+
+    expect(await screen.findByText('Import failed: no_root_folder')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+  });
+
+  it('shows a grab failure under the release row', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    vi.mocked(api.bookGrabRelease).mockRejectedValue(
+      new ApiError(400, { error: 'not_grabbable' }),
+    );
+    renderDetail();
+
+    // Wait for the author row before searching (the panel remount wipes
+    // an earlier search's results).
+    expect(await screen.findByRole('link', { name: 'Rick Riordan' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    await user.click(screen.getByRole('button', { name: 'Grab' }));
+
+    expect(await screen.findByText(/pushed to a download client/)).toBeInTheDocument();
+  });
+
+  it('hides the grab button and history from non-admin users', async () => {
+    const user = userEvent.setup();
+    searchWithOneRelease();
+    renderDetail(VIEWER);
+
+    // The search itself stays user-scoped; only the acquisition surface
+    // is admin-only. Wait for the author row before searching (the panel
+    // remount wipes an earlier search's results).
+    expect(await screen.findByRole('link', { name: 'Rick Riordan' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search releases' }));
+    expect(await screen.findByText(GRAB_RELEASE_TITLE)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Grab' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Grabs' })).not.toBeInTheDocument();
+    expect(api.bookGrabs).not.toHaveBeenCalled();
+    expect(api.bookGrabRelease).not.toHaveBeenCalled();
   });
 });

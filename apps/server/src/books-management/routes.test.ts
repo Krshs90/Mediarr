@@ -30,6 +30,9 @@ function createFakeStore(): BookAdminStore & {
       books.set(id, monitored);
       return true;
     },
+    async getBook(id) {
+      return books.has(id) ? { id } : null;
+    },
   };
 }
 

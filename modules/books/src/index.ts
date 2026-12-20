@@ -47,6 +47,7 @@ export {
   parseBookFormat,
   parseBookPath,
   parseBookQuality,
+  parseBookReleaseQuality,
   type BookPathParse,
 } from './import/filename.js';
 export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';

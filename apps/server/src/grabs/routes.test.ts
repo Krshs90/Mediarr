@@ -3,15 +3,20 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { MovieGrabRequest, MusicGrabRequest, TvGrabRequest } from '@mediarr/shared';
+import type {
+  BookGrabRequest,
+  MovieGrabRequest,
+  MusicGrabRequest,
+  TvGrabRequest,
+} from '@mediarr/shared';
 import { DownloadClientError } from '../download-clients/service.js';
 import { GrabError, type GrabService } from './service.js';
-import { movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './routes.js';
+import { bookGrabRoutes, movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './routes.js';
 import type { DownloadGrabRowWithClient } from './store.js';
 
 /**
- * The grab routes (#29 TV, #145 movies, #161 music) against a fake service
- * — the wire contract only: request validation (the shared GRAB_REQUEST /
+ * The grab routes (#29 TV, #145 movies, #161 music, #176 books) against a
+ * fake service — the wire contract only: request validation (the shared GRAB_REQUEST /
  * LIST_QUERY schemas), the 201/200 status codes, the row→DTO boundary
  * mapping (loose rows, the DTO enforcing the static vocabularies), and the
  * error mapping (GrabError and DownloadClientError answer with their own
@@ -24,6 +29,7 @@ const SERIES_ID = '33333333-3333-4333-8333-333333333333';
 const MOVIE_ID = '44444444-4444-4444-8444-444444444444';
 const CLIENT_ID = '66666666-6666-4666-8666-666666666666';
 const ALBUM_ID = '77777777-7777-4777-8777-777777777777';
+const BOOK_ID = '88888888-8888-4888-8888-888888888888';
 const MAGNET =
   'magnet:?xt=urn:btih:ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12&tr=http://tracker.example/announce';
 
@@ -34,6 +40,7 @@ function grabRow(overrides: Partial<DownloadGrabRowWithClient> = {}): DownloadGr
     seriesId: SERIES_ID,
     movieId: null,
     albumId: null,
+    bookId: null,
     title: 'Abbott.Elementary.S01E02.1080p.WEB-DL.x264',
     downloadUrl: MAGNET,
     guid: 'guid-1',
@@ -84,6 +91,24 @@ function musicGrabRow(
   };
 }
 
+function bookGrabRow(
+  overrides: Partial<DownloadGrabRowWithClient> = {},
+): DownloadGrabRowWithClient {
+  return {
+    ...grabRow(),
+    moduleId: 'books',
+    seriesId: null,
+    movieId: null,
+    albumId: null,
+    bookId: BOOK_ID,
+    title: 'Andy Weir - The Martian (2011) [EPUB]',
+    size: 2048,
+    seeders: 4,
+    category: 7020,
+    ...overrides,
+  };
+}
+
 interface FakeServiceOptions {
   grabResult?: DownloadGrabRowWithClient;
   grabError?: Error;
@@ -93,25 +118,28 @@ interface FakeServiceOptions {
 
 function createFakeService(options: FakeServiceOptions = {}): GrabService & {
   grabCalls: Array<{
-    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest | BookGrabRequest;
     episodeIds?: string[];
   }>;
   listCalls: string[];
   listMovieCalls: string[];
   listAlbumCalls: string[];
+  listBookCalls: string[];
 } {
   const grabCalls: Array<{
-    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest | BookGrabRequest;
     episodeIds?: string[];
   }> = [];
   const listCalls: string[] = [];
   const listMovieCalls: string[] = [];
   const listAlbumCalls: string[] = [];
+  const listBookCalls: string[] = [];
   return {
     grabCalls,
     listCalls,
     listMovieCalls,
     listAlbumCalls,
+    listBookCalls,
     async grab(request, grabOptions) {
       grabCalls.push({ request, episodeIds: grabOptions?.episodeIds });
       if (options.grabError) {
@@ -135,6 +163,13 @@ function createFakeService(options: FakeServiceOptions = {}): GrabService & {
     },
     async listByAlbum(albumId) {
       listAlbumCalls.push(albumId);
+      if (options.listError) {
+        throw options.listError;
+      }
+      return options.listResult ?? [];
+    },
+    async listByBook(bookId) {
+      listBookCalls.push(bookId);
       if (options.listError) {
         throw options.listError;
       }
@@ -171,6 +206,10 @@ async function mountMovie(service: GrabService): Promise<string> {
 
 async function mountMusic(service: GrabService): Promise<string> {
   return mountRouter('/music/grabs', musicGrabRoutes({ service }));
+}
+
+async function mountBook(service: GrabService): Promise<string> {
+  return mountRouter('/books/grabs', bookGrabRoutes({ service }));
 }
 
 afterAll(async () => {
@@ -509,6 +548,113 @@ describe('POST /music/grabs (#161)', () => {
       title: 'Album',
       downloadUrl: MAGNET,
       albumId: ALBUM_ID,
+    });
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+});
+
+describe('GET /books/grabs (#176)', () => {
+  it('returns the book history mapped through the DTO boundary', async () => {
+    const service = createFakeService({ listResult: [bookGrabRow()] });
+    const base = await mountBook(service);
+    const res = await fetch(`${base}/books/grabs?bookId=${BOOK_ID}`);
+    expect(res.status).toBe(200);
+    expect(service.listBookCalls).toEqual([BOOK_ID]);
+    const body = (await res.json()) as { grabs: Array<Record<string, unknown>> };
+    expect(body.grabs).toHaveLength(1);
+    expect(body.grabs[0]).toMatchObject({
+      id: 'grab-1',
+      bookId: BOOK_ID,
+      title: 'Andy Weir - The Martian (2011) [EPUB]',
+      clientId: CLIENT_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      reason: null,
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    // The TV, movie and album scope ids never ride the book DTO — the
+    // mappers are separate.
+    expect(body.grabs[0]).not.toHaveProperty('seriesId');
+    expect(body.grabs[0]).not.toHaveProperty('movieId');
+    expect(body.grabs[0]).not.toHaveProperty('albumId');
+  });
+
+  it('rejects a missing or non-uuid bookId with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountBook(service);
+    for (const query of ['', '?bookId=not-a-uuid', '?bookId=', `?seriesId=${SERIES_ID}`]) {
+      const res = await fetch(`${base}/books/grabs${query}`);
+      expect(res.status, query).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.listBookCalls).toHaveLength(0);
+  });
+});
+
+describe('POST /books/grabs (#176)', () => {
+  it('grabs a release and answers 201 with the book DTO', async () => {
+    const service = createFakeService({ grabResult: bookGrabRow() });
+    const base = await mountBook(service);
+    const res = await post(base + '/books/grabs', {
+      title: 'Andy Weir - The Martian (2011) [EPUB]',
+      downloadUrl: MAGNET,
+      bookId: BOOK_ID,
+    });
+    expect(res.status).toBe(201);
+    expect(service.grabCalls).toHaveLength(1);
+    expect(service.grabCalls[0]!.request).toMatchObject({
+      title: 'Andy Weir - The Martian (2011) [EPUB]',
+      downloadUrl: MAGNET,
+      bookId: BOOK_ID,
+    });
+    // A book grab carries no episode scope — the scope rides the row
+    // itself.
+    expect(service.grabCalls[0]!.episodeIds).toBeUndefined();
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      id: 'grab-1',
+      bookId: BOOK_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    expect(body).not.toHaveProperty('seriesId');
+    expect(body).not.toHaveProperty('movieId');
+    expect(body).not.toHaveProperty('albumId');
+  });
+
+  it('rejects TV-, movie- or album-shaped or malformed bodies with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountBook(service);
+    const invalidBodies: unknown[] = [
+      {},
+      // The TV, movie and album scope ids are not the book scope id — the
+      // module-explicit wire shapes never mix.
+      { title: 'Book', downloadUrl: MAGNET, seriesId: SERIES_ID },
+      { title: 'Book', downloadUrl: MAGNET, movieId: MOVIE_ID },
+      { title: 'Book', downloadUrl: MAGNET, albumId: ALBUM_ID },
+      { title: 'Book', downloadUrl: MAGNET, bookId: 'not-a-uuid' },
+      { downloadUrl: MAGNET, bookId: BOOK_ID },
+      { title: 'Book', bookId: BOOK_ID },
+      { title: '', downloadUrl: MAGNET, bookId: BOOK_ID },
+    ];
+    for (const body of invalidBodies) {
+      const res = await post(base + '/books/grabs', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.grabCalls).toHaveLength(0);
+  });
+
+  it('maps GrabError to its own status and static code', async () => {
+    const base = await mountBook(
+      createFakeService({ grabError: new GrabError(404, 'not_found') }),
+    );
+    const res = await post(base + '/books/grabs', {
+      title: 'Book',
+      downloadUrl: MAGNET,
+      bookId: BOOK_ID,
     });
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({ error: 'not_found' });

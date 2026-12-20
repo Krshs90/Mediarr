@@ -27,7 +27,7 @@
  * not tracked in v1 — the schema has no series slot (#44).
  */
 
-import type { BookFileQuality } from '@mediarr/shared';
+import { BOOK_QUALITY_FORMATS, type BookFileQuality } from '@mediarr/shared';
 
 export interface BookPathParse {
   author: string | null;
@@ -110,6 +110,41 @@ export function parseBookQuality(filePath: string): BookFileQuality | null {
   // eslint-disable-next-line security/detect-object-injection -- QUALITY_BY_EXTENSION is a static code-managed map; an unknown extension yields undefined and is rejected
   const quality = QUALITY_BY_EXTENSION[extension];
   return quality === undefined ? null : quality;
+}
+
+/**
+ * Release-title quality grading (#176) — the wanted-book sweep's gate. A
+ * release title carries the format as a standalone token ("[EPUB]",
+ * "- PDF", "AZW3"); the pattern is built from the code-managed format
+ * catalog (#45), never user input, and word boundaries keep format words
+ * inside longer words ("EPUBody") from grading. The first token wins —
+ * the same deterministic tie-break the file grader uses. The azw→azw3
+ * alias the file grader records (the legacy Kindle container is the same
+ * generation as azw3) applies here too, so the same content grades the
+ * same whether its name came from a file or a release title; the tokens
+ * are sorted longest-first so "azw3" always beats the "azw" prefix in the
+ * alternation. A title with no format token grades null: the sweep never
+ * auto-grabs an ungraded release, and the result carries BOOK_FILE_QUALITY
+ * because the sweep grades releases through the same allow-list check
+ * files use (the release title IS the downloaded content's name).
+ */
+const RELEASE_FORMAT_TOKENS = [...BOOK_QUALITY_FORMATS, 'azw'].sort(
+  (a, b) => b.length - a.length,
+);
+// eslint-disable-next-line security/detect-non-literal-regexp -- RELEASE_FORMAT_TOKENS derives from BOOK_QUALITY_FORMATS, a static code-managed catalog constant from @mediarr/shared
+const RELEASE_FORMAT_PATTERN = new RegExp(`\\b(${RELEASE_FORMAT_TOKENS.join('|')})\\b`, 'i');
+
+export function parseBookReleaseQuality(releaseTitle: string): BookFileQuality | null {
+  const token = RELEASE_FORMAT_PATTERN.exec(releaseTitle)?.[1]?.toLowerCase();
+  if (token === undefined) {
+    return null;
+  }
+  const format =
+    token === 'azw' ? 'azw3' : (BOOK_QUALITY_FORMATS.find((value) => value === token) ?? null);
+  if (format === null) {
+    return null;
+  }
+  return { format, gradedFrom: 'filename' };
 }
 
 function splitPath(path: string): string[] {

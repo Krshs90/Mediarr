@@ -23,6 +23,7 @@ export const JOB_NAMES = {
   musicWantedSearch: 'music.wanted-search',
   booksImport: 'books.import',
   booksRegrade: 'books.regrade',
+  booksWantedSearch: 'books.wanted-search',
 } as const;
 export type JobName = (typeof JOB_NAMES)[keyof typeof JOB_NAMES];
 
