@@ -4,6 +4,9 @@ import {
   MOVIE_GRAB_DTO,
   MOVIE_GRAB_LIST_RESPONSE,
   MOVIE_GRAB_REQUEST,
+  MUSIC_GRAB_DTO,
+  MUSIC_GRAB_LIST_RESPONSE,
+  MUSIC_GRAB_REQUEST,
   TV_GRAB_DTO,
   TV_GRAB_LIST_RESPONSE,
   TV_GRAB_REQUEST,
@@ -13,12 +16,13 @@ import type { DownloadGrabRowWithClient } from './store.js';
 import { GrabError, type GrabService } from './service.js';
 
 /**
- * The grab API (#29 TV, #145 movies): the manual half of the acquisition
- * chain — grab a release from the module's release search into a download
- * client, and read the module's grab history. Admin-only like the rest of
- * the mutation surface (grabbing changes library state); the user-facing
- * search stays on the module router. Mounted at /api/v1/tv/grabs and
- * /api/v1/movies/grabs in app.ts — one service, module-explicit routes.
+ * The grab API (#29 TV, #145 movies, #161 music): the manual half of the
+ * acquisition chain — grab a release from the module's release search
+ * into a download client, and read the module's grab history. Admin-only
+ * like the rest of the mutation surface (grabbing changes library state);
+ * the user-facing search stays on the module router. Mounted at
+ * /api/v1/tv/grabs, /api/v1/movies/grabs and /api/v1/music/grabs in
+ * app.ts — one service, module-explicit routes.
  */
 
 const TV_LIST_QUERY = z.object({
@@ -27,6 +31,10 @@ const TV_LIST_QUERY = z.object({
 
 const MOVIE_LIST_QUERY = z.object({
   movieId: z.string().uuid(),
+});
+
+const MUSIC_LIST_QUERY = z.object({
+  albumId: z.string().uuid(),
 });
 
 /**
@@ -67,6 +75,14 @@ function toMovieDto(row: DownloadGrabRowWithClient) {
   return {
     // Movie grabs always carry the movie scope (#145); same fallback note.
     movieId: row.movieId ?? '',
+    ...grabDtoBase(row),
+  };
+}
+
+function toMusicDto(row: DownloadGrabRowWithClient) {
+  return {
+    // Music grabs always carry the album scope (#161); same fallback note.
+    albumId: row.albumId ?? '',
     ...grabDtoBase(row),
   };
 }
@@ -144,6 +160,49 @@ export function movieGrabRoutes(deps: MovieGrabRouteDeps): Router {
         return;
       }
       res.status(201).json(MOVIE_GRAB_DTO.parse(toMovieDto(await deps.service.grab(parsed.data))));
+    } catch (error) {
+      respondError(res, next, error);
+    }
+  });
+
+  return router;
+}
+
+export interface MusicGrabRouteDeps {
+  service: GrabService;
+}
+
+/**
+ * The music grab API (#161): the music-side mirror of movieGrabRoutes —
+ * same static codes, same admin gating (the mount's concern), same wire
+ * boundary, module-explicit scope id.
+ */
+export function musicGrabRoutes(deps: MusicGrabRouteDeps): Router {
+  const router = Router();
+
+  // The album's grab history, newest first.
+  router.get('/', async (req, res, next) => {
+    try {
+      const parsed = MUSIC_LIST_QUERY.safeParse(req.query);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      const grabs = await deps.service.listByAlbum(parsed.data.albumId);
+      res.json(MUSIC_GRAB_LIST_RESPONSE.parse({ grabs: grabs.map(toMusicDto) }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/', async (req, res, next) => {
+    try {
+      const parsed = MUSIC_GRAB_REQUEST.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      res.status(201).json(MUSIC_GRAB_DTO.parse(toMusicDto(await deps.service.grab(parsed.data))));
     } catch (error) {
       respondError(res, next, error);
     }

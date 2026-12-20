@@ -31,6 +31,9 @@ import type {
   MediaServerTestResult,
   ModuleDto,
   MusicAlbumDetailDto,
+  MusicGrabDto,
+  MusicGrabListResponse,
+  MusicGrabRequest,
   MusicLibraryDetailDto,
   MusicLibraryListResponse,
   MusicNamingDto,
@@ -353,8 +356,7 @@ export const api = {
   // reads and the wanted list on the module router — user-scoped like the
   // TV and movies reads. Release search goes through the module router at
   // mediaType 'music'; the shared category map (#42) decides which indexer
-  // categories contribute. Grabbing lives with M10 (#161) — for now a
-  // release offers its download link like the other modules' panels.
+  // categories contribute.
   musicLibrary: () => request<MusicLibraryListResponse>('/api/v1/modules/music/library'),
   musicArtistDetail: (artistId: string) =>
     request<MusicLibraryDetailDto>(
@@ -367,6 +369,16 @@ export const api = {
     request<IndexerSearchResponse>(
       `/api/v1/modules/music/releases/search?q=${encodeURIComponent(q)}` +
         (limit === undefined ? '' : `&limit=${limit}`),
+    ),
+  // Music grabs (#161): the manual half of the music acquisition chain —
+  // push a release from the search into the module's acquisition-default
+  // download client, and read the album's grab history. Admin-only under
+  // /api/v1/music; the same error vocabulary as the movie grabs (#145).
+  musicGrabRelease: (body: MusicGrabRequest) =>
+    request<MusicGrabDto>('/api/v1/music/grabs', { method: 'POST', body: JSON.stringify(body) }),
+  musicGrabs: (albumId: string) =>
+    request<MusicGrabListResponse>(
+      `/api/v1/music/grabs?albumId=${encodeURIComponent(albumId)}`,
     ),
   // Music management (issue #42): admin-only mutations under /api/v1/music.
   // The monitored toggles cover artists and albums (Lidarr monitors at both

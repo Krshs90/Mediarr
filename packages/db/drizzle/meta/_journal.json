@@ -183,6 +183,13 @@
       "when": 1797697624733,
       "tag": "0025_exotic_bloodscream",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797738025630,
+      "tag": "0026_perpetual_bromley",
+      "breakpoints": true
     }
   ]
 }

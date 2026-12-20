@@ -45,7 +45,12 @@ export {
   type MusicImportStore,
   type MusicTrackWrite,
 } from './import/store.js';
-export { parseMusicQuality, parseMusicTrackPath, type MusicPathParse } from './import/filename.js';
+export {
+  parseMusicQuality,
+  parseMusicReleaseQuality,
+  parseMusicTrackPath,
+  type MusicPathParse,
+} from './import/filename.js';
 export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';
 export { runMusicRegrade, type MusicRegradeSummary } from './quality/regrade.js';
 export {

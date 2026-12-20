@@ -4,6 +4,7 @@ import type {
   DownloadAcquisitionDefaults,
   DownloadClientDto,
   MovieGrabRequest,
+  MusicGrabRequest,
   TorrentAddRequest,
   TvGrabRequest,
 } from '@mediarr/shared';
@@ -18,18 +19,20 @@ import {
 } from './service.js';
 
 /**
- * The grab service (#29, movie scope #145) against fakes — no Postgres, no
- * download clients. The link rules, the magnet-hash parsing, the
- * client/category resolution (#33 defaults), the root-folder override
- * validation, the seed-limit pass-through (#33's apply-at-grab half), the
- * torrentId fallback for clients that report no identity at add time
- * (qBittorrent), and the per-module scope-column parameterization (#145).
+ * The grab service (#29, movie scope #145, music scope #161) against
+ * fakes — no Postgres, no download clients. The link rules, the
+ * magnet-hash parsing, the client/category resolution (#33 defaults), the
+ * root-folder override validation, the seed-limit pass-through (#33's
+ * apply-at-grab half), the torrentId fallback for clients that report no
+ * identity at add time (qBittorrent), and the per-module scope-column
+ * parameterization (#145 movies, #161 music).
  */
 
 const HASH = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
 const MAGNET = `magnet:?xt=urn:btih:${HASH}&tr=http://tracker.example/announce`;
 const SERIES_ID = '11111111-1111-4111-8111-111111111111';
 const MOVIE_ID = '22222222-2222-4222-8222-222222222222';
+const ALBUM_ID = '33333333-3333-4333-8333-333333333333';
 
 function clientDto(overrides: Partial<DownloadClientDto> = {}): DownloadClientDto {
   return {
@@ -64,17 +67,28 @@ function movieGrabRequest(overrides: Partial<MovieGrabRequest> = {}): MovieGrabR
   };
 }
 
+function musicGrabRequest(overrides: Partial<MusicGrabRequest> = {}): MusicGrabRequest {
+  return {
+    title: 'Radiohead - Ok Computer (1997) [FLAC]',
+    downloadUrl: MAGNET,
+    albumId: ALBUM_ID,
+    ...overrides,
+  };
+}
+
 interface FakeGrabStore {
   store: DownloadGrabStore;
   inserts: Array<{ row: DownloadGrabNewRow; episodeIds: string[] }>;
   listCalls: Array<{ seriesId: string; limit: number }>;
   listMovieCalls: Array<{ movieId: string; limit: number }>;
+  listAlbumCalls: Array<{ albumId: string; limit: number }>;
 }
 
 function createFakeGrabStore(): FakeGrabStore {
   const inserts: FakeGrabStore['inserts'] = [];
   const listCalls: FakeGrabStore['listCalls'] = [];
   const listMovieCalls: FakeGrabStore['listMovieCalls'] = [];
+  const listAlbumCalls: FakeGrabStore['listAlbumCalls'] = [];
   const store: DownloadGrabStore = {
     async insert(row, episodeIds) {
       inserts.push({ row, episodeIds });
@@ -90,6 +104,10 @@ function createFakeGrabStore(): FakeGrabStore {
     },
     async listByMovie(movieId, limit) {
       listMovieCalls.push({ movieId, limit });
+      return [];
+    },
+    async listByAlbum(albumId, limit) {
+      listAlbumCalls.push({ albumId, limit });
       return [];
     },
     async findByTorrent() {
@@ -113,8 +131,11 @@ function createFakeGrabStore(): FakeGrabStore {
     async inFlightMovieIds() {
       return new Set<string>();
     },
+    async inFlightAlbumIds() {
+      return new Set<string>();
+    },
   };
-  return { store, inserts, listCalls, listMovieCalls };
+  return { store, inserts, listCalls, listMovieCalls, listAlbumCalls };
 }
 
 interface ServiceHarnessOptions {
@@ -414,5 +435,65 @@ describe('createGrabService — movie scope (#145)', () => {
     const { service, grabStore } = movieHarness();
     await service.listByMovie(MOVIE_ID);
     expect(grabStore.listMovieCalls).toEqual([{ movieId: MOVIE_ID, limit: 100 }]);
+  });
+});
+
+describe('createGrabService — music scope (#161)', () => {
+  /** The music-module instance: its own acquisition default, its own scope check. */
+  function musicHarness(options: ServiceHarnessOptions = {}) {
+    return createHarness({
+      moduleId: 'music',
+      defaults: {
+        defaultClients: { tv: null, movies: null, music: 'c1', books: null },
+      },
+      ...options,
+    });
+  }
+
+  it('records the grab under the album scope column with the music category', async () => {
+    const { service, grabStore, addCalls } = musicHarness();
+    const result = await service.grab(musicGrabRequest({ guid: 'guid-9', size: 307200 }));
+    expect(addCalls[0]!.request).toEqual({ link: MAGNET, category: 'music' });
+    expect(grabStore.inserts).toHaveLength(1);
+    expect(grabStore.inserts[0]!.row).toMatchObject({
+      moduleId: 'music',
+      seriesId: null,
+      movieId: null,
+      albumId: ALBUM_ID,
+      title: 'Radiohead - Ok Computer (1997) [FLAC]',
+      downloadUrl: MAGNET,
+      guid: 'guid-9',
+      size: 307200,
+      clientId: 'c1',
+      torrentId: `added-${HASH}`,
+      status: 'sent',
+      reason: null,
+      rootFolderId: null,
+    });
+    // The album scope rides the row itself — no episode mapping table.
+    expect(grabStore.inserts[0]!.episodeIds).toEqual([]);
+    expect(result.clientName).toBe('Home Transmission');
+    expect(result.status).toBe('sent');
+  });
+
+  it('404s an album that no longer exists', async () => {
+    const { service } = musicHarness({ scopeExists: false });
+    expect(await grabErrorCode(service.grab(musicGrabRequest()))).toBe('404:not_found');
+  });
+
+  it('does not fall back to another module\'s default client', async () => {
+    const { service } = createHarness({
+      moduleId: 'music',
+      defaults: {
+        defaultClients: { tv: 'c1', movies: null, music: null, books: null },
+      },
+    });
+    expect(await grabErrorCode(service.grab(musicGrabRequest()))).toBe('400:no_default_client');
+  });
+
+  it('delegates listByAlbum to the store with the history cap', async () => {
+    const { service, grabStore } = musicHarness();
+    await service.listByAlbum(ALBUM_ID);
+    expect(grabStore.listAlbumCalls).toEqual([{ albumId: ALBUM_ID, limit: 100 }]);
   });
 });

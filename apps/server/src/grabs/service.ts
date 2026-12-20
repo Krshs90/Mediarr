@@ -1,5 +1,6 @@
 import type {
   MovieGrabRequest,
+  MusicGrabRequest,
   RootFolderModule,
   TorrentAddRequest,
   TvGrabRequest,
@@ -25,11 +26,12 @@ export class GrabError extends Error {
 }
 
 /**
- * Modules with a grab surface (#29 ships TV, #145 adds movies). The union
- * is the compile-checked boundary: a module joins it — and the scope-column
- * switch below gains its case — exactly when its grab slice ships (#161/#176).
+ * Modules with a grab surface (#29 ships TV, #145 movies, #161 music).
+ * The union is the compile-checked boundary: a module joins it — and the
+ * scope-column switch below gains its case — exactly when its grab slice
+ * ships (#176 is next).
  */
-export type GrabModule = Extract<RootFolderModule, 'tv' | 'movies'>;
+export type GrabModule = Extract<RootFolderModule, 'tv' | 'movies' | 'music'>;
 
 export interface GrabServiceDeps {
   /** The module this instance grabs for; the scope check is injected per module. */
@@ -40,8 +42,8 @@ export interface GrabServiceDeps {
   rootFolderStore: Pick<RootFolderStore, 'getById'>;
   /**
    * The module's scope existence check — TV injects a tv_series lookup
-   * (#29), movies a movies lookup (#145); #161/#176 inject theirs when
-   * they wire their grab routes.
+   * (#29), movies a movies lookup (#145), music an album lookup (#161);
+   * #176 injects theirs when it wires its grab routes.
    */
   scopeExists: (scopeId: string) => Promise<boolean>;
 }
@@ -51,47 +53,54 @@ export interface GrabService {
    * Pushes a release to a download client and records the grab, returning
    * the record with the client's name attached — the routes map it to the
    * wire DTO the same way the download-import surface does. The request
-   * carries its module's scope id (`seriesId`/`movieId`); the service
-   * writes it to the matching scope column. `options.episodeIds` is the
-   * wanted sweep's in-flight scope (TV-only — #29's mapping table); movie
-   * grabs carry their scope on the row itself (#145), and manual grabs
-   * carry none (the user picks the release; the import's filename
-   * attribution decides what landed).
+   * carries its module's scope id (`seriesId`/`movieId`/`albumId`); the
+   * service writes it to the matching scope column. `options.episodeIds`
+   * is the wanted sweep's in-flight scope (TV-only — #29's mapping
+   * table); movie and music grabs carry their scope on the row itself
+   * (#145/#161), and manual grabs carry none (the user picks the
+   * release; the import's filename attribution decides what landed).
    */
   grab(
-    request: TvGrabRequest | MovieGrabRequest,
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest,
     options?: { episodeIds?: string[] },
   ): Promise<DownloadGrabRowWithClient>;
   /** The series' grab history, newest first. */
   listBySeries(seriesId: string): Promise<DownloadGrabRowWithClient[]>;
   /** The movie's grab history, newest first (#145). */
   listByMovie(movieId: string): Promise<DownloadGrabRowWithClient[]>;
+  /** The album's grab history, newest first (#161). */
+  listByAlbum(albumId: string): Promise<DownloadGrabRowWithClient[]>;
 }
 
 /**
- * The scope id a request carries (#29/#145): the module-explicit wire
- * shapes never mix, and `in` narrows the union at compile time.
+ * The scope id a request carries (#29/#145/#161): the module-explicit
+ * wire shapes never mix, and `in` narrows the union at compile time.
  */
-function scopeIdOf(request: TvGrabRequest | MovieGrabRequest): string {
-  return 'seriesId' in request ? request.seriesId : request.movieId;
+function scopeIdOf(request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest): string {
+  if ('seriesId' in request) {
+    return request.seriesId;
+  }
+  return 'movieId' in request ? request.movieId : request.albumId;
 }
 
 /**
  * The scope columns a module's grab row writes (#29 anticipated these as
- * additive per-module columns; #145 adds movies'). The exhaustive switch
- * over the grabbable union is the compile-checked mapping: a module wired
- * without its case is a type error, never a silent wrong-column write.
- * #161/#176 add their cases when their slices ship.
+ * additive per-module columns; #145 adds movies', #161 music's). The
+ * exhaustive switch over the grabbable union is the compile-checked
+ * mapping: a module wired without its case is a type error, never a
+ * silent wrong-column write. #176 adds its case when its slice ships.
  */
 function insertScopeFields(
   moduleId: GrabModule,
   scopeId: string,
-): Pick<DownloadGrabNewRow, 'seriesId' | 'movieId'> {
+): Pick<DownloadGrabNewRow, 'seriesId' | 'movieId' | 'albumId'> {
   switch (moduleId) {
     case 'tv':
-      return { seriesId: scopeId, movieId: null };
+      return { seriesId: scopeId, movieId: null, albumId: null };
     case 'movies':
-      return { seriesId: null, movieId: scopeId };
+      return { seriesId: null, movieId: scopeId, albumId: null };
+    case 'music':
+      return { seriesId: null, movieId: null, albumId: scopeId };
   }
 }
 
@@ -144,13 +153,13 @@ export function torrentIdFromMagnet(link: string): string | null {
 const HISTORY_LIMIT = 100;
 
 /**
- * The grab service (#29, movie scope #145): validates a release, resolves
- * the client (request override → the module's acquisition default from
- * #33), tags the torrent with the module's default category, applies the
- * client's stored seed limits (#33's apply-at-grab half), and records the
- * grab. Built as a per-module factory — the module id and the scope check
- * are injected, so the other modules' grab slices reuse the machinery
- * (#145 already does).
+ * The grab service (#29, movie scope #145, music scope #161): validates
+ * a release, resolves the client (request override → the module's
+ * acquisition default from #33), tags the torrent with the module's
+ * default category, applies the client's stored seed limits (#33's
+ * apply-at-grab half), and records the grab. Built as a per-module
+ * factory — the module id and the scope check are injected, so the
+ * modules' grab slices reuse the machinery (#145 and #161 do).
  */
 export function createGrabService(deps: GrabServiceDeps): GrabService {
   /**
@@ -158,7 +167,7 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
    * and the category to tag with, from one acquisition-defaults read.
    */
   async function resolveClient(
-    request: TvGrabRequest | MovieGrabRequest,
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest,
   ): Promise<{
     client: { id: string; name: string; seedRatioLimit: number | null; seedLimitMinutes: number | null };
     category: string;
@@ -245,6 +254,10 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
 
     async listByMovie(movieId) {
       return deps.grabStore.listByMovie(movieId, HISTORY_LIMIT);
+    },
+
+    async listByAlbum(albumId) {
+      return deps.grabStore.listByAlbum(albumId, HISTORY_LIMIT);
     },
   };
 }

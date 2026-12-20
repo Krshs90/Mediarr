@@ -3,26 +3,27 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { MovieGrabRequest, TvGrabRequest } from '@mediarr/shared';
+import type { MovieGrabRequest, MusicGrabRequest, TvGrabRequest } from '@mediarr/shared';
 import { DownloadClientError } from '../download-clients/service.js';
 import { GrabError, type GrabService } from './service.js';
-import { movieGrabRoutes, tvGrabRoutes } from './routes.js';
+import { movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './routes.js';
 import type { DownloadGrabRowWithClient } from './store.js';
 
 /**
- * The grab routes (#29 TV, #145 movies) against a fake service — the wire
- * contract only: request validation (the shared GRAB_REQUEST / LIST_QUERY
- * schemas), the 201/200 status codes, the row→DTO boundary mapping (loose
- * rows, the DTO enforcing the static vocabularies), and the error mapping
- * (GrabError and DownloadClientError answer with their own static codes;
- * anything else is an internal fault). The auth chain (requireAuth +
- * requireAdmin) is the mount's concern and is covered in
+ * The grab routes (#29 TV, #145 movies, #161 music) against a fake service
+ * — the wire contract only: request validation (the shared GRAB_REQUEST /
+ * LIST_QUERY schemas), the 201/200 status codes, the row→DTO boundary
+ * mapping (loose rows, the DTO enforcing the static vocabularies), and the
+ * error mapping (GrabError and DownloadClientError answer with their own
+ * static codes; anything else is an internal fault). The auth chain
+ * (requireAuth + requireAdmin) is the mount's concern and is covered in
  * auth/middleware.test.ts.
  */
 
 const SERIES_ID = '33333333-3333-4333-8333-333333333333';
 const MOVIE_ID = '44444444-4444-4444-8444-444444444444';
 const CLIENT_ID = '66666666-6666-4666-8666-666666666666';
+const ALBUM_ID = '77777777-7777-4777-8777-777777777777';
 const MAGNET =
   'magnet:?xt=urn:btih:ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12&tr=http://tracker.example/announce';
 
@@ -32,6 +33,7 @@ function grabRow(overrides: Partial<DownloadGrabRowWithClient> = {}): DownloadGr
     moduleId: 'tv',
     seriesId: SERIES_ID,
     movieId: null,
+    albumId: null,
     title: 'Abbott.Elementary.S01E02.1080p.WEB-DL.x264',
     downloadUrl: MAGNET,
     guid: 'guid-1',
@@ -65,6 +67,23 @@ function movieGrabRow(
   };
 }
 
+function musicGrabRow(
+  overrides: Partial<DownloadGrabRowWithClient> = {},
+): DownloadGrabRowWithClient {
+  return {
+    ...grabRow(),
+    moduleId: 'music',
+    seriesId: null,
+    movieId: null,
+    albumId: ALBUM_ID,
+    title: 'Radiohead - Ok Computer (1997) [FLAC]',
+    size: 307200,
+    seeders: 7,
+    category: 3010,
+    ...overrides,
+  };
+}
+
 interface FakeServiceOptions {
   grabResult?: DownloadGrabRowWithClient;
   grabError?: Error;
@@ -73,20 +92,26 @@ interface FakeServiceOptions {
 }
 
 function createFakeService(options: FakeServiceOptions = {}): GrabService & {
-  grabCalls: Array<{ request: TvGrabRequest | MovieGrabRequest; episodeIds?: string[] }>;
+  grabCalls: Array<{
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
+    episodeIds?: string[];
+  }>;
   listCalls: string[];
   listMovieCalls: string[];
+  listAlbumCalls: string[];
 } {
   const grabCalls: Array<{
-    request: TvGrabRequest | MovieGrabRequest;
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
     episodeIds?: string[];
   }> = [];
   const listCalls: string[] = [];
   const listMovieCalls: string[] = [];
+  const listAlbumCalls: string[] = [];
   return {
     grabCalls,
     listCalls,
     listMovieCalls,
+    listAlbumCalls,
     async grab(request, grabOptions) {
       grabCalls.push({ request, episodeIds: grabOptions?.episodeIds });
       if (options.grabError) {
@@ -103,6 +128,13 @@ function createFakeService(options: FakeServiceOptions = {}): GrabService & {
     },
     async listByMovie(movieId) {
       listMovieCalls.push(movieId);
+      if (options.listError) {
+        throw options.listError;
+      }
+      return options.listResult ?? [];
+    },
+    async listByAlbum(albumId) {
+      listAlbumCalls.push(albumId);
       if (options.listError) {
         throw options.listError;
       }
@@ -135,6 +167,10 @@ async function mount(service: GrabService): Promise<string> {
 
 async function mountMovie(service: GrabService): Promise<string> {
   return mountRouter('/movies/grabs', movieGrabRoutes({ service }));
+}
+
+async function mountMusic(service: GrabService): Promise<string> {
+  return mountRouter('/music/grabs', musicGrabRoutes({ service }));
 }
 
 afterAll(async () => {
@@ -369,6 +405,110 @@ describe('POST /movies/grabs (#145)', () => {
       title: 'Movie',
       downloadUrl: MAGNET,
       movieId: MOVIE_ID,
+    });
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+});
+
+describe('GET /music/grabs (#161)', () => {
+  it('returns the album history mapped through the DTO boundary', async () => {
+    const service = createFakeService({ listResult: [musicGrabRow()] });
+    const base = await mountMusic(service);
+    const res = await fetch(`${base}/music/grabs?albumId=${ALBUM_ID}`);
+    expect(res.status).toBe(200);
+    expect(service.listAlbumCalls).toEqual([ALBUM_ID]);
+    const body = (await res.json()) as { grabs: Array<Record<string, unknown>> };
+    expect(body.grabs).toHaveLength(1);
+    expect(body.grabs[0]).toMatchObject({
+      id: 'grab-1',
+      albumId: ALBUM_ID,
+      title: 'Radiohead - Ok Computer (1997) [FLAC]',
+      clientId: CLIENT_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      reason: null,
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    // The TV and movie scope ids never ride the music DTO — the mappers
+    // are separate.
+    expect(body.grabs[0]).not.toHaveProperty('seriesId');
+    expect(body.grabs[0]).not.toHaveProperty('movieId');
+  });
+
+  it('rejects a missing or non-uuid albumId with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountMusic(service);
+    for (const query of ['', '?albumId=not-a-uuid', '?albumId=', `?seriesId=${SERIES_ID}`]) {
+      const res = await fetch(`${base}/music/grabs${query}`);
+      expect(res.status, query).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.listAlbumCalls).toHaveLength(0);
+  });
+});
+
+describe('POST /music/grabs (#161)', () => {
+  it('grabs a release and answers 201 with the music DTO', async () => {
+    const service = createFakeService({ grabResult: musicGrabRow() });
+    const base = await mountMusic(service);
+    const res = await post(base + '/music/grabs', {
+      title: 'Radiohead - Ok Computer (1997) [FLAC]',
+      downloadUrl: MAGNET,
+      albumId: ALBUM_ID,
+    });
+    expect(res.status).toBe(201);
+    expect(service.grabCalls).toHaveLength(1);
+    expect(service.grabCalls[0]!.request).toMatchObject({
+      title: 'Radiohead - Ok Computer (1997) [FLAC]',
+      downloadUrl: MAGNET,
+      albumId: ALBUM_ID,
+    });
+    // An album grab carries no episode scope — the scope rides the row
+    // itself.
+    expect(service.grabCalls[0]!.episodeIds).toBeUndefined();
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      id: 'grab-1',
+      albumId: ALBUM_ID,
+      clientName: 'Home Transmission',
+      status: 'sent',
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    expect(body).not.toHaveProperty('seriesId');
+    expect(body).not.toHaveProperty('movieId');
+  });
+
+  it('rejects TV- or movie-shaped or malformed bodies with 400 invalid_request', async () => {
+    const service = createFakeService();
+    const base = await mountMusic(service);
+    const invalidBodies: unknown[] = [
+      {},
+      // The TV and movie scope ids are not the album scope id — the
+      // module-explicit wire shapes never mix.
+      { title: 'Album', downloadUrl: MAGNET, seriesId: SERIES_ID },
+      { title: 'Album', downloadUrl: MAGNET, movieId: MOVIE_ID },
+      { title: 'Album', downloadUrl: MAGNET, albumId: 'not-a-uuid' },
+      { downloadUrl: MAGNET, albumId: ALBUM_ID },
+      { title: 'Album', albumId: ALBUM_ID },
+      { title: '', downloadUrl: MAGNET, albumId: ALBUM_ID },
+    ];
+    for (const body of invalidBodies) {
+      const res = await post(base + '/music/grabs', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(service.grabCalls).toHaveLength(0);
+  });
+
+  it('maps GrabError to its own status and static code', async () => {
+    const base = await mountMusic(
+      createFakeService({ grabError: new GrabError(404, 'not_found') }),
+    );
+    const res = await post(base + '/music/grabs', {
+      title: 'Album',
+      downloadUrl: MAGNET,
+      albumId: ALBUM_ID,
     });
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({ error: 'not_found' });

@@ -3,11 +3,12 @@ import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
 
 /**
- * Persistence surface for grab records (#29, movie scope #145) — one row
- * per release pushed to a download client, plus the episode scope the
- * wanted-episode sweep records. Each module's scope lives in its own
- * column (TV: `seriesId`, movies: `movieId`); a movie grab's in-flight
- * dedupe reads the row's own column, so no mapping table grows for it.
+ * Persistence surface for grab records (#29, movie scope #145, music
+ * scope #161) — one row per release pushed to a download client, plus
+ * the episode scope the wanted-episode sweep records. Each module's
+ * scope lives in its own column (TV: `seriesId`, movies: `movieId`,
+ * music: `albumId`); a movie or music grab's in-flight dedupe reads the
+ * row's own column, so no mapping table grows for them.
  * Same test seam as every other store: the grab service and the import
  * sweep run against a fake without a live Postgres.
  */
@@ -16,6 +17,7 @@ export interface DownloadGrabRow {
   moduleId: RootFolderModule;
   seriesId: string | null;
   movieId: string | null;
+  albumId: string | null;
   title: string;
   downloadUrl: string;
   guid: string | null;
@@ -39,6 +41,7 @@ export interface DownloadGrabNewRow {
   moduleId: RootFolderModule;
   seriesId: string | null;
   movieId: string | null;
+  albumId: string | null;
   title: string;
   downloadUrl: string;
   guid: string | null;
@@ -96,6 +99,10 @@ export interface DownloadGrabStore {
   listByMovie(movieId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
   /** Movie ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#145). */
   inFlightMovieIds(): Promise<Set<string>>;
+  /** Newest first — the per-album history surface (#161). */
+  listByAlbum(albumId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
+  /** Album ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#161). */
+  inFlightAlbumIds(): Promise<Set<string>>;
 }
 
 export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
@@ -250,6 +257,37 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         rows
           .map((row) => row.movieId)
           .filter((movieId): movieId is string => movieId !== null),
+      );
+    },
+
+    async listByAlbum(albumId, limit) {
+      return db
+        .select({
+          grab: grabs,
+          clientName: schema.downloadClients.name,
+        })
+        .from(grabs)
+        .innerJoin(schema.downloadClients, eq(grabs.clientId, schema.downloadClients.id))
+        .where(eq(grabs.albumId, albumId))
+        .orderBy(desc(grabs.createdAt))
+        .limit(limit)
+        .then((rows) =>
+          rows.map(({ grab, clientName }) => ({ ...grab, clientName })),
+        );
+    },
+
+    async inFlightAlbumIds() {
+      // The music scope lives on the grab row itself (#161) — no mapping
+      // table; the isNotNull filter keeps the set typed (a music grab
+      // always carries its scope).
+      const rows = await db
+        .select({ albumId: grabs.albumId })
+        .from(grabs)
+        .where(and(eq(grabs.status, 'sent'), isNotNull(grabs.albumId)));
+      return new Set(
+        rows
+          .map((row) => row.albumId)
+          .filter((albumId): albumId is string => albumId !== null),
       );
     },
   };

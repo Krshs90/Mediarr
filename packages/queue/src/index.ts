@@ -20,6 +20,7 @@ export const JOB_NAMES = {
   movieRegrade: 'movie.regrade',
   musicImport: 'music.import',
   musicRegrade: 'music.regrade',
+  musicWantedSearch: 'music.wanted-search',
   booksImport: 'books.import',
   booksRegrade: 'books.regrade',
 } as const;
