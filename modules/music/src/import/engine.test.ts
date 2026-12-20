@@ -30,6 +30,9 @@ interface FakeState {
   /** Recorded links, mirroring the real store's set-when-null contract. */
   artistLinks: Array<{ artistId: string; mediaItemId: string }>;
   albumLinks: Array<{ albumId: string; mediaItemId: string }>;
+  /** Recorded MBID backfills, same set-when-null contract (issue #173). */
+  artistMbidBackfills: Array<{ artistId: string; artistMbid: string }>;
+  albumMbidBackfills: Array<{ albumId: string; releaseGroupId: string }>;
   writes: Array<{
     albumId: string;
     discNumber: number;
@@ -50,6 +53,8 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
     containers: [],
     artistLinks: [],
     albumLinks: [],
+    artistMbidBackfills: [],
+    albumMbidBackfills: [],
     writes: [],
     ...state,
   };
@@ -71,6 +76,24 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
         return false;
       }
       full.albumLinks.push({ albumId, mediaItemId });
+      return true;
+    }),
+    backfillArtistMbid: vi.fn(async (artistId: string, artistMbid: string) => {
+      const artist = full.artists.find((candidate) => candidate.id === artistId);
+      if (!artist || artist.artistMbid !== null) {
+        return false;
+      }
+      artist.artistMbid = artistMbid;
+      full.artistMbidBackfills.push({ artistId, artistMbid });
+      return true;
+    }),
+    backfillAlbumReleaseGroupId: vi.fn(async (albumId: string, releaseGroupId: string) => {
+      const album = full.albums.find((candidate) => candidate.id === albumId);
+      if (!album || album.releaseGroupId !== null) {
+        return false;
+      }
+      album.releaseGroupId = releaseGroupId;
+      full.albumMbidBackfills.push({ albumId, releaseGroupId });
       return true;
     }),
     findArtistByMbid: vi.fn(async (artistMbid: string) => {
@@ -117,6 +140,15 @@ function item(
   return { id, title: 'Song', year: null, details, ...overrides };
 }
 
+function containerRow(
+  id: string,
+  contentType: 'musicartist' | 'musicalbum',
+  filePath: string | null,
+  providerIds: Record<string, unknown> | null = null,
+): MusicContainerItemRow {
+  return { id, contentType, filePath, providerIds };
+}
+
 describe('runMusicImport — attribution', () => {
   it('imports a fully-reported Kodi-style audio item', async () => {
     const store = fakeStore({
@@ -156,6 +188,8 @@ describe('runMusicImport — attribution', () => {
       albumsMatched: 0,
       artistsLinked: 0,
       albumsLinked: 0,
+      artistsMbidBackfilled: 0,
+      albumsMbidBackfilled: 0,
       tracksWritten: 1,
       tracksGraded: 1,
       albumsYearFromPath: 0,
@@ -409,6 +443,8 @@ describe('runMusicImport — durations and summary', () => {
       albumsMatched: 0,
       artistsLinked: 0,
       albumsLinked: 0,
+      artistsMbidBackfilled: 0,
+      albumsMbidBackfilled: 0,
       tracksWritten: 0,
       tracksGraded: 0,
       albumsYearFromPath: 0,
@@ -516,14 +552,6 @@ describe('longestPathContainer (issue #172)', () => {
 });
 
 describe('runMusicImport — container linking (issue #172)', () => {
-  function containerRow(
-    id: string,
-    contentType: 'musicartist' | 'musicalbum',
-    filePath: string | null,
-  ): MusicContainerItemRow {
-    return { id, contentType, filePath };
-  }
-
   it('links artists and albums to the deepest folder-prefix container', async () => {
     const store = fakeStore({
       items: [
@@ -596,5 +624,193 @@ describe('runMusicImport — container linking (issue #172)', () => {
     expect(store.linkAlbumMediaItem).not.toHaveBeenCalled();
     expect(summary.artistsLinked).toBe(0);
     expect(summary.albumsLinked).toBe(0);
+  });
+});
+
+describe('runMusicImport — MBID backfill from container provider ids (issue #173)', () => {
+  it('backfills artist and album MBIDs from the containers the link pass finds', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/AFI (The Blood Album) (2017)/01 - Dark Snow.flac',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          MusicBrainzArtist: 'mbid-afi',
+          AudioDbArtist: '113116',
+        }),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/AFI (The Blood Album) (2017)', {
+          MusicBrainzReleaseGroup: 'mbid-rg-1',
+          MusicBrainzAlbum: 'mbid-release-1',
+          AudioDbAlbum: '2276431',
+        }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    // Only the release-group key lands in release_group_id — MusicBrainzAlbum
+    // is a different MBID entity, and the AudioDb ids have no column.
+    expect(store.state.artistMbidBackfills).toEqual([
+      { artistId: 'artist-1', artistMbid: 'mbid-afi' },
+    ]);
+    expect(store.state.albumMbidBackfills).toEqual([
+      { albumId: 'album-1', releaseGroupId: 'mbid-rg-1' },
+    ]);
+    expect(store.state.artists[0]?.artistMbid).toBe('mbid-afi');
+    expect(store.state.albums[0]?.releaseGroupId).toBe('mbid-rg-1');
+    expect(summary.artistsMbidBackfilled).toBe(1);
+    expect(summary.albumsMbidBackfilled).toBe(1);
+  });
+
+  it('backfills rows #172 already linked — the backfill never waits on a link write', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/Album (2009)/01 - A.mp3',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          MusicBrainzArtist: 'mbid-afi',
+        }),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/Album (2009)', {
+          MusicBrainzReleaseGroup: 'mbid-rg-1',
+        }),
+      ],
+      artists: [{ id: 'artist-1', name: 'AFI', artistMbid: null }],
+      albums: [
+        { id: 'album-1', artistId: 'artist-1', title: 'Album', year: null, releaseGroupId: null },
+      ],
+      artistLinks: [{ artistId: 'artist-1', mediaItemId: 'ci-artist' }],
+      albumLinks: [{ albumId: 'album-1', mediaItemId: 'ci-album' }],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.artistsLinked).toBe(0);
+    expect(summary.albumsLinked).toBe(0);
+    expect(summary.artistsMbidBackfilled).toBe(1);
+    expect(summary.albumsMbidBackfilled).toBe(1);
+    expect(store.state.artists[0]?.artistMbid).toBe('mbid-afi');
+    expect(store.state.albums[0]?.releaseGroupId).toBe('mbid-rg-1');
+  });
+
+  it('never overwrites an MBID the row already carries', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/Album (2009)/01 - A.mp3',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          MusicBrainzArtist: 'mbid-other',
+        }),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/Album (2009)', {
+          MusicBrainzReleaseGroup: 'mbid-rg-other',
+        }),
+      ],
+      artists: [{ id: 'artist-1', name: 'AFI', artistMbid: 'mbid-confirmed' }],
+      albums: [
+        {
+          id: 'album-1',
+          artistId: 'artist-1',
+          title: 'Album',
+          year: null,
+          releaseGroupId: 'mbid-rg-confirmed',
+        },
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.artistsMbidBackfilled).toBe(0);
+    expect(summary.albumsMbidBackfilled).toBe(0);
+    expect(store.state.artists[0]?.artistMbid).toBe('mbid-confirmed');
+    expect(store.state.albums[0]?.releaseGroupId).toBe('mbid-rg-confirmed');
+    expect(store.state.artistMbidBackfills).toEqual([]);
+    expect(store.state.albumMbidBackfills).toEqual([]);
+  });
+
+  it('skips an artist MBID another row already holds — the unique index stays intact', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/Album (2009)/01 - A.mp3',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          MusicBrainzArtist: 'mbid-shared',
+        }),
+      ],
+      artists: [{ id: 'artist-9', name: 'Other Band', artistMbid: 'mbid-shared' }],
+    });
+    const summary = await runMusicImport(store);
+
+    // 'AFI' is a new row; writing the id artist-9 already holds would
+    // violate music_artists.artist_mbid's unique index — the backfill
+    // skips it instead of crashing the run.
+    expect(store.backfillArtistMbid).not.toHaveBeenCalled();
+    expect(summary.artistsMbidBackfilled).toBe(0);
+    expect(store.state.artists.find((artist) => artist.id === 'artist-1')?.artistMbid).toBeNull();
+  });
+
+  it('writes nothing when the containers carry no mappable provider ids', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/Crash Love (2009)/01 - A.mp3',
+          episodeNumber: 1,
+        }),
+      ],
+      containers: [
+        // Mirrors the live test stack: an id-less album container and an
+        // artist container whose only ids are AudioDb (no column for those).
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          AudioDbArtist: '113116',
+        }),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/Crash Love (2009)', {}),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.backfillArtistMbid).not.toHaveBeenCalled();
+    expect(store.backfillAlbumReleaseGroupId).not.toHaveBeenCalled();
+    expect(summary.artistsMbidBackfilled).toBe(0);
+    expect(summary.albumsMbidBackfilled).toBe(0);
+    expect(store.state.albums[0]?.releaseGroupId).toBeNull();
+  });
+
+  it('attempts each row backfill once per run no matter how many tracks map to it', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/AFI/Album (2009)/01 - A.mp3',
+          episodeNumber: 1,
+        }),
+        item('mi-2', {
+          filePath: '/data/media/music/AFI/Album (2009)/02 - B.mp3',
+          episodeNumber: 2,
+        }),
+      ],
+      containers: [
+        containerRow('ci-artist', 'musicartist', '/data/media/music/AFI', {
+          MusicBrainzArtist: 'mbid-afi',
+        }),
+        containerRow('ci-album', 'musicalbum', '/data/media/music/AFI/Album (2009)', {
+          MusicBrainzReleaseGroup: 'mbid-rg-1',
+        }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.backfillArtistMbid).toHaveBeenCalledTimes(1);
+    expect(store.backfillAlbumReleaseGroupId).toHaveBeenCalledTimes(1);
+    expect(summary.artistsMbidBackfilled).toBe(1);
+    expect(summary.albumsMbidBackfilled).toBe(1);
   });
 });
