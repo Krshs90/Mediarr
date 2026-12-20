@@ -51,12 +51,13 @@ describe('Shell navigation', () => {
     expect(screen.getByRole('link', { name: 'Movies' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Music' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Books' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Games' })).toBeInTheDocument();
+    // The games stub is gone from the nav until M15 lands the real module (#213).
+    expect(screen.queryByRole('link', { name: 'Games' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
   });
 
   it('drops hidden modules from the nav (#166)', async () => {
-    vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: ['books', 'games'] });
+    vi.mocked(api.moduleVisibility).mockResolvedValue({ hidden: ['books', 'music'] });
     renderShell();
 
     // The full nav renders while the visibility list loads (so the sidebar
@@ -64,11 +65,11 @@ describe('Shell navigation', () => {
     // before asserting the survivors.
     await vi.waitFor(() => {
       expect(screen.queryByRole('link', { name: 'Books' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('link', { name: 'Games' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Music' })).not.toBeInTheDocument();
     });
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'TV' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Music' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Movies' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
   });
 });

@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 
+// The milestone each registered module shipped in; games joins with M15.
 const MODULE_MILESTONES: Record<string, string> = {
   tv: 'M3',
   movies: 'M5',
   music: 'M6',
   books: 'M7',
-  games: 'M8',
 };
 
 function StatusPill({ label, state }: { label: string; state: 'up' | 'down' | 'unknown' }) {

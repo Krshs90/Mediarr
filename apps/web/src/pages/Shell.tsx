@@ -5,13 +5,14 @@ import { api } from '../lib/api';
 
 type NavItem = { to: string; label: string; end?: boolean; moduleId?: string };
 
+// No games entry until M15 lands the real module — the stub was removed
+// with #213, not hidden behind the visibility setting (#166).
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Home', end: true },
   { to: '/tv', label: 'TV', moduleId: 'tv' },
   { to: '/movies', label: 'Movies', moduleId: 'movies' },
   { to: '/music', label: 'Music', moduleId: 'music' },
   { to: '/books', label: 'Books', moduleId: 'books' },
-  { to: '/games', label: 'Games', moduleId: 'games' },
   { to: '/settings', label: 'Settings' },
 ];
 

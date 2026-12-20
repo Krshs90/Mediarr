@@ -25,9 +25,9 @@ export function ModuleVisibilityManager() {
   });
 
   const hidden = visibility.data?.hidden ?? [];
-  // The registry says which modules exist; the web-only stubs (games until
-  // M15) join the list so the setting can hide them too — an id the
-  // registry already knows never appears twice.
+  // The registry says which modules exist; any web-only stubs (none since
+  // #213 removed the games stub) join the list so the setting can hide
+  // them too — an id the registry already knows never appears twice.
   const registryRows = (modules.data ?? []).map((mod) => ({ id: mod.id, name: mod.name }));
   const registryIds = new Set(registryRows.map((row) => row.id));
   const rows = [...registryRows, ...WEB_ONLY_MODULES.filter((mod) => !registryIds.has(mod.id))];

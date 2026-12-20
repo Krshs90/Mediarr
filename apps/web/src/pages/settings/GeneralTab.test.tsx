@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 
 describe('GeneralTab modules section (#166)', () => {
-  it('renders a visibility switch per module for admins, including the games stub', async () => {
+  it('renders a visibility switch per module for admins', async () => {
     renderGeneralTab();
 
     expect(await screen.findByRole('switch', { name: 'TV visible' })).toBeInTheDocument();
@@ -82,14 +82,10 @@ describe('GeneralTab modules section (#166)', () => {
       'aria-checked',
       'true',
     );
-    // Books is on the hidden list; the web-only games stub is visible.
+    // Books is on the hidden list.
     expect(screen.getByRole('switch', { name: 'Books visible' })).toHaveAttribute(
       'aria-checked',
       'false',
-    );
-    expect(screen.getByRole('switch', { name: 'Games visible' })).toHaveAttribute(
-      'aria-checked',
-      'true',
     );
   });
 

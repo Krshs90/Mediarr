@@ -29,12 +29,10 @@ const queryClient = new QueryClient({
   },
 });
 
-// TV (issue #104), Movies (issue #38), Music (issue #42) and Books
-// (issue #46) have real pages; the rest stay roadmap stubs until their
-// milestones land.
-const MODULE_ROUTES = [
-  { path: 'games', name: 'Games', milestone: 'M8' },
-];
+// Every shipped module (TV #104, Movies #38, Music #42, Books #46) has a
+// real page; the games stub was removed with #213 until M15 lands the real
+// module. The stub mechanism stays for future roadmap modules.
+const MODULE_ROUTES: { path: string; name: string; milestone: string }[] = [];
 
 export default function App() {
   return (
