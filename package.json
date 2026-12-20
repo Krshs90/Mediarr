@@ -1,6 +1,6 @@
 {
   "name": "mediarr",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "A modular media management suite for TV, movies, music, books, and games — backed by Postgres and Redis.",
   "license": "GPL-3.0-only",
