@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type {
+  BookGrabRequest,
   IndexerRelease,
   MovieGrabRequest,
   MusicGrabRequest,
@@ -109,7 +110,7 @@ function profileRow(overrides: Partial<QualityProfileRow> = {}): QualityProfileR
 }
 
 function makeGrabRow(
-  request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest,
+  request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest | BookGrabRequest,
 ): DownloadGrabRowWithClient {
   return {
     id: 'grab-1',
@@ -119,6 +120,7 @@ function makeGrabRow(
     seriesId: 'seriesId' in request ? request.seriesId : null,
     movieId: 'movieId' in request ? request.movieId : null,
     albumId: 'albumId' in request ? request.albumId : null,
+    bookId: 'bookId' in request ? request.bookId : null,
     title: request.title,
     downloadUrl: request.downloadUrl,
     guid: request.guid ?? null,
@@ -154,7 +156,7 @@ function createHarness(options: HarnessOptions = {}) {
   const searchQueries: string[] = [];
   const grabsByGuidsGuids: string[][] = [];
   const grabCalls: Array<{
-    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest;
+    request: TvGrabRequest | MovieGrabRequest | MusicGrabRequest | BookGrabRequest;
     episodeIds?: string[];
   }> = [];
   const profileGetCalls: string[] = [];

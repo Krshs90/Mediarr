@@ -34,7 +34,7 @@ import { createDownloadImportSettingsStore } from './download-import/settings.js
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
 import { createDownloadGrabStore } from './grabs/store.js';
 import { createGrabService } from './grabs/service.js';
-import { movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
+import { bookGrabRoutes, movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
 import { createTvImportTrigger, tvImportRoutes } from './tv-import/routes.js';
 import { createMoviesImportTrigger, moviesImportRoutes } from './movies-import/routes.js';
 import { createMusicImportTrigger, musicImportRoutes } from './music-import/routes.js';
@@ -369,6 +369,31 @@ export function createApp(deps: AppDeps): Express {
     requireAdmin,
     bookManagementRoutes({
       service: createBookManagementService({ store: createBooksManagementStore(deps.db) }),
+    }),
+  );
+  // Books grabs (#176): the manual half of the books acquisition chain —
+  // the mirror of the music mount (#161): admin-only, and the wanted-book
+  // sweep (#176) runs the same parameterized grab service worker-side.
+  const grabBooksDefaultsStore = createDownloadDefaultsStore(deps.db);
+  const grabBooksManagementStore = createBooksManagementStore(deps.db);
+  app.use(
+    `${API_PREFIX}/books/grabs`,
+    requireAuthMiddleware,
+    requireAdmin,
+    bookGrabRoutes({
+      service: createGrabService({
+        moduleId: 'books',
+        grabStore: createDownloadGrabStore(deps.db),
+        clientService: createDownloadClientService({
+          store: createDownloadClientStore(deps.db),
+          credentialKey: deps.config.credentialKey,
+          defaultsStore: grabBooksDefaultsStore,
+        }),
+        defaultsStore: grabBooksDefaultsStore,
+        rootFolderStore: createRootFolderStore(deps.db),
+        scopeExists: async (bookId) =>
+          (await grabBooksManagementStore.getBook(bookId)) !== null,
+      }),
     }),
   );
   // Music quality profiles (issue #205; management was #41): one shared

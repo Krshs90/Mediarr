@@ -5,6 +5,13 @@ import type { BookBookDetailDto } from '@mediarr/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { ArtworkImage } from '../components/ArtworkImage';
+import { formatReleaseSize, seedersLabel } from '../lib/media-helpers';
+import {
+  grabErrorText,
+  grabStatusBadgeClass,
+  grabStatusText,
+  type GrabErrorLabels,
+} from '../lib/grab-helpers';
 import { bookManagementErrorText, bookQualityBadgeText } from './book-helpers';
 import { ReleaseSearchPanel } from './ReleaseSearchPanel';
 
@@ -14,12 +21,15 @@ const secondaryButtonClass =
 const monitoredButtonClass =
   'rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-1.5 text-sm text-emerald-300 transition hover:bg-emerald-900/40 disabled:opacity-40';
 
+const grabErrorLabels: GrabErrorLabels = { module: 'Books', scope: 'book' };
+
 /**
  * Book detail page (issue #46): the edition list and the book-level
  * monitored toggle for admins (Readarr monitors books too, #45). The
  * release search prefills "author title" — the shape book indexers answer
  * best. Editions carry their stored format badge (#45) or a "No file"
- * pill; the grade is never guessed.
+ * pill; the grade is never guessed. The acquisition half (#176) wires the
+ * grab button for admins and renders the book's grab history beneath it.
  */
 export default function BookDetail() {
   const { id } = useParams<{ id: string }>();
@@ -101,6 +111,14 @@ function BookDetailBody({
       void queryClient.invalidateQueries({ queryKey: ['books'] });
     },
     onError: (err) => setActionError(bookManagementErrorText(err)),
+  });
+
+  // The book's grab history (#176) — admin-only like the rest of the
+  // acquisition surface; a successful grab invalidates it.
+  const grabs = useQuery({
+    queryKey: ['books', 'grabs', detail.book.id],
+    queryFn: () => api.bookGrabs(detail.book.id),
+    enabled: isAdmin,
   });
 
   const trackedFiles = detail.editions.filter((edition) => edition.filePath !== null).length;
@@ -234,7 +252,63 @@ function BookDetailBody({
           authorName === null ? detail.book.title : `${authorName} ${detail.book.title}`
         } epub”.`}
         search={(q) => api.bookReleasesSearch(q)}
+        grab={
+          isAdmin
+            ? {
+                grab: (release) =>
+                  api.bookGrabRelease({
+                    title: release.title,
+                    downloadUrl: release.downloadUrl,
+                    guid: release.guid,
+                    size: release.size,
+                    seeders: release.seeders,
+                    category: release.category,
+                    bookId: detail.book.id,
+                  }),
+                errorText: (error) => grabErrorText(error, grabErrorLabels),
+                onGrabbed: () => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ['books', 'grabs', detail.book.id],
+                  });
+                },
+              }
+            : undefined
+        }
       />
+
+      {isAdmin && grabs.data !== undefined && grabs.data.grabs.length > 0 && (
+        <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+          <div>
+            <h2 className="text-lg font-semibold">Grabs</h2>
+            <p className="text-sm text-zinc-500">
+              Releases pushed to download clients — manual grabs and the
+              wanted-book sweep alike. The import pipeline stamps each one
+              once it places the files.
+            </p>
+          </div>
+          <ul className="divide-y divide-zinc-800">
+            {grabs.data.grabs.map((grab) => (
+              <li key={grab.id} className="flex items-center gap-3 py-2.5 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-zinc-200">{grab.title}</p>
+                  <p className="text-xs text-zinc-500">
+                    {grab.clientName} · {formatReleaseSize(grab.size)} ·{' '}
+                    {seedersLabel(grab.seeders)} · {grab.createdAt.slice(0, 16).replace('T', ' ')}
+                  </p>
+                  {grab.status === 'failed' && grab.reason !== null && (
+                    <p className="text-xs text-red-400">Import failed: {grab.reason}</p>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${grabStatusBadgeClass(grab.status)}`}
+                >
+                  {grabStatusText(grab.status)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </>
   );
 }

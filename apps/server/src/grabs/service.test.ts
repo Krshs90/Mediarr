@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type {
+  BookGrabRequest,
   DownloadAcquisitionDefaults,
   DownloadClientDto,
   MovieGrabRequest,
@@ -19,13 +20,13 @@ import {
 } from './service.js';
 
 /**
- * The grab service (#29, movie scope #145, music scope #161) against
- * fakes — no Postgres, no download clients. The link rules, the
- * magnet-hash parsing, the client/category resolution (#33 defaults), the
- * root-folder override validation, the seed-limit pass-through (#33's
+ * The grab service (#29, movie scope #145, music scope #161, book scope
+ * #176) against fakes — no Postgres, no download clients. The link rules,
+ * the magnet-hash parsing, the client/category resolution (#33 defaults),
+ * the root-folder override validation, the seed-limit pass-through (#33's
  * apply-at-grab half), the torrentId fallback for clients that report no
  * identity at add time (qBittorrent), and the per-module scope-column
- * parameterization (#145 movies, #161 music).
+ * parameterization (#145 movies, #161 music, #176 books).
  */
 
 const HASH = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
@@ -33,6 +34,7 @@ const MAGNET = `magnet:?xt=urn:btih:${HASH}&tr=http://tracker.example/announce`;
 const SERIES_ID = '11111111-1111-4111-8111-111111111111';
 const MOVIE_ID = '22222222-2222-4222-8222-222222222222';
 const ALBUM_ID = '33333333-3333-4333-8333-333333333333';
+const BOOK_ID = '44444444-4444-4444-8444-444444444444';
 
 function clientDto(overrides: Partial<DownloadClientDto> = {}): DownloadClientDto {
   return {
@@ -76,12 +78,22 @@ function musicGrabRequest(overrides: Partial<MusicGrabRequest> = {}): MusicGrabR
   };
 }
 
+function bookGrabRequest(overrides: Partial<BookGrabRequest> = {}): BookGrabRequest {
+  return {
+    title: 'Andy Weir - The Martian (2011) [EPUB]',
+    downloadUrl: MAGNET,
+    bookId: BOOK_ID,
+    ...overrides,
+  };
+}
+
 interface FakeGrabStore {
   store: DownloadGrabStore;
   inserts: Array<{ row: DownloadGrabNewRow; episodeIds: string[] }>;
   listCalls: Array<{ seriesId: string; limit: number }>;
   listMovieCalls: Array<{ movieId: string; limit: number }>;
   listAlbumCalls: Array<{ albumId: string; limit: number }>;
+  listBookCalls: Array<{ bookId: string; limit: number }>;
 }
 
 function createFakeGrabStore(): FakeGrabStore {
@@ -89,6 +101,7 @@ function createFakeGrabStore(): FakeGrabStore {
   const listCalls: FakeGrabStore['listCalls'] = [];
   const listMovieCalls: FakeGrabStore['listMovieCalls'] = [];
   const listAlbumCalls: FakeGrabStore['listAlbumCalls'] = [];
+  const listBookCalls: FakeGrabStore['listBookCalls'] = [];
   const store: DownloadGrabStore = {
     async insert(row, episodeIds) {
       inserts.push({ row, episodeIds });
@@ -108,6 +121,10 @@ function createFakeGrabStore(): FakeGrabStore {
     },
     async listByAlbum(albumId, limit) {
       listAlbumCalls.push({ albumId, limit });
+      return [];
+    },
+    async listByBook(bookId, limit) {
+      listBookCalls.push({ bookId, limit });
       return [];
     },
     async findByTorrent() {
@@ -134,8 +151,11 @@ function createFakeGrabStore(): FakeGrabStore {
     async inFlightAlbumIds() {
       return new Set<string>();
     },
+    async inFlightBookIds() {
+      return new Set<string>();
+    },
   };
-  return { store, inserts, listCalls, listMovieCalls, listAlbumCalls };
+  return { store, inserts, listCalls, listMovieCalls, listAlbumCalls, listBookCalls };
 }
 
 interface ServiceHarnessOptions {
@@ -495,5 +515,66 @@ describe('createGrabService — music scope (#161)', () => {
     const { service, grabStore } = musicHarness();
     await service.listByAlbum(ALBUM_ID);
     expect(grabStore.listAlbumCalls).toEqual([{ albumId: ALBUM_ID, limit: 100 }]);
+  });
+});
+
+describe('createGrabService — book scope (#176)', () => {
+  /** The books-module instance: its own acquisition default, its own scope check. */
+  function bookHarness(options: ServiceHarnessOptions = {}) {
+    return createHarness({
+      moduleId: 'books',
+      defaults: {
+        defaultClients: { tv: null, movies: null, music: null, books: 'c1' },
+      },
+      ...options,
+    });
+  }
+
+  it('records the grab under the book scope column with the books category', async () => {
+    const { service, grabStore, addCalls } = bookHarness();
+    const result = await service.grab(bookGrabRequest({ guid: 'guid-9', size: 1024 }));
+    expect(addCalls[0]!.request).toEqual({ link: MAGNET, category: 'books' });
+    expect(grabStore.inserts).toHaveLength(1);
+    expect(grabStore.inserts[0]!.row).toMatchObject({
+      moduleId: 'books',
+      seriesId: null,
+      movieId: null,
+      albumId: null,
+      bookId: BOOK_ID,
+      title: 'Andy Weir - The Martian (2011) [EPUB]',
+      downloadUrl: MAGNET,
+      guid: 'guid-9',
+      size: 1024,
+      clientId: 'c1',
+      torrentId: `added-${HASH}`,
+      status: 'sent',
+      reason: null,
+      rootFolderId: null,
+    });
+    // The book scope rides the row itself — no episode mapping table.
+    expect(grabStore.inserts[0]!.episodeIds).toEqual([]);
+    expect(result.clientName).toBe('Home Transmission');
+    expect(result.status).toBe('sent');
+  });
+
+  it('404s a book that no longer exists', async () => {
+    const { service } = bookHarness({ scopeExists: false });
+    expect(await grabErrorCode(service.grab(bookGrabRequest()))).toBe('404:not_found');
+  });
+
+  it('does not fall back to another module\'s default client', async () => {
+    const { service } = createHarness({
+      moduleId: 'books',
+      defaults: {
+        defaultClients: { tv: 'c1', movies: null, music: null, books: null },
+      },
+    });
+    expect(await grabErrorCode(service.grab(bookGrabRequest()))).toBe('400:no_default_client');
+  });
+
+  it('delegates listByBook to the store with the history cap', async () => {
+    const { service, grabStore } = bookHarness();
+    await service.listByBook(BOOK_ID);
+    expect(grabStore.listBookCalls).toEqual([{ bookId: BOOK_ID, limit: 100 }]);
   });
 });

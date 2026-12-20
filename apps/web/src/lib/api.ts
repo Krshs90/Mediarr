@@ -1,5 +1,8 @@
 import type {
   BookBookDetailDto,
+  BookGrabDto,
+  BookGrabListResponse,
+  BookGrabRequest,
   BookLibraryDetailDto,
   BookLibraryListResponse,
   BookNamingDto,
@@ -432,8 +435,7 @@ export const api = {
   // reads and the wanted list on the module router — user-scoped like the
   // TV, movies and music reads. Release search goes through the module
   // router at mediaType 'books'; the shared category map (#46) decides
-  // which indexer categories contribute. Grabbing lives with M10 (#176) —
-  // for now a release offers its download link like the other modules'.
+  // which indexer categories contribute.
   booksLibrary: () => request<BookLibraryListResponse>('/api/v1/modules/books/library'),
   bookAuthorDetail: (authorId: string) =>
     request<BookLibraryDetailDto>(
@@ -447,6 +449,14 @@ export const api = {
       `/api/v1/modules/books/releases/search?q=${encodeURIComponent(q)}` +
         (limit === undefined ? '' : `&limit=${limit}`),
     ),
+  // Books grabs (#176): the manual half of the books acquisition chain —
+  // push a release from the search into the module's acquisition-default
+  // download client, and read the book's grab history. Admin-only under
+  // /api/v1/books; the same error vocabulary as the music grabs (#161).
+  bookGrabRelease: (body: BookGrabRequest) =>
+    request<BookGrabDto>('/api/v1/books/grabs', { method: 'POST', body: JSON.stringify(body) }),
+  bookGrabs: (bookId: string) =>
+    request<BookGrabListResponse>(`/api/v1/books/grabs?bookId=${encodeURIComponent(bookId)}`),
   // Books management (issue #46): admin-only mutations under /api/v1/books.
   // The monitored toggles cover authors and books (Readarr monitors at both
   // levels); books have no manual-identify flow — OpenLibrary matching

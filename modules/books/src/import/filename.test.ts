@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseBookFormat, parseBookPath, parseBookQuality } from './filename.js';
+import {
+  parseBookFormat,
+  parseBookPath,
+  parseBookQuality,
+  parseBookReleaseQuality,
+} from './filename.js';
 
 describe('parseBookPath', () => {
   it('splits a two-token "<author> - <title>" filename, keeping the first split canonical', () => {
@@ -176,5 +181,76 @@ describe('parseBookQuality', () => {
     expect(parseBookQuality('/books/a/file.docx')).toBeNull();
     expect(parseBookQuality('/books/a/file')).toBeNull();
     expect(parseBookQuality('/books/a/.epub')).toBeNull();
+  });
+});
+
+describe('parseBookReleaseQuality (#176 wanted-sweep gate)', () => {
+  it('grades the graded vocabulary tokens in release titles', () => {
+    expect(parseBookReleaseQuality('Andy Weir - The Martian (2011) [EPUB]')).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookReleaseQuality('Dune - Herbert [PDF]')).toEqual({
+      format: 'pdf',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookReleaseQuality('Some.Book.AZW3.Release')).toEqual({
+      format: 'azw3',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookReleaseQuality('Foundation [MOBI]')).toEqual({
+      format: 'mobi',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('maps the legacy azw alias to azw3 — the file grader grades the same content the same way', () => {
+    expect(parseBookReleaseQuality('Book Name AZW')).toEqual({
+      format: 'azw3',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('is case-insensitive', () => {
+    expect(parseBookReleaseQuality('book [epub]')).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
+    expect(parseBookReleaseQuality('book Pdf')).toEqual({
+      format: 'pdf',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('lets the first token win', () => {
+    // A title carrying two format tokens grades the first one — the same
+    // deterministic tie-break the file grader uses.
+    expect(parseBookReleaseQuality('Book [EPUB] [MOBI]')).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
+  });
+
+  it('never matches inside longer words — word boundaries hold', () => {
+    expect(parseBookReleaseQuality('EPUBody Press Annual')).toBeNull();
+    expect(parseBookReleaseQuality('The PDFiles')).toBeNull();
+  });
+
+  it('never guesses: no token, out-of-vocabulary and audiobook formats stay null', () => {
+    expect(parseBookReleaseQuality('Andy Weir - The Martian (2011)')).toBeNull();
+    // fb2 records at import but sits outside the graded vocabulary (#45).
+    expect(parseBookReleaseQuality('Book [FB2]')).toBeNull();
+    expect(parseBookReleaseQuality('Book [DOCX]')).toBeNull();
+    // Audiobook formats grade with the audiobook work (M11) — never here.
+    expect(parseBookReleaseQuality('Book [M4B]')).toBeNull();
+  });
+
+  it('grades a year-bearing title — the year token is no obstacle', () => {
+    expect(
+      parseBookReleaseQuality('Andy Weir - The Martian (2011) 10th Anniversary [EPUB]'),
+    ).toEqual({
+      format: 'epub',
+      gradedFrom: 'filename',
+    });
   });
 });
