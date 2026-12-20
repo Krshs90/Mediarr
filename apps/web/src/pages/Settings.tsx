@@ -21,8 +21,8 @@ export default function Settings() {
   // every tab shows.
   const visibility = useQuery({ queryKey: ['module-visibility'], queryFn: api.moduleVisibility });
   // Which modules exist comes from the registry; which of them carry web
-  // settings is the web's call — a registered module without settings
-  // (games, until M15) gets no tab.
+  // settings is the web's call — a registered module without a settings
+  // entry gets no tab (games will need one when M15 registers it).
   const moduleTabs = (modules.data ?? [])
     .filter((mod) => hasModuleSettings(mod.id) && !visibility.data?.hidden.includes(mod.id))
     .map((mod) => ({ path: mod.id, label: mod.name }));
