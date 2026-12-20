@@ -104,11 +104,15 @@ jobs:
           # The tag push can race the merge commit's CI run: poll until
           # every check run on the tagged commit is complete (20-minute
           # ceiling, far beyond CI's runtime), then require green.
+          # Check runs created by THIS run also land on the tagged commit
+          # — the gate job's own is in_progress for the whole poll — so
+          # they are excluded by run id; counting them would deadlock the
+          # loop against itself and burn the 20-minute ceiling.
           runs=""
           pending=0
           for attempt in $(seq 1 40); do
             runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$tag_sha/check-runs" \
-              --jq '.check_runs[] | [.name, .status, (.conclusion // "-")] | @tsv')"
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "-"), .html_url] | @tsv' | { grep -v "/runs/$GITHUB_RUN_ID/job/" || true; })"
             pending="$(printf '%s\n' "$runs" | awk -F'\t' '$2 != "completed"' | grep -c . || true)"
             if [ "$pending" -eq 0 ]; then
               break
