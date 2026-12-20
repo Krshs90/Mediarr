@@ -43,6 +43,14 @@ import type { MusicAlbumRow, MusicArtistRow, MusicImportStore } from './store.js
  * diverge from container names on real libraries ("Crash Love" vs
  * "Crash Love (Japanese Edition)", case variants). Links are
  * set-when-null; the FK's set-null clears them when items go away.
+ *
+ * MBID backfill (issue #173): the same container pass reads the
+ * containers' provider ids and backfills music_artists.artist_mbid /
+ * music_albums.release_group_id when null — in real libraries the ids
+ * live on the containers, never on the audio items. Set-when-null (a
+ * user-confirmed or already-matched id is never overwritten), one
+ * provider key per column, and a container id another row already holds
+ * is skipped rather than written into the unique artist_mbid index.
  */
 
 export type MusicUnparsedReason =
@@ -62,6 +70,10 @@ export interface MusicImportSummary {
   artistsLinked: number;
   /** Albums newly linked to their synced container item (issue #172). */
   albumsLinked: number;
+  /** Artists whose null artist_mbid was backfilled from their container (issue #173). */
+  artistsMbidBackfilled: number;
+  /** Albums whose null release_group_id was backfilled from their container (issue #173). */
+  albumsMbidBackfilled: number;
   /** Tracks written (upserted — re-imports refresh, never duplicate). */
   tracksWritten: number;
   /** Written tracks whose file extension graded a quality (issue #41). */
@@ -83,6 +95,21 @@ export interface MusicImportSummary {
  */
 const ARTIST_MBID_KEYS = ['MusicBrainzAlbumArtistId'] as const;
 const ALBUM_MBID_KEYS = ['MusicBrainzReleaseGroupId', 'MusicBrainzAlbumId'] as const;
+
+/**
+ * Provider-id keys on the CONTAINER items (issue #173), verified against
+ * the live Jellyfin 12.4 stack 2026-12-20: artist containers carry
+ * `MusicBrainzArtist`, album containers `MusicBrainzReleaseGroup` (the
+ * AudioDb keys they also carry have no column to land in). Jellyfin 12.x
+ * reports these WITHOUT the `Id` suffix the audio-side constants above
+ * use — moot for attribution (audio items in the tracked libraries carry
+ * no provider ids at all), flagged as a follow-up if that ever changes.
+ * One key per column on purpose: `MusicBrainzAlbum` (the release-level
+ * id) is a different MBID entity and is never guessed into
+ * release_group_id.
+ */
+const ARTIST_CONTAINER_MBID_KEYS = ['MusicBrainzArtist'] as const;
+const ALBUM_CONTAINER_MBID_KEYS = ['MusicBrainzReleaseGroup'] as const;
 
 /**
  * The container whose folder path is the track file's deepest directory
@@ -125,10 +152,9 @@ function asString(value: unknown): string | null {
 }
 
 function providerMbid(
-  details: Record<string, unknown>,
+  providerIds: unknown,
   keys: ReadonlyArray<string>,
 ): string | null {
-  const providerIds = details.providerIds;
   if (typeof providerIds !== 'object' || providerIds === null) {
     return null;
   }
@@ -167,15 +193,20 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   let albumsMatched = 0;
   let artistsLinked = 0;
   let albumsLinked = 0;
+  let artistsMbidBackfilled = 0;
+  let albumsMbidBackfilled = 0;
   let tracksWritten = 0;
   let tracksGraded = 0;
   let albumsYearFromPath = 0;
   let attributed = 0;
   const unparsed: MusicImportSummary['unparsed'] = [];
-  // One link attempt per row per run: the set-when-null store turns repeat
-  // imports into no-ops, and the counters only count links THIS run wrote.
+  // One link/backfill attempt per row per run: the set-when-null store
+  // turns repeat imports into no-ops, and the counters only count what
+  // THIS run wrote.
   const artistLinkAttempted = new Set<string>();
   const albumLinkAttempted = new Set<string>();
+  const artistMbidAttempted = new Set<string>();
+  const albumMbidAttempted = new Set<string>();
 
   // Lookahead caches keep re-imports of the same artist/album to one query;
   // they are updated after a create so later items with the same identity
@@ -210,7 +241,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // Artist: provider MBID first, exact name second, create as last
     // resort. A provider id without any recoverable name can't create a
     // row (name is not-null) — it reports `no_artist` instead of guessing.
-    const artistMbid = providerMbid(details, ARTIST_MBID_KEYS);
+    const artistMbid = providerMbid(details.providerIds, ARTIST_MBID_KEYS);
     const artistName = parsed.artist;
     let artist: MusicArtistRow | null = null;
     if (artistMbid !== null) {
@@ -243,7 +274,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // Album: provider release-group MBID first, then exact (artist, title);
     // editions share artist+title, so a surviving tie is `ambiguous_title`
     // with the known year breaking it — matching is never a coin flip.
-    const releaseGroupId = providerMbid(details, ALBUM_MBID_KEYS);
+    const releaseGroupId = providerMbid(details.providerIds, ALBUM_MBID_KEYS);
     const albumTitle = parsed.album;
     let album: MusicAlbumRow | null = null;
     let titleCandidates: MusicAlbumRow[] = [];
@@ -307,22 +338,67 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // vocabulary; an unparseable extension stays null — never guessed.
     const quality = parseMusicQuality(filePath);
 
-    // Container linking (issue #172): the deepest folder prefix of the
-    // track file IS its album container; the same path also prefixes the
-    // artist's container. Linked regardless of the item having an image —
-    // the artwork DTO only emits URLs for items that carry one.
+    // Container pass (issues #172 + #173): the deepest folder prefix of
+    // the track file IS its album container; the same path also prefixes
+    // the artist's container. Linked regardless of the item having an
+    // image — the artwork DTO only emits URLs for items that carry one.
+    // The MBID backfill is deliberately INDEPENDENT of the link write:
+    // rows #172 linked in an earlier import still get their null MBIDs
+    // filled here.
     const albumContainer = longestPathContainer(filePath, albumContainers);
-    if (albumContainer !== null && !albumLinkAttempted.has(album.id)) {
-      albumLinkAttempted.add(album.id);
-      if (await store.linkAlbumMediaItem(album.id, albumContainer.id)) {
-        albumsLinked += 1;
+    if (albumContainer !== null) {
+      if (!albumLinkAttempted.has(album.id)) {
+        albumLinkAttempted.add(album.id);
+        if (await store.linkAlbumMediaItem(album.id, albumContainer.id)) {
+          albumsLinked += 1;
+        }
+      }
+      if (!albumMbidAttempted.has(album.id)) {
+        albumMbidAttempted.add(album.id);
+        const containerReleaseGroupId = providerMbid(
+          albumContainer.providerIds,
+          ALBUM_CONTAINER_MBID_KEYS,
+        );
+        if (
+          containerReleaseGroupId !== null &&
+          (await store.backfillAlbumReleaseGroupId(album.id, containerReleaseGroupId))
+        ) {
+          albumsMbidBackfilled += 1;
+        }
       }
     }
     const artistContainer = longestPathContainer(filePath, artistContainers);
-    if (artistContainer !== null && !artistLinkAttempted.has(artist.id)) {
-      artistLinkAttempted.add(artist.id);
-      if (await store.linkArtistMediaItem(artist.id, artistContainer.id)) {
-        artistsLinked += 1;
+    if (artistContainer !== null) {
+      if (!artistLinkAttempted.has(artist.id)) {
+        artistLinkAttempted.add(artist.id);
+        if (await store.linkArtistMediaItem(artist.id, artistContainer.id)) {
+          artistsLinked += 1;
+        }
+      }
+      if (!artistMbidAttempted.has(artist.id)) {
+        artistMbidAttempted.add(artist.id);
+        const containerArtistMbid = providerMbid(
+          artistContainer.providerIds,
+          ARTIST_CONTAINER_MBID_KEYS,
+        );
+        if (containerArtistMbid !== null) {
+          if (!artistByMbid.has(containerArtistMbid)) {
+            artistByMbid.set(
+              containerArtistMbid,
+              await store.findArtistByMbid(containerArtistMbid),
+            );
+          }
+          const holder = artistByMbid.get(containerArtistMbid) ?? null;
+          // artist_mbid is UNIQUE: an id another row already holds is not
+          // ours to write — skipping keeps the index intact instead of
+          // crashing the run (never guess, never collide).
+          if (holder === null || holder.id === artist.id) {
+            if (await store.backfillArtistMbid(artist.id, containerArtistMbid)) {
+              artistsMbidBackfilled += 1;
+              artistByMbid.set(containerArtistMbid, artist);
+            }
+          }
+        }
       }
     }
 
@@ -351,6 +427,8 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     albumsMatched,
     artistsLinked,
     albumsLinked,
+    artistsMbidBackfilled,
+    albumsMbidBackfilled,
     tracksWritten,
     tracksGraded,
     albumsYearFromPath,

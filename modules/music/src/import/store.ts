@@ -29,6 +29,12 @@ export interface MusicContainerItemRow {
   contentType: 'musicartist' | 'musicalbum';
   /** Walker-reported folder path; null when the server reports none. */
   filePath: string | null;
+  /**
+   * Walker-reported provider ids (issue #173's backfill source — real
+   * libraries carry the MusicBrainz ids HERE, never on the audio items);
+   * null when the item reports none.
+   */
+  providerIds: Record<string, unknown> | null;
 }
 
 export interface MusicArtistRow {
@@ -62,7 +68,8 @@ export interface MusicImportStore {
   listMusicAudioItems(): Promise<MusicImportItemRow[]>;
   /**
    * Every artist/album container item under the same libraries (issue
-   * #172) — the artwork/media-item link targets the import engine reads.
+   * #172) — the artwork/media-item link targets the import engine reads,
+   * and the MBID backfill (#173) reads their provider ids from.
    */
   listMusicContainerItems(): Promise<MusicContainerItemRow[]>;
   /**
@@ -72,6 +79,15 @@ export interface MusicImportStore {
   linkArtistMediaItem(artistId: string, mediaItemId: string): Promise<boolean>;
   /** Set-when-null album link; resolves true when THIS call wrote it. */
   linkAlbumMediaItem(albumId: string, mediaItemId: string): Promise<boolean>;
+  /**
+   * Backfills an artist's MusicBrainz id from its synced container item's
+   * provider ids (issue #173), only when null — an already-matched or
+   * user-confirmed id is never overwritten; resolves true when THIS call
+   * wrote the id.
+   */
+  backfillArtistMbid(artistId: string, artistMbid: string): Promise<boolean>;
+  /** Set-when-null release-group backfill (issue #173); same contract. */
+  backfillAlbumReleaseGroupId(albumId: string, releaseGroupId: string): Promise<boolean>;
   findArtistByMbid(artistMbid: string): Promise<MusicArtistRow | null>;
   findArtistByName(name: string): Promise<MusicArtistRow | null>;
   createArtist(row: { name: string; artistMbid: string | null }): Promise<MusicArtistRow>;
@@ -138,10 +154,15 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
       return rows.map((row) => {
         const details = (row.details ?? null) as Record<string, unknown> | null;
         const rawPath = details === null ? null : details.filePath;
+        const rawIds = details === null ? null : details.providerIds;
         return {
           id: row.id,
           contentType: row.contentType as 'musicartist' | 'musicalbum',
           filePath: typeof rawPath === 'string' && rawPath.length > 0 ? rawPath : null,
+          providerIds:
+            typeof rawIds === 'object' && rawIds !== null
+              ? (rawIds as Record<string, unknown>)
+              : null,
         };
       });
     },
@@ -162,6 +183,31 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
         .update(schema.musicAlbums)
         .set({ mediaItemId })
         .where(and(eq(schema.musicAlbums.id, albumId), isNull(schema.musicAlbums.mediaItemId)))
+        .returning({ id: schema.musicAlbums.id });
+      return updated.length > 0;
+    },
+
+    async backfillArtistMbid(artistId, artistMbid) {
+      const updated = await db
+        .update(schema.musicArtists)
+        .set({ artistMbid })
+        .where(
+          and(eq(schema.musicArtists.id, artistId), isNull(schema.musicArtists.artistMbid)),
+        )
+        .returning({ id: schema.musicArtists.id });
+      return updated.length > 0;
+    },
+
+    async backfillAlbumReleaseGroupId(albumId, releaseGroupId) {
+      const updated = await db
+        .update(schema.musicAlbums)
+        .set({ releaseGroupId })
+        .where(
+          and(
+            eq(schema.musicAlbums.id, albumId),
+            isNull(schema.musicAlbums.releaseGroupId),
+          ),
+        )
         .returning({ id: schema.musicAlbums.id });
       return updated.length > 0;
     },
