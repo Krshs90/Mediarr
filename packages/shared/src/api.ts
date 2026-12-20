@@ -1157,7 +1157,8 @@ export type IndexerDto = z.infer<typeof INDEXER_DTO>;
 /**
  * Indexer create/edit request. The base URL must be a plain http(s) URL
  * without userinfo, query or fragment (the protocol clients append the api
- * path). On create `apiKey` is required; on edit, omitting it keeps the
+ * path). `apiKey` is optional: public indexers that authenticate nothing
+ * are stored and queried keyless (#238); on edit, omitting it keeps the
  * stored key. PUT is a full replace: omitted categories/enabled fall back
  * to their defaults ([] / true).
  */

@@ -57,7 +57,7 @@ async function runOne(
   row: IndexerRow,
   mapped: number[],
   request: IndexerSearchInput,
-  credentialKey: string,
+  credentialKey: string | undefined,
   fetchImpl: HttpFetch,
 ): Promise<Outcome> {
   const categories = effectiveCategories(row, mapped);
@@ -65,14 +65,22 @@ async function runOne(
     return { kind: 'skip' };
   }
   try {
+    // The key travels to the indexer as a query parameter; plaintext
+    // exists only for the duration of the request. Public indexers (#238)
+    // store no key and are queried anonymously — search() has already
+    // refused the fan-out when a stored key exists without the credential
+    // key, and decrypting per row keeps one tampered ciphertext from
+    // sinking the whole search.
+    const apiKey =
+      row.apiKey !== null && credentialKey !== undefined
+        ? decryptSecret(credentialKey, row.apiKey)
+        : undefined;
     const releases =
       row.protocol === 'torznab'
         ? await searchTorznab(
             {
               baseUrl: row.baseUrl,
-              // The key travels to the indexer as a query parameter;
-              // plaintext exists only for the duration of the request.
-              apiKey: decryptSecret(credentialKey, row.apiKey),
+              apiKey,
               categories,
               query: request.query,
               limit: request.limit,
@@ -82,7 +90,7 @@ async function runOne(
         : await searchNewznab(
             {
               baseUrl: row.baseUrl,
-              apiKey: decryptSecret(credentialKey, row.apiKey),
+              apiKey,
               categories,
               query: request.query,
               limit: request.limit,
@@ -108,10 +116,13 @@ export function createIndexerSearchService(deps: IndexerSearchServiceDeps): Inde
         throw new IndexerError(400, 'unsupported_media_type');
       }
       const credentialKey = deps.credentialKey;
-      if (!credentialKey) {
+      const rows = (await deps.store.list()).filter((row) => row.enabled);
+      // The credential key exists to decrypt stored keys. A fleet of public
+      // (keyless) indexers (#238) needs none; when any indexer stores a
+      // key, a missing credential key is the same global 503 as before (#78).
+      if (!credentialKey && rows.some((row) => row.apiKey !== null)) {
         throw new IndexerError(503, 'credential_key_required');
       }
-      const rows = (await deps.store.list()).filter((row) => row.enabled);
       // Fan out in parallel, merge in store order: dedupe must not depend
       // on which indexer happens to answer first.
       const outcomes = await Promise.all(

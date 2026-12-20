@@ -123,6 +123,7 @@ describe('indexer service (issue #76)', () => {
 
     const [row] = await store.list();
     if (!row) throw new Error('expected the created row');
+    if (row.apiKey === null) throw new Error('expected a stored key');
     expect(row.apiKey).not.toContain(SECRET);
     expect(row.apiKey.split('.')).toHaveLength(3);
     expect(decryptSecret(TEST_KEY, row.apiKey)).toBe(SECRET);
@@ -139,13 +140,33 @@ describe('indexer service (issue #76)', () => {
     await expectIndexerError(noKey.update(dto.id, BASE_REQUEST), 503, 'credential_key_required');
   });
 
-  it('requires an API key on create', async () => {
+  it('creates a public indexer without an API key or a credential key', async () => {
     const store = createFakeStore();
-    await expectIndexerError(
-      createService(store).create({ ...BASE_REQUEST, apiKey: undefined }),
-      400,
-      'api_key_required',
-    );
+    // Built without a credentialKey on purpose: a public indexer (#238)
+    // stores no key, so encryption is never needed.
+    const noKey = createIndexerService({ store });
+    const dto = await noKey.create({ ...BASE_REQUEST, apiKey: undefined });
+    expect(dto.name).toBe('NZBGeek');
+
+    const [row] = await store.list();
+    if (!row) throw new Error('expected the created row');
+    expect(row.apiKey).toBeNull();
+  });
+
+  it('keeps a public indexer keyless across an update without a credential key', async () => {
+    const store = createFakeStore();
+    const noKey = createIndexerService({ store });
+    const dto = await noKey.create({ ...BASE_REQUEST, apiKey: undefined });
+    const updated = await noKey.update(dto.id, {
+      ...BASE_REQUEST,
+      name: 'Renamed',
+      apiKey: undefined,
+    });
+    expect(updated.name).toBe('Renamed');
+
+    const [row] = await store.list();
+    if (!row) throw new Error('expected the stored row');
+    expect(row.apiKey).toBeNull();
   });
 
   it('rejects duplicate names with 409 name_conflict', async () => {
@@ -183,6 +204,7 @@ describe('indexer service (issue #76)', () => {
 
     const [row] = await store.list();
     if (!row) throw new Error('expected the stored row');
+    if (row.apiKey === null) throw new Error('expected a stored key');
     expect(decryptSecret(TEST_KEY, row.apiKey)).toBe(SECRET);
   });
 
@@ -194,6 +216,7 @@ describe('indexer service (issue #76)', () => {
 
     const [row] = await store.list();
     if (!row) throw new Error('expected the stored row');
+    if (row.apiKey === null) throw new Error('expected a stored key');
     expect(decryptSecret(TEST_KEY, row.apiKey)).toBe('rotated-key');
   });
 
@@ -361,8 +384,33 @@ describe('indexer health test (issue #79)', () => {
     expect(parsed.searchParams.get('apikey')).toBe(SECRET);
   });
 
-  it('404s unknown ids and 503s without a credential key', async () => {
-    const store = createFakeStore([seedWithKey()]);
+  it('probes a public indexer anonymously, without a credential key', async () => {
+    const captured: string[] = [];
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      // No credentialKey on purpose: a keyless probe needs none (#238).
+      fetchImpl: async (url) => {
+        captured.push(url);
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+          text: async () => EMPTY_FEED,
+        };
+      },
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: true, name: 'probe-target' });
+
+    const [url] = captured;
+    if (!url) throw new Error('expected the probe to fetch');
+    expect(new URL(url).searchParams.has('apikey')).toBe(false);
+  });
+
+  it('404s unknown ids and 503s a keyed probe without a credential key', async () => {
+    const seeded = seedWithKey();
+    const store = createFakeStore([seeded]);
     const service = createIndexerService({
       store,
       credentialKey: TEST_KEY,
@@ -370,8 +418,11 @@ describe('indexer health test (issue #79)', () => {
     });
     await expectIndexerError(service.test('missing-id'), 404, 'not_found');
 
+    // The row lookup precedes the credential check: an unknown id is a 404
+    // even without a key, while a stored key still needs CREDENTIAL_KEY.
     const noKey = createIndexerService({ store });
-    await expectIndexerError(noKey.test('missing-id'), 503, 'credential_key_required');
+    await expectIndexerError(noKey.test('missing-id'), 404, 'not_found');
+    await expectIndexerError(noKey.test(seeded.id), 503, 'credential_key_required');
   });
 
   it('clears the stored health when an update changes the configuration', async () => {

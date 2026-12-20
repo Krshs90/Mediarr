@@ -111,17 +111,19 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
     },
 
     async create(request) {
-      const key = requireCredentialKey();
-      if (request.apiKey === undefined) {
-        throw new IndexerError(400, 'api_key_required');
-      }
       const baseUrl = normalizeIndexerUrl(request.baseUrl);
       await assertNameAvailable(request.name, null);
+      // Public indexers authenticate nothing and store no key (#238); the
+      // credential key is only needed when a key is actually supplied.
+      const apiKey =
+        request.apiKey === undefined
+          ? null
+          : encryptSecret(requireCredentialKey(), request.apiKey);
       const row = await deps.store.insert({
         name: request.name,
         protocol: request.protocol,
         baseUrl,
-        apiKey: encryptSecret(key, request.apiKey),
+        apiKey,
         categories: request.categories,
         enabled: request.enabled,
       });
@@ -129,7 +131,6 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
     },
 
     async update(id, request) {
-      const key = requireCredentialKey();
       const existing = await deps.store.getById(id);
       if (!existing) {
         throw new IndexerError(404, 'not_found');
@@ -137,10 +138,13 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       const baseUrl = normalizeIndexerUrl(request.baseUrl);
       // Keeping this indexer's own name is not a conflict with itself.
       await assertNameAvailable(request.name, id);
-      // Omitting apiKey keeps the stored ciphertext — the same posture as
-      // the media-server credential on edit.
+      // Omitting apiKey keeps the stored ciphertext — null (a public
+      // indexer, #238) stays null; the same posture as the media-server
+      // credential on edit.
       const apiKey =
-        request.apiKey === undefined ? existing.apiKey : encryptSecret(key, request.apiKey);
+        request.apiKey === undefined
+          ? existing.apiKey
+          : encryptSecret(requireCredentialKey(), request.apiKey);
       const row = await deps.store.update(id, {
         name: request.name,
         protocol: request.protocol,
@@ -167,12 +171,14 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
     },
 
     async test(id) {
-      const key = requireCredentialKey();
       const row = await deps.store.getById(id);
       if (!row) {
         throw new IndexerError(404, 'not_found');
       }
-      const apiKey = decryptSecret(key, row.apiKey);
+      // A public indexer (#238) is probed anonymously; a stored key still
+      // needs the credential key (503 when it's missing).
+      const apiKey =
+        row.apiKey === null ? undefined : decryptSecret(requireCredentialKey(), row.apiKey);
       let result: IndexerTestResult;
       try {
         const search = row.protocol === 'torznab' ? searchTorznab : searchNewznab;

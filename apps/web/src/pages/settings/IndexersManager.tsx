@@ -211,17 +211,14 @@ function IndexerForm({
       initial ? api.updateIndexer(initial.id, body) : api.createIndexer(body),
   });
 
-  // An omitted API key is rejected on create; on edit it keeps the stored one.
+  // A blank API key creates a public (keyless) indexer; on edit it keeps
+  // the stored one.
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
     const parsed = parseIndexerCategories(categoriesInput);
     if (!parsed.ok) {
       setError('Category ids must be positive integers, separated by commas.');
-      return;
-    }
-    if (initial === null && apiKey === '') {
-      setError('An API key is required.');
       return;
     }
     const request: IndexerRequest = { name, protocol, baseUrl, categories: parsed.categories, enabled };
@@ -293,14 +290,16 @@ function IndexerForm({
 
       <div>
         <label htmlFor="indexer-api-key" className={labelClass}>
-          API key {initial !== null ? '(leave blank to keep the stored one)' : ''}
+          API key{' '}
+          {initial !== null
+            ? '(leave blank to keep the stored one)'
+            : '(optional — public indexers need none)'}
         </label>
         <input
           id="indexer-api-key"
           value={apiKey}
           onChange={(event) => setApiKey(event.target.value)}
           autoComplete="off"
-          required={initial === null}
           className={inputClass}
         />
       </div>

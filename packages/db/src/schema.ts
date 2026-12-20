@@ -525,7 +525,8 @@ export const bookEditions = pgTable(
 
 // Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
 // service (#78). The API key is AES-256-GCM ciphertext (see
-// apps/server/src/lib/crypto.ts); `categories` is a jsonb array of
+// apps/server/src/lib/crypto.ts), null for public indexers that
+// authenticate nothing (#238); `categories` is a jsonb array of
 // Torznab/Newznab category ids — the db package doesn't depend on shared,
 // so the service layer enforces the shape (same as quality_profiles).
 export const indexers = pgTable(
@@ -535,7 +536,7 @@ export const indexers = pgTable(
     name: text('name').notNull(),
     protocol: indexerProtocolEnum('protocol').notNull(),
     baseUrl: text('base_url').notNull(),
-    apiKey: text('api_key').notNull(),
+    apiKey: text('api_key'),
     categories: jsonb('categories').notNull(),
     enabled: boolean('enabled').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

@@ -34,8 +34,9 @@ export interface IndexerSearchRequest {
   /** Normalized indexer base URL (normalizeIndexerUrl in service.ts). */
   baseUrl: string;
   /** Decrypted API key — the search service (#78) decrypts it; the client
-   * never sees ciphertext. */
-  apiKey: string;
+   * never sees ciphertext. Absent for public indexers that authenticate
+   * nothing (#238); no apikey parameter is then sent. */
+  apiKey?: string;
   /** Configured category ids, sent as the comma-joined `cat` parameter. */
   categories: number[];
   /** Raw search query; URL-encoded by the client. */
@@ -106,8 +107,10 @@ function buildSearchUrl(request: IndexerSearchRequest): string {
   const params = new URLSearchParams({
     t: 'search',
     q: request.query,
-    apikey: request.apiKey,
   });
+  if (request.apiKey !== undefined) {
+    params.set('apikey', request.apiKey);
+  }
   if (request.categories.length > 0) {
     params.set('cat', request.categories.join(','));
   }

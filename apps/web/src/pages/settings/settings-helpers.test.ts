@@ -358,7 +358,6 @@ describe('quality allow-list editing helpers (issue #112)', () => {
 
 describe('indexer helpers (issue #80)', () => {
   it('indexerErrorText maps the static API codes', () => {
-    expect(indexerErrorText(apiError(400, 'api_key_required'))).toContain('API key is required');
     expect(indexerErrorText(apiError(409, 'name_conflict'))).toBe(
       'Another indexer already uses that name.',
     );

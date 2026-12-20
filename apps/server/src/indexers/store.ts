@@ -15,8 +15,9 @@ export interface IndexerRow {
   name: string;
   protocol: IndexerProtocol;
   baseUrl: string;
-  /** AES-256-GCM ciphertext (base64.iv.base64.tag.base64.data), never plaintext. */
-  apiKey: string;
+  /** AES-256-GCM ciphertext (base64.iv.base64.tag.base64.data), never plaintext;
+   * null for public indexers that authenticate nothing (#238). */
+  apiKey: string | null;
   /** jsonb array of Torznab/Newznab category ids; written only from validated input. */
   categories: unknown;
   enabled: boolean;
@@ -33,7 +34,7 @@ export interface IndexerStore {
     name: string;
     protocol: IndexerProtocol;
     baseUrl: string;
-    apiKey: string;
+    apiKey: string | null;
     categories: number[];
     enabled: boolean;
   }): Promise<IndexerRow>;
@@ -43,7 +44,7 @@ export interface IndexerStore {
       name?: string;
       protocol?: IndexerProtocol;
       baseUrl?: string;
-      apiKey?: string;
+      apiKey?: string | null;
       categories?: number[];
       enabled?: boolean;
     },
