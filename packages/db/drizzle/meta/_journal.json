@@ -197,6 +197,13 @@
       "when": 1797743402153,
       "tag": "0027_groovy_johnny_blaze",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797808896232,
+      "tag": "0028_lucky_valeria_richards",
+      "breakpoints": true
     }
   ]
 }

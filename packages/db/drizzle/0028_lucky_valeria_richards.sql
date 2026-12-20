@@ -1,0 +1,1 @@
+ALTER TABLE "indexers" ALTER COLUMN "api_key" DROP NOT NULL;

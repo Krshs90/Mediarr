@@ -192,11 +192,13 @@ describe('indexer config routes (issue #76)', () => {
     }
   });
 
-  it('requires an API key on create with 400 api_key_required', async () => {
+  it('creates a public indexer without an API key with 201', async () => {
     const url = await mount(createFakeStore());
     const res = await postIndexer(url, { ...BASE_REQUEST, apiKey: undefined });
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({ error: 'api_key_required' });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body).toMatchObject({ name: 'NZBGeek' });
+    expect(JSON.stringify(body)).not.toContain('apiKey');
   });
 
   it('answers 409 name_conflict on duplicate names', async () => {

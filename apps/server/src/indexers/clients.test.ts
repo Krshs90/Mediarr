@@ -132,6 +132,19 @@ describe('torznab client (issue #77)', () => {
     expect(url.searchParams.get('extended')).toBe('1');
   });
 
+  it('omits the apikey parameter for a public indexer', async () => {
+    const captured: string[] = [];
+    await searchTorznab(
+      { ...BASE_REQUEST, apiKey: undefined },
+      fakeFetch({ body: fixture('torznab-empty.xml') }, captured),
+    );
+    const [raw] = captured;
+    if (!raw) throw new Error('expected the client to fetch');
+    // Public indexers authenticate nothing (#238): the request carries no
+    // apikey parameter at all.
+    expect(new URL(raw).searchParams.has('apikey')).toBe(false);
+  });
+
   it('does not double the /api path on Jackett-style bases', async () => {
     const captured: string[] = [];
     await searchTorznab(

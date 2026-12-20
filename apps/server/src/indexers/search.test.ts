@@ -193,6 +193,34 @@ describe('indexer search service (issue #78)', () => {
     expect(captured[0]).toContain('one.example.org');
   });
 
+  it('queries public (keyless) indexers without a credential key', async () => {
+    const captured: string[] = [];
+    const publicOne = seedRow({
+      name: 'public',
+      baseUrl: 'https://public.example.org',
+      apiKey: null,
+    });
+    const service = createIndexerSearchService({
+      // No credentialKey on purpose: a keyless fan-out needs none (#238).
+      store: createFakeStore([publicOne]),
+      fetchImpl: routedFetch(
+        [
+          {
+            baseUrl: 'https://public.example.org',
+            body: feed([{ title: 'P', guid: 'g-p', url: 'https://public.example/p.torrent' }]),
+          },
+        ],
+        captured,
+      ),
+    });
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    expect(response.results.map((release) => release.title)).toEqual(['P']);
+    expect(response.errors).toEqual([]);
+    const [url] = captured;
+    if (!url) throw new Error('expected the service to fetch');
+    expect(new URL(url).searchParams.has('apikey')).toBe(false);
+  });
+
   it('intersects configured categories and skips non-overlapping indexers', async () => {
     const captured: string[] = [];
     const partial = seedRow({ name: 'partial', categories: [5040, 5070] });

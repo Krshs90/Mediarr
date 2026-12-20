@@ -193,8 +193,6 @@ export function indexerErrorText(error: unknown): string {
   if (error instanceof ApiError) {
     const code = (error.body as { error?: string } | null)?.error;
     switch (code) {
-      case 'api_key_required':
-        return 'An API key is required — Torznab and Newznab indexers authenticate every request.';
       case 'name_conflict':
         return 'Another indexer already uses that name.';
       case 'credential_key_required':
