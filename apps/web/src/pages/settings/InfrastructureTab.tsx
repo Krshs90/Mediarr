@@ -4,6 +4,7 @@
 import { useAuth } from '../../lib/auth';
 import { DownloadClientsManager } from './DownloadClientsManager';
 import { DownloadImportManager } from './DownloadImportManager';
+import { FlareSolverrSettings } from './FlareSolverrSettings';
 import { IndexersManager } from './IndexersManager';
 import { LibrariesManager } from './LibrariesManager';
 import { MediaServersManager } from './MediaServersManager';
@@ -48,6 +49,15 @@ export default function InfrastructureTab() {
           <IndexersManager />
         ) : (
           <p className="text-sm text-zinc-400">Only admins can manage indexers.</p>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+        <h2 className="mb-2 text-lg font-semibold">Cloudflare solver</h2>
+        {isAdmin ? (
+          <FlareSolverrSettings />
+        ) : (
+          <p className="text-sm text-zinc-400">Only admins can manage the solver.</p>
         )}
       </section>
 

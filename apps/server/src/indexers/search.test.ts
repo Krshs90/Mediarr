@@ -10,6 +10,7 @@ import {
   type IndexerSearchService,
 } from './search.js';
 import { IndexerError } from './service.js';
+import type { IndexerSolverSettingsStore } from './solver.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -72,7 +73,10 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
 interface FakeIndexer {
   baseUrl: string;
   body?: string;
+  /** A JSON body for routes whose consumer parses JSON (the solver, #245). */
+  jsonBody?: unknown;
   status?: number;
+  headers?: Record<string, string>;
   error?: Error;
 }
 
@@ -89,10 +93,21 @@ function routedFetch(indexers: FakeIndexer[], captured?: string[]): HttpFetch {
     }
     const status = target.status ?? 200;
     const body = target.body ?? '';
+    const headers = target.headers ?? {};
     return {
       status,
-      headers: { get: () => null },
-      json: async () => ({}),
+      headers: {
+        get: (name) => {
+          const lowered = name.toLowerCase();
+          for (const [key, value] of Object.entries(headers)) {
+            if (key === lowered) {
+              return value;
+            }
+          }
+          return null;
+        },
+      },
+      json: async () => target.jsonBody ?? {},
       text: async () => body,
     };
   };
@@ -119,13 +134,114 @@ async function expectSearchError(
 function createService(
   rows: IndexerRow[],
   fetchImpl: HttpFetch,
+  solverSettings?: IndexerSolverSettingsStore,
 ): IndexerSearchService {
   return createIndexerSearchService({
     store: createFakeStore(rows),
     credentialKey: TEST_KEY,
     fetchImpl,
+    solverSettings,
   });
 }
+
+describe('solver composition in the fan-out (#245)', () => {
+  const SOLVER_URL = 'http://solver.example.org:8191';
+  const RELEASE_ITEM = {
+    title: 'Abbott Elementary S01E01 1080p WEB-DD',
+    guid: 'hash-a1',
+    url: 'https://fixture.example/dl/a.torrent',
+  };
+
+  function solverSettingsStub(url: string | null): IndexerSolverSettingsStore {
+    return {
+      async getUrl() {
+        return url;
+      },
+      async setUrl() {
+        // Unused in fan-out tests.
+      },
+    };
+  }
+
+  /** The direct route answers with the Cloudflare challenge shape. */
+  function challenged(baseUrl: string): FakeIndexer {
+    return {
+      baseUrl,
+      status: 403,
+      headers: { 'cf-mitigated': 'challenge' },
+      body: '',
+    };
+  }
+
+  it('keeps a direct success direct — the solver is never called', async () => {
+    const captured: string[] = [];
+    const row = seedRow();
+    const service = createService(
+      [row],
+      routedFetch(
+        [
+          { baseUrl: row.baseUrl, body: feed([RELEASE_ITEM]) },
+          { baseUrl: SOLVER_URL, body: '' },
+        ],
+        captured,
+      ),
+      solverSettingsStub(SOLVER_URL),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.errors).toEqual([]);
+    expect(response.results).toHaveLength(1);
+    // Only the direct target was fetched.
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.startsWith(row.baseUrl)).toBe(true);
+  });
+
+  it('reports solver_unreachable when the solver is down behind a challenge', async () => {
+    const row = seedRow({ apiKey: null });
+    const service = createService(
+      [row],
+      routedFetch([
+        challenged(row.baseUrl),
+        { baseUrl: SOLVER_URL, error: new Error('connect ECONNREFUSED') },
+      ]),
+      solverSettingsStub(SOLVER_URL),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.results).toEqual([]);
+    // #240's lesson: the indexer is fine — the solver is the problem.
+    expect(response.errors).toEqual([{ indexerId: row.id, code: 'solver_unreachable' }]);
+  });
+
+  it('returns the releases the solver loaded', async () => {
+    const row = seedRow({ apiKey: null });
+    const service = createService(
+      [row],
+      routedFetch([
+        challenged(row.baseUrl),
+        {
+          baseUrl: SOLVER_URL,
+          jsonBody: {
+            status: 'ok',
+            message: '',
+            solution: { status: 200, response: feed([RELEASE_ITEM]) },
+          },
+        },
+      ]),
+      solverSettingsStub(SOLVER_URL),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.errors).toEqual([]);
+    expect(response.results).toEqual([expect.objectContaining({ title: RELEASE_ITEM.title })]);
+  });
+
+  it('keeps the wire codes when no solver is configured', async () => {
+    // The same challenge-shaped 403 without a solver setting stays the
+    // wire code's business (#240) — the feature is strictly additive.
+    const row = seedRow({ apiKey: null });
+    const service = createService([row], routedFetch([challenged(row.baseUrl)]));
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.errors).toEqual([{ indexerId: row.id, code: 'access_denied' }]);
+  });
+});
 
 describe('indexer search service (issue #78)', () => {
   it('fans out across enabled indexers and dedupes shared releases', async () => {

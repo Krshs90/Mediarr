@@ -189,6 +189,10 @@ export function indexerProbeMessageText(message: string | undefined): string {
       return 'The indexer answered with a page Mediarr could not parse.';
     case 'unknown_definition':
       return 'This indexer points at a site definition that is no longer built in — edit it and pick another.';
+    case 'solver_unreachable':
+      return 'The Cloudflare solver (FlareSolverr) could not be reached — check its URL under Infrastructure → Cloudflare solver.';
+    case 'solver_error':
+      return 'The Cloudflare solver (FlareSolverr) answered but could not load the page — check the solver logs.';
     case 'search_failed':
       return 'The health probe failed.';
     default:
@@ -209,6 +213,20 @@ export function indexerErrorText(error: unknown): string {
         return 'That indexer no longer exists.';
       case 'invalid_request':
         return 'Check the inputs — the base URL must be a plain http(s) address, and names are 1-100 characters.';
+      default:
+        return `Request failed (HTTP ${error.status}).`;
+    }
+  }
+  return 'Something went wrong.';
+}
+
+/** Maps the solver-settings API codes (M17 slice E, #245). */
+export function solverSettingsErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const code = (error.body as { error?: string } | null)?.error;
+    switch (code) {
+      case 'invalid_request':
+        return 'Check the solver URL — it must be a plain http(s) address without credentials or query parameters.';
       default:
         return `Request failed (HTTP ${error.status}).`;
     }

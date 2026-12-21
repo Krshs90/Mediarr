@@ -367,6 +367,7 @@ function IndexerForm({
             {definitions.map((definition) => (
               <option key={definition.id} value={definition.id}>
                 {definition.displayName}
+                {definition.needsSolver === true ? ' (Cloudflare-protected)' : ''}
               </option>
             ))}
           </select>
@@ -375,6 +376,13 @@ function IndexerForm({
             starts at the definition&apos;s default site — change it to point
             at a mirror.
           </p>
+          {activeDefinition?.needsSolver === true && (
+            <p className="mt-1 text-xs text-amber-400">
+              Cloudflare-protected site — when a solver is configured
+              (Infrastructure → Cloudflare solver), this definition&apos;s
+              requests go through FlareSolverr.
+            </p>
+          )}
         </div>
       )}
 

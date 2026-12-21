@@ -24,12 +24,23 @@ export function resolveScraperDefinition(
   return id === undefined ? undefined : SCRAPER_DEFINITIONS.get(id);
 }
 
+/**
+ * Whether the built-in definition declares its site Cloudflare-challenged
+ * (M17 slice E, #245). Only scraper definitions carry the flag; an unknown
+ * id needs no solver — the row's own failure codes say why it failed.
+ */
+export function definitionNeedsSolver(id: string | undefined): boolean {
+  return resolveScraperDefinition(id)?.needsSolver === true;
+}
+
 /** Every built-in definition as a settings-UI summary (#244). */
 export function listScraperDefinitions(): IndexerDefinitionDto[] {
-  return definitions.map(({ id, displayName, format, defaultBaseUrl }) => ({
+  return definitions.map(({ id, displayName, format, defaultBaseUrl, needsSolver }) => ({
     id,
     displayName,
     format,
     defaultBaseUrl,
+    // Omitted unless declared — needsSolver stays optional in the DTO (#245).
+    ...(needsSolver === true ? { needsSolver: true } : {}),
   }));
 }

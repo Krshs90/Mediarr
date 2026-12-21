@@ -1,0 +1,8 @@
+{
+  "status": "error",
+  "message": "Unable to load page https://scraper.example.org/search/abbott/all/ — the request timed out",
+  "exception": "org.flare_solverr.exceptions.MaxTimeoutReachedException",
+  "startTimestamp": 1766280000000,
+  "endTimestamp": 1766280030113,
+  "version": "3.4.2"
+}

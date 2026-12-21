@@ -52,6 +52,14 @@ export interface ScraperDefinition {
    */
   searchPath: string;
   format: 'html' | 'json';
+  /**
+   * The site is known to throw Cloudflare challenges at non-browser
+   * clients (M17 slice E, #245). When a FlareSolverr solver is configured,
+   * this definition's searches and probes go through the solver from the
+   * start; with no solver configured the definition behaves exactly as
+   * before. Real sites declare it as they are verified (slice F, #246).
+   */
+  needsSolver?: boolean;
   /** html: CSS selector matching a result row within each fetched page. */
   rowsSelector?: string;
   /** json: dot path to the items array; omitted = the parsed body IS the array. */

@@ -27,6 +27,7 @@ import type {
   IndexerDto,
   IndexerRequest,
   IndexerSearchResponse,
+  IndexerSolverDto,
   IndexerTestResult,
   LoginRequest,
   MediaLibraryDto,
@@ -190,6 +191,15 @@ export const api = {
   // The probe result is persisted server-side as the row's health.
   testIndexer: (id: string) =>
     request<IndexerTestResult>(`/api/v1/indexers/${id}/test`, { method: 'POST' }),
+  // FlareSolverr solver settings (M17 slice E, #245): the optional
+  // challenge-solving container for Cloudflare-protected indexers. A null
+  // url disables the solver; every request then stays direct.
+  indexerSolver: () => request<IndexerSolverDto>('/api/v1/indexers/solver'),
+  updateIndexerSolver: (url: string | null) =>
+    request<IndexerSolverDto>('/api/v1/indexers/solver', {
+      method: 'PUT',
+      body: JSON.stringify({ url }),
+    }),
   // Download-client management (M10, issue #33): admin-only torrent-client
   // configuration. Passwords are write-only — the DTO never carries one, and
   // an update that omits the pair keeps the stored credential. Probe results
