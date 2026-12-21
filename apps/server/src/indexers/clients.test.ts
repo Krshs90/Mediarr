@@ -217,6 +217,20 @@ describe('protocol errors (issue #77)', () => {
     );
   });
 
+  it('maps 401/403 on a keyless indexer to access_denied', async () => {
+    // #240: a public indexer has no key to reject — the 401/403 means it
+    // refuses anonymous requests, not that a stored credential is wrong.
+    const keyless: IndexerSearchRequest = { ...BASE_REQUEST, apiKey: undefined };
+    await expectClientError(
+      searchTorznab(keyless, fakeFetch({ status: 401 })),
+      'access_denied',
+    );
+    await expectClientError(
+      searchNewznab(keyless, fakeFetch({ status: 403 })),
+      'access_denied',
+    );
+  });
+
   it('maps malformed feeds to malformed_feed', async () => {
     // An HTML error page served with a 200 — no <rss> root to find.
     await expectClientError(

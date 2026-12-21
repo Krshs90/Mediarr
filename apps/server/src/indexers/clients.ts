@@ -19,7 +19,8 @@ import {
 } from '../media-servers/clients.js';
 
 /**
- * Static reason codes: invalid_api_key (401/403), rate_limited (429),
+ * Static reason codes: invalid_api_key (401/403 on a keyed indexer),
+ * access_denied (401/403 on a keyless indexer — #240), rate_limited (429),
  * malformed_feed (unparseable RSS, missing channel, unreadable body),
  * timeout, unreachable, unexpected_status_<n>.
  */
@@ -123,7 +124,11 @@ function buildSearchUrl(request: IndexerSearchRequest): string {
   return `${apiUrl(request.baseUrl)}?${params.toString()}`;
 }
 
-async function fetchFeed(url: string, fetchImpl: HttpFetch): Promise<string> {
+async function fetchFeed(
+  url: string,
+  fetchImpl: HttpFetch,
+  hasKey: boolean,
+): Promise<string> {
   let res;
   try {
     res = await fetchImpl(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
@@ -131,7 +136,10 @@ async function fetchFeed(url: string, fetchImpl: HttpFetch): Promise<string> {
     throw new IndexerClientError(classifyFetchError(error).message ?? 'unreachable');
   }
   if (res.status === 401 || res.status === 403) {
-    throw new IndexerClientError('invalid_api_key');
+    // A keyed indexer that rejects here has an invalid key; a keyless one
+    // (#238) has no key to be invalid — it simply refuses anonymous
+    // requests (#240): bot protection, geo block, or a missing key.
+    throw new IndexerClientError(hasKey ? 'invalid_api_key' : 'access_denied');
   }
   if (res.status === 429) {
     throw new IndexerClientError('rate_limited');
@@ -234,7 +242,9 @@ async function search(
   request: IndexerSearchRequest,
   fetchImpl: HttpFetch,
 ): Promise<IndexerRelease[]> {
-  const releases = parseFeed(await fetchFeed(buildSearchUrl(request), fetchImpl));
+  const releases = parseFeed(
+    await fetchFeed(buildSearchUrl(request), fetchImpl, request.apiKey !== undefined),
+  );
   // The limit param is advisory — not every implementation honors it —
   // so the cap is also applied client-side.
   return request.limit === undefined ? releases : releases.slice(0, request.limit);

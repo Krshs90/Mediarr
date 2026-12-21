@@ -275,6 +275,22 @@ describe('indexer search service (issue #78)', () => {
     ]);
   });
 
+  it('reports access_denied for a keyless indexer that rejects', async () => {
+    const keyless = seedRow({
+      name: 'keyless',
+      baseUrl: 'https://keyless.example.org',
+      apiKey: null,
+    });
+    const service = createService(
+      [keyless],
+      routedFetch([{ baseUrl: 'https://keyless.example.org', status: 401 }]),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    // #240: a keyless rejection is not an invalid key — its own static code.
+    expect(response.results).toEqual([]);
+    expect(response.errors).toEqual([{ indexerId: keyless.id, code: 'access_denied' }]);
+  });
+
   it('caps merged results at the requested limit', async () => {
     const one = seedRow();
     const two = seedRow({
