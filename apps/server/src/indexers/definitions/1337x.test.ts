@@ -124,4 +124,15 @@ describe('the curated 1337x definition (#246)', () => {
     expect(releases).toEqual([]);
     expect(captured).toEqual(['https://www.1337x.to/category-search/star//1/']);
   });
+
+  it('keeps the recorded captures free of inline event handlers', () => {
+    // CodeQL analyzes inline event handlers in captured HTML as script —
+    // js/xss-through-dom flagged the recorded sort-dropdown onchange
+    // handler (PR #253 alerts #30/#31). The fixtures are parse inputs —
+    // the provider never executes page JS — so re-recorded captures must
+    // not carry handlers back in.
+    for (const name of ['1337x-search.html', '1337x-empty.html']) {
+      expect(fixture(name), name).not.toMatch(/\son[a-z]+\s*=/i);
+    }
+  });
 });
