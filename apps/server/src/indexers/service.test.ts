@@ -35,6 +35,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
         id: randomUUID(),
         name: row.name,
         protocol: row.protocol,
+        definition: row.definition,
         baseUrl: row.baseUrl,
         apiKey: row.apiKey,
         categories: row.categories,
@@ -50,6 +51,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
       if (!row) return null;
       if (patch.name !== undefined) row.name = patch.name;
       if (patch.protocol !== undefined) row.protocol = patch.protocol;
+      if (patch.definition !== undefined) row.definition = patch.definition;
       if (patch.baseUrl !== undefined) row.baseUrl = patch.baseUrl;
       if (patch.apiKey !== undefined) row.apiKey = patch.apiKey;
       if (patch.categories !== undefined) row.categories = patch.categories;
@@ -114,6 +116,7 @@ describe('indexer service (issue #76)', () => {
       id: dto.id,
       name: 'NZBGeek',
       protocol: 'newznab',
+      definition: null,
       baseUrl: 'https://indexer.example.org/api',
       categories: [5070],
       enabled: true,
@@ -254,6 +257,7 @@ describe('indexer service (issue #76)', () => {
         id: 'ix-1',
         name: 'Corrupt',
         protocol: 'torznab',
+        definition: null,
         baseUrl: 'https://corrupt.example.org',
         apiKey: 'seeded-ciphertext',
         categories: 'not-an-array',
@@ -268,6 +272,7 @@ describe('indexer service (issue #76)', () => {
         id: 'ix-1',
         name: 'Corrupt',
         protocol: 'torznab',
+        definition: null,
         baseUrl: 'https://corrupt.example.org',
         categories: [],
         enabled: false,
@@ -283,6 +288,7 @@ describe('indexer service (issue #76)', () => {
         id: 'ix-1',
         name: 'CorruptHealth',
         protocol: 'torznab',
+        definition: null,
         baseUrl: 'https://corrupt.example.org',
         apiKey: 'seeded-ciphertext',
         categories: [],
@@ -307,6 +313,7 @@ describe('indexer health test (issue #79)', () => {
       id: randomUUID(),
       name: 'probe-target',
       protocol: 'torznab',
+      definition: null,
       baseUrl: 'https://probe.example.org/api',
       apiKey: encryptSecret(TEST_KEY, SECRET),
       categories: [],
@@ -477,6 +484,57 @@ describe('indexer health test (issue #79)', () => {
     expect(url).toBe('https://rss.example.org/feed?cat=5040');
   });
 
+  it('probes a scraper row through its built-in definition', async () => {
+    const captured: string[] = [];
+    const seeded = seedWithKey({
+      name: 'scraper-one',
+      protocol: 'scraper',
+      definition: 'proof-table',
+      baseUrl: 'https://scraper.example.org',
+      apiKey: null,
+    });
+    const service = createIndexerService({
+      store: createFakeStore([seeded]),
+      // No credentialKey on purpose: a keyless scraper probe needs none
+      // (#238). The page fixture is an inline table row — enough structure
+      // for the probe's parse step.
+      fetchImpl: async (url) => {
+        captured.push(url);
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+          text: async () =>
+            '<html><body><table><tr class="result-row"><td class="cell-title">' +
+            '<a href="/download/1.torrent">Release</a></td></tr></table></body></html>',
+        };
+      },
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: true, name: 'scraper-one' });
+    const [url] = captured;
+    if (!url) throw new Error('expected the probe to fetch');
+    // The probe URL is the definition's template against the stored base,
+    // carrying the health-probe query (#79).
+    expect(url).toBe('https://scraper.example.org/search/mediarr/all/');
+  });
+
+  it('reports a scraper row with an unresolvable definition as unknown_definition without a request', async () => {
+    const seeded = seedWithKey({
+      name: 'scraper-gone',
+      protocol: 'scraper',
+      definition: 'no-such-site',
+      baseUrl: 'https://scraper.example.org',
+      apiKey: null,
+    });
+    const service = createIndexerService({
+      store: createFakeStore([seeded]),
+      fetchImpl: async () => {
+        throw new Error('the probe must not fetch an unresolvable definition');
+      },
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: false, message: 'unknown_definition' });
+  });
+
   it('404s unknown ids and 503s a keyed probe without a credential key', async () => {
     const seeded = seedWithKey();
     const store = createFakeStore([seeded]);
@@ -544,5 +602,57 @@ describe('normalizeIndexerUrl (issue #76)', () => {
     expectRejectedUrl('https://user:***@rss.example.org/feed?cat=1', 'rss');
     expectRejectedUrl('https://rss.example.org/feed?cat=1#frag', 'rss');
     expectRejectedUrl('ftp://rss.example.org/feed', 'rss');
+  });
+});
+
+describe('scraper definition validation (M17 slice D, #244)', () => {
+  const SCRAPER_REQUEST = {
+    name: 'Scraper One',
+    protocol: 'scraper' as const,
+    definition: 'proof-table',
+    baseUrl: 'https://scraper.example.org',
+    categories: [],
+    enabled: true,
+  };
+
+  it('creates a scraper indexer naming a built-in definition', async () => {
+    const store = createFakeStore();
+    const dto = await createService(store).create(SCRAPER_REQUEST);
+    expect(dto.protocol).toBe('scraper');
+    expect(dto.definition).toBe('proof-table');
+    const [row] = await store.list();
+    if (!row) throw new Error('expected the created row');
+    expect(row.definition).toBe('proof-table');
+  });
+
+  it('refuses a missing, unknown or misplaced definition with 400', async () => {
+    const service = createService(createFakeStore());
+    // No definition at all: a scraper row must name a built-in one.
+    await expectIndexerError(
+      service.create({ ...SCRAPER_REQUEST, definition: undefined }),
+      400,
+      'invalid_request',
+    );
+    await expectIndexerError(
+      service.create({ ...SCRAPER_REQUEST, definition: 'no-such-site' }),
+      400,
+      'invalid_request',
+    );
+    // A definition is meaningless on a wire protocol.
+    await expectIndexerError(
+      service.create({ ...BASE_REQUEST, definition: 'proof-table' }),
+      400,
+      'invalid_request',
+    );
+  });
+
+  it('drops the definition when an update switches the protocol', async () => {
+    const service = createService(createFakeStore());
+    const created = await service.create(SCRAPER_REQUEST);
+    // PUT is a full replace: the wire-protocol request carries no
+    // definition, so the stored one is cleared.
+    const updated = await service.update(created.id, BASE_REQUEST);
+    expect(updated.protocol).toBe('newznab');
+    expect(updated.definition).toBeNull();
   });
 });

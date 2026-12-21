@@ -242,10 +242,11 @@ Modules import from these synced items — see each
 
 ## Indexers and release search
 
-Indexers — admin-configured Torznab/Newznab/RSS sources — power each
-module's release search. A query fans out per media type through each
-category-aware indexer's category mapping (RSS feed indexers are not
-category-filtered — their configured feed decides what they carry);
+Indexers — admin-configured Torznab/Newznab/RSS/scraper sources — power
+each module's release search. A query fans out per media type through
+each category-aware indexer's category mapping (RSS feed and scraper
+indexers are not category-filtered — a feed's configured URL and a
+scraper definition's per-media-type mapping decide what they search);
 results merge and dedupe, and a failing indexer degrades the response (its
 error is reported alongside) instead of failing the search. Search returns
 release metadata and download links — **grabbing (M10) pushes a release to

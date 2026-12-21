@@ -13,7 +13,7 @@ artist → album → track database on top, with metadata from MusicBrainz.
   and sends the required descriptive User-Agent; album cover art comes from
   the Cover Art Archive and degrades to "no cover" instead of failing a
   lookup.
-- At least one **indexer** (Torznab/Newznab/RSS) for release search — optional.
+- At least one **indexer** (Torznab/Newznab/RSS/scraper) for release search — optional.
 
 ## Library and tracking
 

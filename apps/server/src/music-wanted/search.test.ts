@@ -91,6 +91,7 @@ function indexerRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     id: 'idx-1',
     name: 'Indexer',
     protocol: 'torznab',
+    definition: null,
     baseUrl: 'http://indexer.example',
     apiKey: 'cipher',
     categories: [3010],

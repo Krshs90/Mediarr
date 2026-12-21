@@ -26,6 +26,7 @@
     "fast-xml-parser": "^5.12.1",
     "helmet": "^9.0.0",
     "ioredis": "^6.1.1",
+    "linkedom": "^0.18.15",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "zod": "^4.6.7"

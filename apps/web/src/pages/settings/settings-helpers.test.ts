@@ -364,6 +364,8 @@ describe('indexer helpers (issue #80)', () => {
       newznab: 'Newznab',
       // Feed indexers (#243).
       rss: 'RSS',
+      // Definition-driven scraped sites (#244).
+      scraper: 'Scraper',
     });
   });
 
@@ -386,6 +388,9 @@ describe('indexer helpers (issue #80)', () => {
     expect(indexerProbeMessageText('access_denied')).toContain('rejected the request');
     expect(indexerProbeMessageText('rate_limited')).toContain('rate limiting');
     expect(indexerProbeMessageText('malformed_feed')).toContain('not a feed');
+    // Scraper-provider codes (#244).
+    expect(indexerProbeMessageText('malformed_page')).toContain('could not parse');
+    expect(indexerProbeMessageText('unknown_definition')).toContain('no longer built in');
     expect(indexerProbeMessageText('search_failed')).toContain('health probe failed');
     expect(indexerProbeMessageText('timeout')).toBe('The server did not respond in time.');
     expect(indexerProbeMessageText('unexpected_status_503')).toBe(

@@ -8,6 +8,7 @@ import type {
 import { INDEXER_HEALTH } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
+import { resolveScraperDefinition } from './definitions/registry.js';
 import { indexerFailureCode } from './providers/contract.js';
 import { resolveProvider } from './providers/registry.js';
 import type { IndexerRow, IndexerStore } from './store.js';
@@ -51,6 +52,7 @@ function toDto(row: IndexerRow): IndexerDto {
     id: row.id,
     name: row.name,
     protocol: row.protocol,
+    definition: row.definition ?? null,
     baseUrl: row.baseUrl,
     // jsonb is untyped at the DB boundary and rows are only ever written
     // from validated input; a malformed value means corruption, so surface
@@ -110,6 +112,26 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
     }
   }
 
+  /**
+   * The definition a written row carries (#244): a scraper row must name
+   * a built-in definition — the settings UI lists them, so only a raw API
+   * client can send a missing or unknown id — and every other protocol
+   * carries none.
+   */
+  function definitionForWrite(request: IndexerRequest): string | null {
+    if (request.protocol !== 'scraper') {
+      if (request.definition !== undefined) {
+        throw new IndexerError(400, 'invalid_request');
+      }
+      return null;
+    }
+    const definition = resolveScraperDefinition(request.definition);
+    if (definition === undefined) {
+      throw new IndexerError(400, 'invalid_request');
+    }
+    return definition.id;
+  }
+
   return {
     async list() {
       const rows = await deps.store.list();
@@ -118,6 +140,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
 
     async create(request) {
       const baseUrl = normalizeIndexerUrl(request.baseUrl, request.protocol);
+      const definition = definitionForWrite(request);
       await assertNameAvailable(request.name, null);
       // Public indexers authenticate nothing and store no key (#238); the
       // credential key is only needed when a key is actually supplied.
@@ -128,6 +151,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       const row = await deps.store.insert({
         name: request.name,
         protocol: request.protocol,
+        definition,
         baseUrl,
         apiKey,
         categories: request.categories,
@@ -142,6 +166,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
         throw new IndexerError(404, 'not_found');
       }
       const baseUrl = normalizeIndexerUrl(request.baseUrl, request.protocol);
+      const definition = definitionForWrite(request);
       // Keeping this indexer's own name is not a conflict with itself.
       await assertNameAvailable(request.name, id);
       // Omitting apiKey keeps the stored ciphertext — null (a public
@@ -154,6 +179,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       const row = await deps.store.update(id, {
         name: request.name,
         protocol: request.protocol,
+        definition,
         baseUrl,
         apiKey,
         categories: request.categories,
@@ -199,6 +225,9 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
               baseUrl: row.baseUrl,
               apiKey,
               categories: Array.isArray(row.categories) ? (row.categories as number[]) : [],
+              // The scraper probe resolves its definition through the
+              // row (#244); other providers ignore the field.
+              definition: row.definition ?? undefined,
             },
             { fetchImpl },
           );
