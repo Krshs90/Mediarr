@@ -167,6 +167,7 @@ export function healthText(health: MediaServerHealth): string {
 export const INDEXER_PROTOCOL_LABEL: Record<IndexerProtocol, string> = {
   torznab: 'Torznab',
   newznab: 'Newznab',
+  rss: 'RSS',
 };
 
 /**

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { IndexerProtocol } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError, normalizeIndexerUrl } from './service.js';
@@ -91,9 +92,9 @@ async function expectIndexerError(
 }
 
 /** Asserts the URL normalizer rejects `raw` with 400 invalid_request. */
-function expectRejectedUrl(raw: string): void {
+function expectRejectedUrl(raw: string, protocol?: IndexerProtocol): void {
   try {
-    normalizeIndexerUrl(raw);
+    normalizeIndexerUrl(raw, protocol);
   } catch (error) {
     expect(error).toBeInstanceOf(IndexerError);
     const indexerError = error as IndexerError;
@@ -147,6 +148,26 @@ describe('indexer service (issue #76)', () => {
     const noKey = createIndexerService({ store });
     const dto = await noKey.create({ ...BASE_REQUEST, apiKey: undefined });
     expect(dto.name).toBe('NZBGeek');
+
+    const [row] = await store.list();
+    if (!row) throw new Error('expected the created row');
+    expect(row.apiKey).toBeNull();
+  });
+
+  it('creates an rss indexer keyless with a query-bearing feed URL', async () => {
+    const store = createFakeStore();
+    // Built without a credentialKey on purpose: a public feed (#243)
+    // stores no key, and its URL keeps the query parameters.
+    const noKey = createIndexerService({ store });
+    const dto = await noKey.create({
+      name: 'Public Feed',
+      protocol: 'rss',
+      baseUrl: 'https://rss.example.org/feed?cat=5040',
+      categories: [],
+      enabled: true,
+    });
+    expect(dto.protocol).toBe('rss');
+    expect(dto.baseUrl).toBe('https://rss.example.org/feed?cat=5040');
 
     const [row] = await store.list();
     if (!row) throw new Error('expected the created row');
@@ -426,6 +447,36 @@ describe('indexer health test (issue #79)', () => {
     expect(new URL(url).searchParams.has('apikey')).toBe(false);
   });
 
+  it('probes an rss indexer by fetching the feed URL verbatim', async () => {
+    const captured: string[] = [];
+    const seeded = seedWithKey({
+      name: 'public-feed',
+      protocol: 'rss',
+      baseUrl: 'https://rss.example.org/feed?cat=5040',
+      apiKey: null,
+    });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      // No credentialKey on purpose: a keyless feed probe needs none (#238).
+      fetchImpl: async (url) => {
+        captured.push(url);
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+          text: async () => EMPTY_FEED,
+        };
+      },
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: true, name: 'public-feed' });
+    const [url] = captured;
+    if (!url) throw new Error('expected the probe to fetch');
+    // Verbatim: no /api path, no t/q/cat/limit wire parameters — the cat
+    // above is the feed's own query parameter.
+    expect(url).toBe('https://rss.example.org/feed?cat=5040');
+  });
+
   it('404s unknown ids and 503s a keyed probe without a credential key', async () => {
     const seeded = seedWithKey();
     const store = createFakeStore([seeded]);
@@ -476,5 +527,22 @@ describe('normalizeIndexerUrl (issue #76)', () => {
     expectRejectedUrl('https://indexer.example.org/?apikey=***');
     expectRejectedUrl('https://indexer.example.org/api#frag');
     expectRejectedUrl('not a url');
+  });
+
+  it('keeps query parameters for rss feed URLs only (#243)', () => {
+    expect(normalizeIndexerUrl('https://rss.example.org/feed?cat=5040', 'rss')).toBe(
+      'https://rss.example.org/feed?cat=5040',
+    );
+    // The trailing-slash normalization never touches a query value.
+    expect(normalizeIndexerUrl('https://rss.example.org/feed?cat=a/', 'rss')).toBe(
+      'https://rss.example.org/feed?cat=a/',
+    );
+    // Torznab/Newznab keep refusing queries — their clients append the api
+    // path — while rss still refuses userinfo, fragments and bad schemes.
+    expectRejectedUrl('https://indexer.example.org/api?x=1', 'torznab');
+    expectRejectedUrl('https://indexer.example.org/api?x=1', 'newznab');
+    expectRejectedUrl('https://user:***@rss.example.org/feed?cat=1', 'rss');
+    expectRejectedUrl('https://rss.example.org/feed?cat=1#frag', 'rss');
+    expectRejectedUrl('ftp://rss.example.org/feed', 'rss');
   });
 });

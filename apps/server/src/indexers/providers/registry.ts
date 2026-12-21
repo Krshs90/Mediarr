@@ -5,19 +5,22 @@
  * resolve through resolveProvider and never branch inline again.
  */
 import { newznabProvider } from './newznab.js';
+import { rssProvider } from './rss.js';
 import { torznabProvider } from './torznab.js';
 import type { IndexerProvider } from './contract.js';
 
 const providers: ReadonlyMap<string, IndexerProvider> = new Map([
   [torznabProvider.protocol, torznabProvider],
   [newznabProvider.protocol, newznabProvider],
+  [rssProvider.protocol, rssProvider],
 ]);
 
 /**
  * Resolves the provider for a protocol id; undefined = none. The API/DB
  * enum gates writes to registered protocols today, so a miss means a
- * corrupted row — or, from slice C on, a protocol whose provider has not
- * landed yet. Callers map a miss to the static code 'unsupported_protocol'.
+ * corrupted row — or a protocol whose provider has not landed yet (slice
+ * D's scraper framework is the next). Callers map a miss to the static
+ * code 'unsupported_protocol'.
  */
 export function resolveProvider(protocol: string): IndexerProvider | undefined {
   return providers.get(protocol);

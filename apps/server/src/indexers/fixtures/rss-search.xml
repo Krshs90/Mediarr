@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Mediarr Test Tracker (RSS)</title>
+    <description>RSS fixture for issue #243 — recorded-feed shape, synthetic values.</description>
+    <link>https://tracker.example.org</link>
+    <item>
+      <title>Abbott Elementary S01E02 1080p WEB-DD P5 H264-iND</title>
+      <guid>rss-item-1001</guid>
+      <pubDate>Fri, 20 Dec 2026 09:00:00 -0000</pubDate>
+      <category>TV Shows</category>
+      <enclosure url="https://tracker.example.org/download/1001.torrent" length="356517240" type="application/x-bittorrent"/>
+      <attr name="seeders" value="23"/>
+      <attr name="leechers" value="4"/>
+    </item>
+    <item>
+      <title>Abbott Elementary S02E05 720p WEB-DL AAC2.0 H264-KOGi</title>
+      <guid>rss-item-1002</guid>
+      <pubDate>Fri, 20 Dec 2026 08:30:00 -0000</pubDate>
+      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=abbott.elementary.s02e05</link>
+    </item>
+    <item>
+      <title>Abbott Elementary S01E01 1080p WEB-DL DD P5 H264-iND</title>
+      <guid>rss-item-1003</guid>
+      <pubDate>Fri, 20 Dec 2026 08:00:00 -0000</pubDate>
+      <attr name="magneturl" value="magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233"/>
+      <attr name="seeders" value="1"/>
+    </item>
+    <item>
+      <title>Unusable: details page only, no enclosure or magnet</title>
+      <guid>rss-item-1004</guid>
+      <pubDate>Fri, 20 Dec 2026 07:30:00 -0000</pubDate>
+      <link>https://tracker.example.org/details/1004</link>
+    </item>
+    <item>
+      <guid>rss-item-1005</guid>
+      <pubDate>Fri, 20 Dec 2026 07:00:00 -0000</pubDate>
+      <enclosure url="https://tracker.example.org/download/1005.torrent" length="1024" type="application/x-bittorrent"/>
+    </item>
+  </channel>
+</rss>

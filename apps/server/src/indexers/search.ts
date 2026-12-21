@@ -61,16 +61,20 @@ async function runOne(
   credentialKey: string | undefined,
   fetchImpl: HttpFetch,
 ): Promise<Outcome> {
-  const categories = effectiveCategories(row, mapped);
-  if (categories.length === 0) {
-    return { kind: 'skip' };
-  }
   // M17 slice B (#242): dispatch through the provider registry. An
   // unregistered protocol is a static per-row failure — no request is
   // made and no other indexer is affected.
   const provider = resolveProvider(row.protocol);
   if (!provider) {
     return { kind: 'fail', code: 'unsupported_protocol' };
+  }
+  // The #78 category gate applies to category-aware providers only: rss
+  // feeds carry no category vocabulary (#243), so configured categories
+  // never skip a feed indexer — relevance comes from the feed itself.
+  const categoryAware = provider.categoryAware !== false;
+  const categories = categoryAware ? effectiveCategories(row, mapped) : [];
+  if (categoryAware && categories.length === 0) {
+    return { kind: 'skip' };
   }
   try {
     // The key travels to the indexer as a query parameter; plaintext

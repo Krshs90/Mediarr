@@ -371,3 +371,86 @@ describe('effectiveCategories (issue #78)', () => {
     expect(effectiveCategories(seedRow({ categories: [5070] }), MAPPED)).toEqual([]);
   });
 });
+
+describe('rss fan-out (M17 slice C, #243)', () => {
+  it('mixes rss feed rows with torznab rows in one search', async () => {
+    const captured: string[] = [];
+    const rssRow = seedRow({
+      name: 'public-feed',
+      protocol: 'rss',
+      baseUrl: 'https://rss.example.org/feed',
+      apiKey: null,
+    });
+    const torznabRow = seedRow();
+    const service = createService(
+      [rssRow, torznabRow],
+      routedFetch(
+        [
+          {
+            baseUrl: 'https://rss.example.org/feed',
+            body: feed([
+              { title: 'Abbott Elementary S01E02 1080p', guid: 'g-rss', url: 'https://rss.example/dl/a.torrent' },
+            ]),
+          },
+          {
+            baseUrl: 'https://one.example.org',
+            body: feed([
+              { title: 'Abbott Elementary S01E02 720p', guid: 'g-tor', url: 'http://127.0.0.1:9117/dl/b.torrent' },
+            ]),
+          },
+        ],
+        captured,
+      ),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.errors).toEqual([]);
+    expect(response.results.map((release) => release.title)).toEqual([
+      'Abbott Elementary S01E02 1080p',
+      'Abbott Elementary S01E02 720p',
+    ]);
+    // The rss fetch is the feed URL verbatim — no api path, no wire
+    // parameters; the torznab fetch keeps the api?t=search shape.
+    const [rssUrl, torznabUrl] = captured;
+    if (!rssUrl || !torznabUrl) {
+      throw new Error('expected both providers to fetch');
+    }
+    expect(rssUrl).toBe('https://rss.example.org/feed');
+    const torznabParams = new URL(torznabUrl).searchParams;
+    expect(torznabParams.get('t')).toBe('search');
+    expect(torznabParams.get('cat')).toBe('5000,5030,5040');
+  });
+
+  it('never skips an rss row on the category gate', async () => {
+    const captured: string[] = [];
+    const rssRow = seedRow({
+      name: 'gated-feed',
+      protocol: 'rss',
+      baseUrl: 'https://rss.example.org/feed',
+      apiKey: null,
+      // Ids that do not overlap the TV mapping: for a category-aware
+      // indexer this skips the row without a request (#78) — feeds carry
+      // no category vocabulary, so the gate must not apply (#243).
+      categories: [9999],
+    });
+    const service = createService(
+      [rssRow],
+      routedFetch(
+        [
+          {
+            baseUrl: 'https://rss.example.org/feed',
+            body: feed([
+              { title: 'Abbott Elementary S01E02', guid: 'g-rss', url: 'https://rss.example/dl/a.torrent' },
+            ]),
+          },
+        ],
+        captured,
+      ),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(captured).toHaveLength(1);
+    expect(response.errors).toEqual([]);
+    expect(response.results.map((release) => release.title)).toEqual([
+      'Abbott Elementary S01E02',
+    ]);
+  });
+});

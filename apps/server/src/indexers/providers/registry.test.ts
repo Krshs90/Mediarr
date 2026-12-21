@@ -14,6 +14,7 @@ import { createIndexerService } from '../service.js';
 import type { IndexerRow, IndexerStore } from '../store.js';
 import { newznabProvider } from './newznab.js';
 import { resolveProvider } from './registry.js';
+import { rssProvider } from './rss.js';
 import { torznabProvider } from './torznab.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -105,8 +106,10 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
   it('resolves a provider per protocol id', () => {
     expect(resolveProvider('torznab')).toBe(torznabProvider);
     expect(resolveProvider('newznab')).toBe(newznabProvider);
-    // Slice C+ protocols have no provider yet — callers map the miss.
-    expect(resolveProvider('rss')).toBeUndefined();
+    expect(resolveProvider('rss')).toBe(rssProvider);
+    // A protocol whose provider has not landed (slice D's scraper
+    // framework) — callers map the miss.
+    expect(resolveProvider('scraper')).toBeUndefined();
     expect(resolveProvider('')).toBeUndefined();
   });
 
@@ -153,8 +156,9 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
     const ghost = seedRow({
       name: 'ghost',
       // The API/DB enum gates writes; a row like this means corruption —
-      // or a protocol whose provider has not landed (slice C+).
-      protocol: 'rss' as IndexerProtocol,
+      // or a protocol whose provider has not landed (slice D's scraper
+      // framework is the next).
+      protocol: 'scraper' as IndexerProtocol,
       baseUrl: 'https://ghost.example.org',
     });
     const real = seedRow({ baseUrl: 'https://one.example.org' });
@@ -184,7 +188,7 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
   it('probes an unregistered protocol as unhealthy with a static code', async () => {
     const ghost = seedRow({
       name: 'ghost',
-      protocol: 'rss' as IndexerProtocol,
+      protocol: 'scraper' as IndexerProtocol,
       baseUrl: 'https://ghost.example.org',
     });
     const store = createFakeStore([ghost]);

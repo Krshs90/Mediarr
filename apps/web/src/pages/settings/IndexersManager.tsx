@@ -54,7 +54,7 @@ export function IndexersManager() {
 
       {indexers.data?.length === 0 && !showForm && (
         <p className="text-sm text-zinc-400">
-          No indexers configured yet. Add a Torznab or Newznab indexer to enable release
+          No indexers configured yet. Add a Torznab, Newznab or RSS indexer to enable release
           searches.
         </p>
       )}
@@ -88,7 +88,11 @@ export function IndexersManager() {
                   )}
                 </div>
                 <p className="truncate text-xs text-zinc-500">
-                  {indexer.baseUrl} · {indexerCategoriesText(indexer.categories)}
+                  {/* Feed indexers carry no category vocabulary (#243) — the
+                   category summary would misdescribe them. */}
+                  {indexer.protocol === 'rss'
+                    ? indexer.baseUrl
+                    : `${indexer.baseUrl} · ${indexerCategoriesText(indexer.categories)}`}
                 </p>
                 {!indexer.enabled ? (
                   <p className="text-xs text-zinc-500">
@@ -205,6 +209,11 @@ function IndexerForm({
   );
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [error, setError] = useState<string | null>(null);
+  // Feed indexers (#243) keyless-public first: no key field (the stored-key
+  // slot stays reserved for a future private-feed decision) and no category
+  // field (raw feeds carry no category vocabulary — relevance comes from
+  // which feed is configured).
+  const isRss = protocol === 'rss';
 
   const saveMutation = useMutation({
     mutationFn: (body: IndexerRequest) =>
@@ -269,13 +278,14 @@ function IndexerForm({
           >
             <option value="torznab">Torznab</option>
             <option value="newznab">Newznab</option>
+            <option value="rss">RSS</option>
           </select>
         </div>
       </div>
 
       <div>
         <label htmlFor="indexer-url" className={labelClass}>
-          Base URL
+          {isRss ? 'Feed URL' : 'Base URL'}
         </label>
         <input
           id="indexer-url"
@@ -283,43 +293,55 @@ function IndexerForm({
           onChange={(event) => setBaseUrl(event.target.value)}
           required
           type="url"
-          placeholder="https://indexers.example.org/api"
+          placeholder={
+            isRss ? 'https://tracker.example.org/rss?cat=5040' : 'https://indexers.example.org/api'
+          }
           className={inputClass}
         />
+        {isRss && (
+          <p className="mt-1 text-xs text-zinc-500">
+            The tracker&apos;s public RSS feed. Query parameters (e.g. category feeds) are
+            allowed; results are filtered client-side.
+          </p>
+        )}
       </div>
 
-      <div>
-        <label htmlFor="indexer-api-key" className={labelClass}>
-          API key{' '}
-          {initial !== null
-            ? '(leave blank to keep the stored one)'
-            : '(optional — public indexers need none)'}
-        </label>
-        <input
-          id="indexer-api-key"
-          value={apiKey}
-          onChange={(event) => setApiKey(event.target.value)}
-          autoComplete="off"
-          className={inputClass}
-        />
-      </div>
+      {!isRss && (
+        <div>
+          <label htmlFor="indexer-api-key" className={labelClass}>
+            API key{' '}
+            {initial !== null
+              ? '(leave blank to keep the stored one)'
+              : '(optional — public indexers need none)'}
+          </label>
+          <input
+            id="indexer-api-key"
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            autoComplete="off"
+            className={inputClass}
+          />
+        </div>
+      )}
 
-      <div>
-        <label htmlFor="indexer-categories" className={labelClass}>
-          Categories
-        </label>
-        <input
-          id="indexer-categories"
-          value={categoriesInput}
-          onChange={(event) => setCategoriesInput(event.target.value)}
-          placeholder="e.g. 5000, 5030, 5040"
-          className={inputClass}
-        />
-        <p className="mt-1 text-xs text-zinc-500">
-          Torznab/Newznab category ids. Leave empty to search every category of each media
-          type.
-        </p>
-      </div>
+      {!isRss && (
+        <div>
+          <label htmlFor="indexer-categories" className={labelClass}>
+            Categories
+          </label>
+          <input
+            id="indexer-categories"
+            value={categoriesInput}
+            onChange={(event) => setCategoriesInput(event.target.value)}
+            placeholder="e.g. 5000, 5030, 5040"
+            className={inputClass}
+          />
+          <p className="mt-1 text-xs text-zinc-500">
+            Torznab/Newznab category ids. Leave empty to search every category of each media
+            type.
+          </p>
+        </div>
+      )}
 
       <label className="flex items-center gap-2 text-sm text-zinc-300">
         <input
