@@ -2,7 +2,8 @@ import type { IndexerDto, IndexerHealth, IndexerRequest, IndexerTestResult } fro
 import { INDEXER_HEALTH } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
-import { IndexerClientError, searchNewznab, searchTorznab } from './clients.js';
+import { indexerFailureCode } from './providers/contract.js';
+import { resolveProvider } from './providers/registry.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
@@ -32,14 +33,6 @@ export interface IndexerService {
   /** Probes connectivity + API validity and persists the outcome (#79). */
   test(id: string): Promise<IndexerTestResult>;
 }
-
-/**
- * The health probe runs a minimal real search through the #77 protocol
- * clients — the cheapest request that still exercises connectivity, the
- * stored API key, and feed parsing end to end. A valid-but-empty feed is
- * a healthy indexer.
- */
-const HEALTH_PROBE_QUERY = 'mediarr';
 
 /** jsonb is untyped at the DB boundary; corrupt values degrade to null. */
 function parseHealth(value: unknown): IndexerHealth | null {
@@ -179,28 +172,34 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       // needs the credential key (503 when it's missing).
       const apiKey =
         row.apiKey === null ? undefined : decryptSecret(requireCredentialKey(), row.apiKey);
+      // M17 slice B (#242): the probe dispatches through the provider
+      // registry; an unregistered protocol is unhealthy with a static
+      // code and makes no request.
+      const provider = resolveProvider(row.protocol);
       let result: IndexerTestResult;
-      try {
-        const search = row.protocol === 'torznab' ? searchTorznab : searchNewznab;
-        await search(
-          {
-            baseUrl: row.baseUrl,
-            apiKey,
-            categories: Array.isArray(row.categories) ? (row.categories as number[]) : [],
-            query: HEALTH_PROBE_QUERY,
-            limit: 1,
-          },
-          fetchImpl,
-        );
-        // A valid feed — even an empty one — proves connectivity, the key,
-        // and the response shape end to end.
-        result = { ok: true, name: row.name };
-      } catch (error) {
-        // Static client codes only; the message never echoes a URL or body.
-        result = {
-          ok: false,
-          message: error instanceof IndexerClientError ? error.code : 'search_failed',
-        };
+      if (!provider) {
+        result = { ok: false, message: 'unsupported_protocol' };
+      } else {
+        try {
+          const outcome = await provider.probe(
+            {
+              baseUrl: row.baseUrl,
+              apiKey,
+              categories: Array.isArray(row.categories) ? (row.categories as number[]) : [],
+            },
+            { fetchImpl },
+          );
+          // A valid feed — even an empty one — proves connectivity, the
+          // secret, and the response shape end to end.
+          result = outcome.ok
+            ? { ok: true, name: row.name }
+            : { ok: false, message: outcome.message };
+        } catch (error) {
+          // Providers resolve expected failures as static-code outcomes;
+          // anything thrown here is unexpected. The message never echoes
+          // a URL or body.
+          result = { ok: false, message: indexerFailureCode(error) };
+        }
       }
       // Persist so the health sweep and the UI share one source of truth.
       await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });

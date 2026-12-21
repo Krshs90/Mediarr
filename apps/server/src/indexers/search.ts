@@ -9,7 +9,8 @@ import type { IndexerRelease, IndexerSearchResponse } from '@mediarr/shared';
 import { INDEXER_MEDIA_TYPE_CATEGORIES } from '@mediarr/shared';
 import type { HttpFetch } from '../media-servers/clients.js';
 import { decryptSecret } from '../lib/crypto.js';
-import { IndexerClientError, searchNewznab, searchTorznab } from './clients.js';
+import { indexerFailureCode } from './providers/contract.js';
+import { resolveProvider } from './providers/registry.js';
 import { IndexerError } from './service.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
@@ -64,6 +65,13 @@ async function runOne(
   if (categories.length === 0) {
     return { kind: 'skip' };
   }
+  // M17 slice B (#242): dispatch through the provider registry. An
+  // unregistered protocol is a static per-row failure — no request is
+  // made and no other indexer is affected.
+  const provider = resolveProvider(row.protocol);
+  if (!provider) {
+    return { kind: 'fail', code: 'unsupported_protocol' };
+  }
   try {
     // The key travels to the indexer as a query parameter; plaintext
     // exists only for the duration of the request. Public indexers (#238)
@@ -75,34 +83,19 @@ async function runOne(
       row.apiKey !== null && credentialKey !== undefined
         ? decryptSecret(credentialKey, row.apiKey)
         : undefined;
-    const releases =
-      row.protocol === 'torznab'
-        ? await searchTorznab(
-            {
-              baseUrl: row.baseUrl,
-              apiKey,
-              categories,
-              query: request.query,
-              limit: request.limit,
-            },
-            fetchImpl,
-          )
-        : await searchNewznab(
-            {
-              baseUrl: row.baseUrl,
-              apiKey,
-              categories,
-              query: request.query,
-              limit: request.limit,
-            },
-            fetchImpl,
-          );
+    const releases = await provider.search(
+      {
+        baseUrl: row.baseUrl,
+        apiKey,
+        categories,
+        query: request.query,
+        limit: request.limit,
+      },
+      { fetchImpl },
+    );
     return { kind: 'ok', releases };
   } catch (error) {
-    return {
-      kind: 'fail',
-      code: error instanceof IndexerClientError ? error.code : 'search_failed',
-    };
+    return { kind: 'fail', code: indexerFailureCode(error) };
   }
 }
 
