@@ -373,6 +373,7 @@ describe('indexer helpers (issue #80)', () => {
 
   it('indexerProbeMessageText maps indexer codes and delegates network codes', () => {
     expect(indexerProbeMessageText('invalid_api_key')).toContain('API key is not valid');
+    expect(indexerProbeMessageText('access_denied')).toContain('rejected the request');
     expect(indexerProbeMessageText('rate_limited')).toContain('rate limiting');
     expect(indexerProbeMessageText('malformed_feed')).toContain('not a feed');
     expect(indexerProbeMessageText('search_failed')).toContain('health probe failed');

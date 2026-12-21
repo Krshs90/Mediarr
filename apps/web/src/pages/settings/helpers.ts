@@ -177,6 +177,8 @@ export function indexerProbeMessageText(message: string | undefined): string {
   switch (message) {
     case 'invalid_api_key':
       return 'Rejected: the API key is not valid.';
+    case 'access_denied':
+      return 'The indexer rejected the request — it may require an API key, or it may block non-browser clients.';
     case 'rate_limited':
       return 'The indexer is rate limiting requests — try again later.';
     case 'malformed_feed':

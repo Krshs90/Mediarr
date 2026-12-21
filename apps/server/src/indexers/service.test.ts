@@ -341,6 +341,24 @@ describe('indexer health test (issue #79)', () => {
     expect(row.health).toMatchObject({ ok: false, message: 'invalid_api_key' });
   });
 
+  it('maps a keyless indexer 401 to access_denied and persists it', async () => {
+    // #240: with no stored key there is nothing to be "invalid" — the
+    // rejection is about anonymous access. A keyless probe also needs no
+    // credential key (#238), so it is omitted on purpose.
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      fetchImpl: fetchReturning(401, ''),
+    });
+    const result = await service.test(seeded.id);
+    expect(result).toEqual({ ok: false, message: 'access_denied' });
+
+    const row = await store.getById(seeded.id);
+    if (!row?.health) throw new Error('expected the health outcome to persist');
+    expect(row.health).toMatchObject({ ok: false, message: 'access_denied' });
+  });
+
   it('maps an HTML error page served with 200 to malformed_feed', async () => {
     const seeded = seedWithKey();
     const store = createFakeStore([seeded]);
