@@ -8,9 +8,10 @@ import type {
 import { INDEXER_HEALTH } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
-import { resolveScraperDefinition } from './definitions/registry.js';
+import { definitionNeedsSolver, resolveScraperDefinition } from './definitions/registry.js';
 import { indexerFailureCode } from './providers/contract.js';
 import { resolveProvider } from './providers/registry.js';
+import { withSolverFetch, type IndexerSolverSettingsStore } from './solver.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 /** Static error codes only — never derived from user input or upstream bodies. */
@@ -30,6 +31,11 @@ export interface IndexerServiceDeps {
   credentialKey?: string;
   /** Test seam for the health probe (#79); defaults to global fetch. */
   fetchImpl?: HttpFetch;
+  /**
+   * FlareSolverr solver settings (M17 slice E, #245); absent = the solver
+   * is disabled and every probe fetch stays direct.
+   */
+  solverSettings?: IndexerSolverSettingsStore;
 }
 
 export interface IndexerService {
@@ -220,6 +226,10 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
         result = { ok: false, message: 'unsupported_protocol' };
       } else {
         try {
+          // The solver wrapper (#245): a configured FlareSolverr solver
+          // takes over challenge-shaped probe rejections; without one the
+          // fetch passes through untouched.
+          const solverUrl = (await deps.solverSettings?.getUrl()) ?? undefined;
           const outcome = await provider.probe(
             {
               baseUrl: row.baseUrl,
@@ -229,7 +239,12 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
               // row (#244); other providers ignore the field.
               definition: row.definition ?? undefined,
             },
-            { fetchImpl },
+            {
+              fetchImpl: withSolverFetch(fetchImpl, {
+                solverUrl,
+                needsSolver: definitionNeedsSolver(row.definition ?? undefined),
+              }),
+            },
           );
           // A valid feed — even an empty one — proves connectivity, the
           // secret, and the response shape end to end.

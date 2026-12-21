@@ -4,6 +4,7 @@ import type { IndexerProtocol } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError, normalizeIndexerUrl } from './service.js';
+import type { IndexerSolverSettingsStore } from './solver.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -308,6 +309,20 @@ describe('indexer health test (issue #79)', () => {
   const EMPTY_FEED =
     '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>fixture</title></channel></rss>';
 
+  /** The configured solver base URL in the solver tests below (#245). */
+  const SOLVER_URL = 'http://solver.example.org:8191';
+
+  function solverStore(url: string | null): IndexerSolverSettingsStore {
+    return {
+      async getUrl() {
+        return url;
+      },
+      async setUrl() {
+        // Unused in probe tests.
+      },
+    };
+  }
+
   function seedWithKey(overrides: Partial<IndexerRow> = {}): IndexerRow {
     return {
       id: randomUUID(),
@@ -385,6 +400,115 @@ describe('indexer health test (issue #79)', () => {
     const row = await store.getById(seeded.id);
     if (!row?.health) throw new Error('expected the health outcome to persist');
     expect(row.health).toMatchObject({ ok: false, message: 'access_denied' });
+  });
+
+  // The solver composition (#245): a configured FlareSolverr solver takes
+  // over challenge-shaped probe rejections. Its failures say solver_*,
+  // never the indexer's own codes (#240's lesson).
+  it('routes a challenge-shaped probe rejection through the solver', async () => {
+    const captured: string[] = [];
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const solvedFeed = JSON.stringify({
+      status: 'ok',
+      message: '',
+      solution: { status: 200, response: EMPTY_FEED },
+    });
+    const service = createIndexerService({
+      store,
+      fetchImpl: async (url) => {
+        captured.push(url);
+        if (url.startsWith(SOLVER_URL)) {
+          return {
+            status: 200,
+            headers: { get: () => null },
+            json: async () => JSON.parse(solvedFeed),
+            text: async () => '',
+          };
+        }
+        return {
+          status: 403,
+          headers: { get: (name) => (name === 'cf-mitigated' ? 'challenge' : null) },
+          json: async () => ({}),
+          text: async () => '',
+        };
+      },
+      solverSettings: solverStore(SOLVER_URL),
+    });
+    const result = await service.test(seeded.id);
+    expect(result).toEqual({ ok: true, name: 'probe-target' });
+    // The probe went direct first, then through the solver on the wall.
+    expect(captured).toHaveLength(2);
+    expect(captured[0]?.startsWith(seeded.baseUrl)).toBe(true);
+    expect(captured[1]).toBe(`${SOLVER_URL}/v1`);
+  });
+
+  it('reports solver_unreachable when the solver is down behind a challenge', async () => {
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      fetchImpl: async (url) => {
+        if (url.startsWith(SOLVER_URL)) {
+          throw new Error('connect ECONNREFUSED');
+        }
+        return {
+          status: 403,
+          headers: { get: (name) => (name === 'cf-mitigated' ? 'challenge' : null) },
+          json: async () => ({}),
+          text: async () => '',
+        };
+      },
+      solverSettings: solverStore(SOLVER_URL),
+    });
+    // #240's lesson: the indexer is fine — the solver is the problem.
+    expect(await service.test(seeded.id)).toEqual({
+      ok: false,
+      message: 'solver_unreachable',
+    });
+  });
+
+  it('reports solver_error when the solver cannot load the page', async () => {
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      fetchImpl: async (url) => {
+        if (url.startsWith(SOLVER_URL)) {
+          return {
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ status: 'error', message: 'unable to load page' }),
+            text: async () => '',
+          };
+        }
+        return {
+          status: 403,
+          headers: { get: (name) => (name === 'cf-mitigated' ? 'challenge' : null) },
+          json: async () => ({}),
+          text: async () => '',
+        };
+      },
+      solverSettings: solverStore(SOLVER_URL),
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: false, message: 'solver_error' });
+  });
+
+  it('keeps the access_denied code when no solver is configured', async () => {
+    // The same challenge-shaped 403 without a solver setting stays the
+    // wire code's business (#240) — the feature is strictly additive.
+    const seeded = seedWithKey({ apiKey: null });
+    const store = createFakeStore([seeded]);
+    const service = createIndexerService({
+      store,
+      fetchImpl: async () => ({
+        status: 403,
+        headers: { get: (name) => (name === 'cf-mitigated' ? 'challenge' : null) },
+        json: async () => ({}),
+        text: async () => '',
+      }),
+    });
+    expect(await service.test(seeded.id)).toEqual({ ok: false, message: 'access_denied' });
   });
 
   it('maps an HTML error page served with 200 to malformed_feed', async () => {

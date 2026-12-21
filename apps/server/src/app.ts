@@ -25,6 +25,7 @@ import { createIndexerStore } from './indexers/store.js';
 import { createIndexerService } from './indexers/service.js';
 import { createIndexerSearchService } from './indexers/search.js';
 import { indexerRoutes } from './indexers/routes.js';
+import { createIndexerSolverSettingsStore } from './indexers/solver.js';
 import { createDownloadClientStore } from './download-clients/store.js';
 import { createDownloadClientService } from './download-clients/service.js';
 import { createDownloadDefaultsStore } from './download-clients/settings.js';
@@ -266,6 +267,9 @@ export function createApp(deps: AppDeps): Express {
   // their encrypted API keys, and the query surface the TV module consumes
   // in-process via ModuleContext.indexerSearch.
   const indexerStore = createIndexerStore(deps.db);
+  // The FlareSolverr solver settings (#245) — one store backs the admin
+  // API's GET/PUT /solver and the probe/search solver composition.
+  const indexerSolverSettings = createIndexerSolverSettingsStore(deps.db);
   app.use(
     `${API_PREFIX}/indexers`,
     requireAuthMiddleware,
@@ -274,11 +278,14 @@ export function createApp(deps: AppDeps): Express {
       service: createIndexerService({
         store: indexerStore,
         credentialKey: deps.config.credentialKey,
+        solverSettings: indexerSolverSettings,
       }),
       search: createIndexerSearchService({
         store: indexerStore,
         credentialKey: deps.config.credentialKey,
+        solverSettings: indexerSolverSettings,
       }),
+      solver: indexerSolverSettings,
     }),
   );
   // Download-client management (issue #30): torrent clients the modules

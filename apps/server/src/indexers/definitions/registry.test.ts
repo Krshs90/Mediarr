@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeIndexerUrl } from '../service.js';
 import {
+  definitionNeedsSolver,
   listScraperDefinitions,
   resolveScraperDefinition,
   SCRAPER_DEFINITIONS,
@@ -17,6 +18,14 @@ describe('scraper definition registry (#244)', () => {
     expect(resolveScraperDefinition('proof-table')?.id).toBe('proof-table');
     expect(resolveScraperDefinition('no-such-site')).toBeUndefined();
     expect(resolveScraperDefinition(undefined)).toBeUndefined();
+  });
+
+  it('reports which built-ins declare the solver (#245)', () => {
+    // The proof definition is not Cloudflare-challenged; real sites
+    // declare needsSolver as they are verified (slice F, #246).
+    expect(definitionNeedsSolver('proof-table')).toBe(false);
+    expect(definitionNeedsSolver('no-such-site')).toBe(false);
+    expect(definitionNeedsSolver(undefined)).toBe(false);
   });
 
   it('keeps definition ids unique', () => {

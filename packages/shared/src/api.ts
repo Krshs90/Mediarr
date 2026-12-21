@@ -1206,8 +1206,32 @@ export const INDEXER_DEFINITION_DTO = z.object({
   displayName: z.string(),
   format: z.enum(['html', 'json']),
   defaultBaseUrl: z.string(),
+  /**
+   * The site is known to throw Cloudflare challenges at non-browser
+   * clients (M17 slice E, #245) — the settings UI marks it as needing the
+   * FlareSolverr solver. Omitted when the definition needs none.
+   */
+  needsSolver: z.boolean().optional(),
 });
 export type IndexerDefinitionDto = z.infer<typeof INDEXER_DEFINITION_DTO>;
+
+/**
+ * The FlareSolverr solver settings (M17 slice E, #245): the optional
+ * self-hosted container that solves Cloudflare challenges for protected
+ * indexers. A null url disables the solver — every request then stays
+ * direct, exactly as without the feature.
+ */
+export const INDEXER_SOLVER_DTO = z.object({
+  /** The solver base URL; null = the solver is disabled. */
+  url: z.string().nullable(),
+});
+export type IndexerSolverDto = z.infer<typeof INDEXER_SOLVER_DTO>;
+
+export const INDEXER_SOLVER_REQUEST = z.object({
+  /** The new solver base URL; null disables the solver. */
+  url: z.url().nullable(),
+});
+export type IndexerSolverRequest = z.infer<typeof INDEXER_SOLVER_REQUEST>;
 
 /**
  * One normalized release from an indexer search (issue #77). Torznab and

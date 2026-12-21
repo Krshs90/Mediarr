@@ -9,6 +9,7 @@ import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError } from './service.js';
 import { indexerRoutes } from './routes.js';
 import type { IndexerSearchService } from './search.js';
+import type { IndexerSolverSettingsStore } from './solver.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -98,15 +99,36 @@ const stubSearch: IndexerSearchService = {
   search: async () => ({ results: [], errors: [] }),
 };
 
+/** A solver-settings double that records every setUrl (#245). */
+function createSolverStore(initial: string | null = null): {
+  store: IndexerSolverSettingsStore;
+  state: { url: string | null; setCalls: Array<string | null> };
+} {
+  const state = { url: initial, setCalls: [] as Array<string | null> };
+  return {
+    state,
+    store: {
+      async getUrl() {
+        return state.url;
+      },
+      async setUrl(url: string | null) {
+        state.setCalls.push(url);
+        state.url = url;
+      },
+    },
+  };
+}
+
 async function mount(
   store: IndexerStore,
   search: IndexerSearchService = stubSearch,
   fetchImpl?: HttpFetch,
+  solver: IndexerSolverSettingsStore = createSolverStore().store,
 ): Promise<string> {
   const service = createIndexerService({ store, credentialKey: TEST_KEY, fetchImpl });
   const app = express();
   app.use(express.json());
-  app.use('/indexers', indexerRoutes({ service, search }));
+  app.use('/indexers', indexerRoutes({ service, search, solver }));
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: 'internal_error' });
   });
@@ -428,5 +450,89 @@ describe('POST /indexers/:id/test (issue #79)', () => {
     const res = await fetch(`${url}/indexers/ix-missing/test`, { method: 'POST' });
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({ error: 'not_found' });
+  });
+});
+
+describe('GET/PUT /indexers/solver (#245)', () => {
+  it('reports the stored solver URL — null when disabled', async () => {
+    const disabled = await mount(createFakeStore());
+    const res = await fetch(`${disabled}/indexers/solver`);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ url: null });
+
+    const configured = await mount(
+      createFakeStore(),
+      stubSearch,
+      undefined,
+      createSolverStore('http://solver.example.org:8191').store,
+    );
+    const stored = await fetch(`${configured}/indexers/solver`);
+    await expect(stored.json()).resolves.toEqual({ url: 'http://solver.example.org:8191' });
+  });
+
+  it('stores a normalized URL on PUT — and is never read as an indexer id', async () => {
+    const { store, state } = createSolverStore();
+    const url = await mount(createFakeStore(), stubSearch, undefined, store);
+    const res = await fetch(`${url}/indexers/solver`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      // A trailing slash normalizes away (the indexer-URL posture).
+      body: JSON.stringify({ url: 'http://solver.example.org:8191/' }),
+    });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ url: 'http://solver.example.org:8191' });
+    expect(state.setCalls).toEqual(['http://solver.example.org:8191']);
+  });
+
+  it('disables the solver on a null url', async () => {
+    const { store, state } = createSolverStore('http://solver.example.org:8191');
+    const url = await mount(createFakeStore(), stubSearch, undefined, store);
+    const res = await fetch(`${url}/indexers/solver`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: null }),
+    });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ url: null });
+    expect(state.setCalls).toEqual([null]);
+  });
+
+  it('applies the indexer URL SSRF posture to the solver URL', async () => {
+    const { store } = createSolverStore();
+    const url = await mount(createFakeStore(), stubSearch, undefined, store);
+    for (const invalid of [
+      // Embedded userinfo
+      { url: 'http://user:pass@solver.example.org' },
+      // Query parameters
+      { url: 'http://solver.example.org/?x=1' },
+      // Fragments
+      { url: 'http://solver.example.org/#top' },
+    ]) {
+      const res = await fetch(`${url}/indexers/solver`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(invalid),
+      });
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+  });
+
+  it('rejects invalid bodies with 400 invalid_request', async () => {
+    const url = await mount(createFakeStore());
+    for (const invalid of [
+      // Missing url
+      {},
+      // Non-string url
+      { url: 8191 },
+    ]) {
+      const res = await fetch(`${url}/indexers/solver`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(invalid),
+      });
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
   });
 });

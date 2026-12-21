@@ -160,6 +160,12 @@ export async function fetchFeed(
       ...(headers !== undefined ? { headers } : {}),
     });
   } catch (error) {
+    // A composed fetch (the solver wrapper, #245) throws IndexerClientError
+    // with its own static codes — those pass through instead of being
+    // remapped to the network codes below.
+    if (error instanceof IndexerClientError) {
+      throw error;
+    }
     throw new IndexerClientError(classifyFetchError(error).message ?? 'unreachable');
   }
   if (res.status === 401 || res.status === 403) {

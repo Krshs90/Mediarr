@@ -9,9 +9,11 @@ import type { IndexerRelease, IndexerSearchResponse } from '@mediarr/shared';
 import { INDEXER_MEDIA_TYPE_CATEGORIES } from '@mediarr/shared';
 import type { HttpFetch } from '../media-servers/clients.js';
 import { decryptSecret } from '../lib/crypto.js';
+import { definitionNeedsSolver } from './definitions/registry.js';
 import { indexerFailureCode } from './providers/contract.js';
 import { resolveProvider } from './providers/registry.js';
 import { IndexerError } from './service.js';
+import { withSolverFetch, type IndexerSolverSettingsStore } from './solver.js';
 import type { IndexerRow, IndexerStore } from './store.js';
 
 export interface IndexerSearchInput {
@@ -26,6 +28,11 @@ export interface IndexerSearchServiceDeps {
   credentialKey?: string;
   /** Injectable for tests; defaults to the global fetch. */
   fetchImpl?: HttpFetch;
+  /**
+   * FlareSolverr solver settings (M17 slice E, #245); absent = the solver
+   * is disabled and every search fetch stays direct.
+   */
+  solverSettings?: IndexerSolverSettingsStore;
 }
 
 export interface IndexerSearchService {
@@ -60,6 +67,7 @@ async function runOne(
   request: IndexerSearchInput,
   credentialKey: string | undefined,
   fetchImpl: HttpFetch,
+  solverUrl: string | undefined,
 ): Promise<Outcome> {
   // M17 slice B (#242): dispatch through the provider registry. An
   // unregistered protocol is a static per-row failure — no request is
@@ -100,7 +108,14 @@ async function runOne(
         definition: row.definition ?? undefined,
         mediaType: request.mediaType,
       },
-      { fetchImpl },
+      {
+        // The solver wrapper (#245): challenge-shaped rejections retry
+        // through the configured solver; without one the fetch is direct.
+        fetchImpl: withSolverFetch(fetchImpl, {
+          solverUrl,
+          needsSolver: definitionNeedsSolver(row.definition ?? undefined),
+        }),
+      },
     );
     return { kind: 'ok', releases };
   } catch (error) {
@@ -125,10 +140,13 @@ export function createIndexerSearchService(deps: IndexerSearchServiceDeps): Inde
       if (!credentialKey && rows.some((row) => row.apiKey !== null)) {
         throw new IndexerError(503, 'credential_key_required');
       }
+      // One solver read per search (#245): every row composes over the
+      // same configured solver; absent = direct-only, exactly as before.
+      const solverUrl = (await deps.solverSettings?.getUrl()) ?? undefined;
       // Fan out in parallel, merge in store order: dedupe must not depend
       // on which indexer happens to answer first.
       const outcomes = await Promise.all(
-        rows.map((row) => runOne(row, mapped, request, credentialKey, fetchImpl)),
+        rows.map((row) => runOne(row, mapped, request, credentialKey, fetchImpl, solverUrl)),
       );
       const results: IndexerRelease[] = [];
       const errors: IndexerSearchResponse['errors'] = [];

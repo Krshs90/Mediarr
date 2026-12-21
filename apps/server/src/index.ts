@@ -119,6 +119,7 @@ import { createMediaServerService } from './media-servers/service.js';
 import { createIndexerStore } from './indexers/store.js';
 import { createIndexerSearchService } from './indexers/search.js';
 import { createIndexerService } from './indexers/service.js';
+import { createIndexerSolverSettingsStore } from './indexers/solver.js';
 import { SERVER_VERSION } from './version.js';
 
 async function main(): Promise<void> {
@@ -171,15 +172,20 @@ async function main(): Promise<void> {
   // search capability (ModuleContext below); the admin API builds its own
   // instances in app.ts.
   const indexerStore = createIndexerStore(db);
+  // The solver settings (#245) — one store backs the worker-side probes
+  // and searches; the admin API builds its own in app.ts.
+  const indexerSolverSettings = createIndexerSolverSettingsStore(db);
   const indexerHealthService = createIndexerService({
     store: indexerStore,
     credentialKey: config.credentialKey,
+    solverSettings: indexerSolverSettings,
   });
   // One search instance backs both the module capability (ModuleContext
   // below) and the wanted-episode sweep (#29).
   const indexerSearchService = createIndexerSearchService({
     store: indexerStore,
     credentialKey: config.credentialKey,
+    solverSettings: indexerSolverSettings,
   });
   // Download import pipeline (issue #32): the worker-side half — the admin
   // API builds its own store/settings instances in app.ts.

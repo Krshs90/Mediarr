@@ -1,13 +1,19 @@
 import { Router, type NextFunction, type Response } from 'express';
-import { INDEXER_REQUEST, INDEXER_SEARCH_REQUEST } from '@mediarr/shared';
+import { INDEXER_REQUEST, INDEXER_SEARCH_REQUEST, INDEXER_SOLVER_REQUEST } from '@mediarr/shared';
 import { listScraperDefinitions } from './definitions/registry.js';
-import { IndexerError, type IndexerService } from './service.js';
+import { IndexerError, normalizeIndexerUrl, type IndexerService } from './service.js';
 import type { IndexerSearchService } from './search.js';
+import type { IndexerSolverSettingsStore } from './solver.js';
 
 export interface IndexerRouteDeps {
   service: IndexerService;
   /** Search fan-out across enabled indexers (issue #78). */
   search: IndexerSearchService;
+  /**
+   * FlareSolverr solver settings (M17 slice E, #245) — served as
+   * GET/PUT /solver; the same store backs the probe/search composition.
+   */
+  solver: IndexerSolverSettingsStore;
 }
 
 /**
@@ -31,6 +37,41 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
   // definition picker. Pure static data; no request can fail it.
   router.get('/definitions', (_req, res) => {
     res.json(listScraperDefinitions());
+  });
+
+  // FlareSolverr solver settings (M17 slice E, #245): the optional
+  // challenge-solving container Cloudflare-protected indexers route
+  // through; a null url disables it. Static paths register before the
+  // /:id routes so PUT /solver is never read as an id.
+  router.get('/solver', async (_req, res, next) => {
+    try {
+      res.json({ url: await deps.solver.getUrl() });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put('/solver', async (req, res, next) => {
+    try {
+      const parsed = INDEXER_SOLVER_REQUEST.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      const { url } = parsed.data;
+      if (url === null) {
+        await deps.solver.setUrl(null);
+        res.json({ url: null });
+        return;
+      }
+      // The same SSRF posture as indexer URLs (#245): plain http(s), no
+      // userinfo, no fragment, no query parameters.
+      const normalized = normalizeIndexerUrl(url);
+      await deps.solver.setUrl(normalized);
+      res.json({ url: normalized });
+    } catch (error) {
+      respondError(res, next, error);
+    }
   });
 
   router.post('/', async (req, res, next) => {

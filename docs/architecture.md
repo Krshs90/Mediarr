@@ -252,6 +252,13 @@ error is reported alongside) instead of failing the search. Search returns
 release metadata and download links — **grabbing (M10) pushes a release to
 a configured download client**.
 
+Cloudflare-protected sites can route through an optional self-hosted
+[FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) solver:
+configure its URL under Settings → Infrastructure and searches and health
+checks retry challenged requests through the solver, reported with distinct
+`solver_unreachable`/`solver_error` codes. Without a solver configured,
+every request stays direct — the integration is strictly additive.
+
 ## Web UI
 
 The SPA (React + TanStack Query) provides per-module library pages (grid +

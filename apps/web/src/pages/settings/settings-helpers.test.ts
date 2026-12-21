@@ -54,6 +54,7 @@ import {
   qualityProfileErrorText,
   removeQuality,
   rootFolderErrorText,
+  solverSettingsErrorText,
   syncErrorText,
   testResultText,
   userErrorText,
@@ -381,6 +382,19 @@ describe('indexer helpers (issue #80)', () => {
   it('indexerErrorText falls back like the other mappers', () => {
     expect(indexerErrorText(apiError(500, 'something_else'))).toBe('Request failed (HTTP 500).');
     expect(indexerErrorText(null)).toBe('Something went wrong.');
+  });
+
+  it('indexerProbeMessageText maps the solver codes (#245)', () => {
+    expect(indexerProbeMessageText('solver_unreachable')).toContain('could not be reached');
+    expect(indexerProbeMessageText('solver_error')).toContain('could not load the page');
+  });
+
+  it('solverSettingsErrorText maps the solver settings codes (#245)', () => {
+    expect(solverSettingsErrorText(apiError(400, 'invalid_request'))).toContain(
+      'plain http(s) address',
+    );
+    expect(solverSettingsErrorText(apiError(500, 'internal_error'))).toContain('HTTP 500');
+    expect(solverSettingsErrorText(new Error('boom'))).toBe('Something went wrong.');
   });
 
   it('indexerProbeMessageText maps indexer codes and delegates network codes', () => {

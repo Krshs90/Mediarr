@@ -1,0 +1,18 @@
+{
+  "solution": {
+    "url": "https://scraper.example.org/search/abbott/all/",
+    "status": 200,
+    "headers": {
+      "content-type": "text/html; charset=UTF-8",
+      "server": "cloudflare",
+      "cf-ray": "8fc2f3a4b5c6d7e8-FRA"
+    },
+    "response": "<!DOCTYPE html><html><body><table><tr class=\"result-row\"><td class=\"cell-title\"><a href=\"/t/1234567/abbott-elementary-s01e01-1080p-web-dd/\">Abbott Elementary S01E01 1080p WEB-DD</a></td><td class=\"cell-size\">341.2 MB</td></tr></table></body></html>",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  },
+  "status": "ok",
+  "message": "",
+  "startTimestamp": 1766280000000,
+  "endTimestamp": 1766280004213,
+  "version": "3.4.2"
+}
