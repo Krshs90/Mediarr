@@ -1114,9 +1114,12 @@ export type TvFilenameAttributionDto = z.infer<typeof TV_FILENAME_ATTRIBUTION_DT
  * serves usenet; both answer the same `api?t=query` XML shape over HTTP,
  * which the protocol clients (#77) implement. RSS (M17 slice C, #243) adds
  * native public-tracker feeds: plain RSS 2.0 fetched as-is — no api?t=
- * wire core — parsed and title-filtered client-side.
+ * wire core — parsed and title-filtered client-side. Scraper (M17 slice D,
+ * #244) adds definition-driven search for HTML/JSON sites — the shape that
+ * used to require per-site Jackett/Prowlarr definitions — behind one
+ * provider, with the definitions code-owned and curated.
  */
-export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab', 'rss']);
+export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab', 'rss', 'scraper']);
 export type IndexerProtocol = z.infer<typeof INDEXER_PROTOCOL>;
 
 /**
@@ -1146,6 +1149,12 @@ export const INDEXER_DTO = z.object({
   id: z.string(),
   name: z.string(),
   protocol: INDEXER_PROTOCOL,
+  /**
+   * Built-in scraper definition id (M17 slice D, #244) — scraper rows
+   * carry one; every other protocol carries null. The definition selects
+   * the site, its search-URL template and its row/field mappings.
+   */
+  definition: z.string().nullable(),
   baseUrl: z.string(),
   /**
    * Category ids this indexer contributes to searches (the
@@ -1169,17 +1178,36 @@ export type IndexerDto = z.infer<typeof INDEXER_DTO>;
  * stored and queried keyless (#238) — the slot generalizes to "protocol
  * secret", unused by public rss feeds (#243); on edit, omitting it keeps
  * the stored key. PUT is a full replace: omitted categories/enabled fall
- * back to their defaults ([] / true).
+ * back to their defaults ([] / true). `definition` is required for
+ * scraper rows — a built-in definition id (#244) — and refused on every
+ * other protocol.
  */
 export const INDEXER_REQUEST = z.object({
   name: z.string().trim().min(1).max(100),
   protocol: INDEXER_PROTOCOL,
+  /** Built-in scraper definition id (#244); required for scraper, refused otherwise. */
+  definition: z.string().trim().min(1).max(64).optional(),
   baseUrl: z.url(),
   apiKey: z.string().min(1).max(4096).optional(),
   categories: z.array(z.number().int().positive()).default([]),
   enabled: z.boolean().default(true),
 });
 export type IndexerRequest = z.infer<typeof INDEXER_REQUEST>;
+
+/**
+ * A built-in scraper definition summary (M17 slice D, #244) — what the
+ * settings UI lists when configuring a scraper indexer. Definitions are
+ * code-owned and curated (never user-authored): the summary carries the
+ * id, the display name, the response format and the canonical site URL
+ * that seeds the base-URL field.
+ */
+export const INDEXER_DEFINITION_DTO = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  format: z.enum(['html', 'json']),
+  defaultBaseUrl: z.string(),
+});
+export type IndexerDefinitionDto = z.infer<typeof INDEXER_DEFINITION_DTO>;
 
 /**
  * One normalized release from an indexer search (issue #77). Torznab and

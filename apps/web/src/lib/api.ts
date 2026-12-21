@@ -23,6 +23,7 @@ import type {
   EpisodeNamingDto,
   EpisodeNamingPreviewDto,
   HealthResponse,
+  IndexerDefinitionDto,
   IndexerDto,
   IndexerRequest,
   IndexerSearchResponse,
@@ -171,6 +172,10 @@ export const api = {
   // Indexer management (M4, issue #80). API keys are write-only: the DTO
   // never carries one, and an update that omits it keeps the stored key.
   indexers: () => request<IndexerDto[]>('/api/v1/indexers'),
+  // Built-in scraper definitions (M17 slice D, #244): code-owned and
+  // curated — a scraper indexer's definition picker lists these.
+  indexerDefinitions: () =>
+    request<IndexerDefinitionDto[]>('/api/v1/indexers/definitions'),
   createIndexer: (body: IndexerRequest) =>
     request<IndexerDto>('/api/v1/indexers', {
       method: 'POST',

@@ -49,6 +49,17 @@ export interface IndexerSearchRequest {
   query: string;
   /** Result cap; advisory `limit` parameter plus a client-side slice. */
   limit?: number;
+  /**
+   * Built-in scraper definition id (M17 slice D, #244) — consumed by the
+   * scraper provider only; torznab/newznab/rss ignore it.
+   */
+  definition?: string;
+  /**
+   * The media module id the search is for ('tv', …) — consumed by the
+   * scraper provider's per-media-type category mapping only; the other
+   * providers get category ids instead (#78's gate runs upstream).
+   */
+  mediaType?: string;
 }
 
 const xmlParser = new XMLParser({
@@ -132,16 +143,22 @@ function buildSearchUrl(request: IndexerSearchRequest): string {
 /**
  * The shared wire fetch: timeout, the status→static-code mapping (#240's
  * keyed/keyless 401/403 split included) and the body read. Reused by the
- * rss provider (#243), which fetches feed URLs verbatim.
+ * rss provider (#243), which fetches feed URLs verbatim, and the scraper
+ * provider (#244), which adds its browser-like baseline headers.
  */
 export async function fetchFeed(
   url: string,
   fetchImpl: HttpFetch,
   hasKey: boolean,
+  /** Extra request headers — only the scraper provider (#244) sends any. */
+  headers?: Record<string, string>,
 ): Promise<string> {
   let res;
   try {
-    res = await fetchImpl(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      ...(headers !== undefined ? { headers } : {}),
+    });
   } catch (error) {
     throw new IndexerClientError(classifyFetchError(error).message ?? 'unreachable');
   }

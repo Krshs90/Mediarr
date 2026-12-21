@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
@@ -56,6 +58,7 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     id: randomUUID(),
     name: 'fixture-indexer',
     protocol: 'torznab',
+    definition: null,
     baseUrl: 'https://one.example.org',
     apiKey: encryptSecret(TEST_KEY, 'key-one'),
     categories: [],
@@ -452,5 +455,78 @@ describe('rss fan-out (M17 slice C, #243)', () => {
     expect(response.results.map((release) => release.title)).toEqual([
       'Abbott Elementary S01E02',
     ]);
+  });
+});
+
+describe('scraper fan-out (M17 slice D, #244)', () => {
+  function fixture(name: string): string {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- every call site passes a literal fixture name; the path is anchored to this test file
+    return readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
+  }
+
+  it('routes a scraper row through its definition and maps the page', async () => {
+    const captured: string[] = [];
+    const scraperRow = seedRow({
+      name: 'scraper-one',
+      protocol: 'scraper',
+      definition: 'proof-table',
+      baseUrl: 'https://scraper.example.org',
+      apiKey: null,
+      // Ids that do not overlap the TV mapping: scrapers carry no category
+      // vocabulary, so the #78 gate must not skip the row (#243's posture).
+      categories: [9999],
+    });
+    const service = createService(
+      [scraperRow],
+      routedFetch(
+        [{ baseUrl: 'https://scraper.example.org', body: fixture('scraper-table.html') }],
+        captured,
+      ),
+    );
+    const response = await service.search({ query: 'Abbott', mediaType: 'tv' });
+    expect(response.errors).toEqual([]);
+    expect(response.results.map((release) => release.title)).toEqual([
+      'Abbott Elementary S01E01 1080p WEB-DD P5 H264-iND',
+      'Abbott Elementary S01E02 720p WEB-DL AAC2.0 H264-KOGi',
+      'Abbott Elementary S01E03 1080p WEB-DL DD P5 H264-iND',
+    ]);
+    const [url] = captured;
+    if (!url) throw new Error('expected the scraper to fetch');
+    // The definition's template against the stored base — the query is
+    // URL-encoded, and the proof-table definition maps no {category}.
+    expect(url).toBe('https://scraper.example.org/search/Abbott/all/');
+  });
+
+  it('isolates an unresolvable definition into the errors array without a request', async () => {
+    const captured: string[] = [];
+    const ghost = seedRow({
+      name: 'scraper-gone',
+      protocol: 'scraper',
+      definition: 'no-such-site',
+      baseUrl: 'https://ghost.example.org',
+      apiKey: null,
+    });
+    const good = seedRow({
+      name: 'good',
+      baseUrl: 'https://good.example.org',
+      apiKey: encryptSecret(TEST_KEY, 'key-good'),
+    });
+    const service = createService(
+      [ghost, good],
+      routedFetch(
+        [
+          {
+            baseUrl: 'https://good.example.org',
+            body: feed([{ title: 'G', guid: 'g-g', url: 'https://good.example/g.torrent' }]),
+          },
+        ],
+        captured,
+      ),
+    );
+    const response = await service.search({ query: 'q', mediaType: 'tv' });
+    expect(response.results.map((release) => release.title)).toEqual(['G']);
+    expect(response.errors).toEqual([{ indexerId: ghost.id, code: 'unknown_definition' }]);
+    // The failure resolves before any request — only the good row fetched.
+    expect(captured).toHaveLength(1);
   });
 });

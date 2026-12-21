@@ -14,6 +14,8 @@ export interface IndexerRow {
   id: string;
   name: string;
   protocol: IndexerProtocol;
+  /** Built-in scraper definition id (#244); null for every other protocol. */
+  definition: string | null;
   baseUrl: string;
   /** AES-256-GCM ciphertext (base64.iv.base64.tag.base64.data), never plaintext;
    * null for public indexers that authenticate nothing (#238). */
@@ -33,6 +35,7 @@ export interface IndexerStore {
   insert(row: {
     name: string;
     protocol: IndexerProtocol;
+    definition: string | null;
     baseUrl: string;
     apiKey: string | null;
     categories: number[];
@@ -43,6 +46,7 @@ export interface IndexerStore {
     patch: {
       name?: string;
       protocol?: IndexerProtocol;
+      definition?: string | null;
       baseUrl?: string;
       apiKey?: string | null;
       categories?: number[];

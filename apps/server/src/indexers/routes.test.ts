@@ -40,6 +40,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
         id: randomUUID(),
         name: row.name,
         protocol: row.protocol,
+        definition: row.definition,
         baseUrl: row.baseUrl,
         apiKey: row.apiKey,
         categories: row.categories,
@@ -55,6 +56,7 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
       if (!row) return null;
       if (patch.name !== undefined) row.name = patch.name;
       if (patch.protocol !== undefined) row.protocol = patch.protocol;
+      if (patch.definition !== undefined) row.definition = patch.definition;
       if (patch.baseUrl !== undefined) row.baseUrl = patch.baseUrl;
       if (patch.apiKey !== undefined) row.apiKey = patch.apiKey;
       if (patch.categories !== undefined) row.categories = patch.categories;
@@ -79,6 +81,7 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     id: randomUUID(),
     name: 'NZBGeek',
     protocol: 'newznab',
+    definition: null,
     baseUrl: 'https://indexer.example.org/api',
     apiKey: 'seeded-ciphertext',
     categories: [5070],
@@ -142,6 +145,7 @@ describe('indexer config routes (issue #76)', () => {
         id: row.id,
         name: 'NZBGeek',
         protocol: 'newznab',
+        definition: null,
         baseUrl: 'https://indexer.example.org/api',
         categories: [5070],
         enabled: true,
@@ -150,6 +154,22 @@ describe('indexer config routes (issue #76)', () => {
       },
     ]);
     expect(JSON.stringify(body)).not.toContain('apiKey');
+  });
+
+  it('lists the built-in scraper definitions (#244)', async () => {
+    const url = await mount(createFakeStore());
+    const res = await fetch(`${url}/indexers/definitions`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<Record<string, unknown>>;
+    expect(Array.isArray(body)).toBe(true);
+    // Slice F (#246) adds definitions; the proof definition is the stable
+    // anchor, so the assertion is contain-equal rather than a full match.
+    expect(body).toContainEqual({
+      id: 'proof-table',
+      displayName: 'Proof Table (framework fixture)',
+      format: 'html',
+      defaultBaseUrl: 'https://proof.example.org',
+    });
   });
 
   it('creates with 201, applies request defaults, and normalizes the URL', async () => {

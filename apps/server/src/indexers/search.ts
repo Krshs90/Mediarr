@@ -94,6 +94,11 @@ async function runOne(
         categories,
         query: request.query,
         limit: request.limit,
+        // The scraper provider (#244) resolves its definition from the row
+        // and maps the media type to the site's category vocabulary; the
+        // wire providers ignore both fields.
+        definition: row.definition ?? undefined,
+        mediaType: request.mediaType,
       },
       { fetchImpl },
     );

@@ -10,7 +10,7 @@ on top, and tells you what aired, what is missing, and what to look for.
 - **`TMDB_API_KEY`** for metadata (search, series details, episode lists,
   the daily refresh). Without it, metadata routes answer
   `provider_not_configured` — everything else keeps working.
-- At least one **indexer** (Torznab/Newznab/RSS) for release search — optional.
+- At least one **indexer** (Torznab/Newznab/RSS/scraper) for release search — optional.
 
 ## Library and tracking
 

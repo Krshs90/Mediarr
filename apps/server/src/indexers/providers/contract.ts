@@ -32,6 +32,11 @@ export interface IndexerProbeConfig {
   /** Protocol secret — the indexer API key today (#238); absent = anonymous. */
   apiKey?: string;
   categories: number[];
+  /**
+   * Built-in scraper definition id (M17 slice D, #244) — the scraper
+   * probe resolves its definition through this; other providers ignore it.
+   */
+  definition?: string;
 }
 
 /**

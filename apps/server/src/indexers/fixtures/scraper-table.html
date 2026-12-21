@@ -1,0 +1,46 @@
+<!doctype html>
+<!--
+  The proof-table fixture page (M17 slice D, #244): a generic table-based
+  search result page. Row 1 carries a magnet link; row 2 a relative .torrent
+  href; row 3 unparseable size/seeders text and no guid cell; row 4 a dead
+  (javascript:) link and row 5 no link at all — the last two are dropped.
+-->
+<html>
+  <body>
+    <div class="results">
+      <table>
+        <tr class="result-row">
+          <td class="cell-title"><a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=abbott.elementary.s01e01.1080p.web-dd.p5.h264-ind">Abbott Elementary S01E01 1080p WEB-DD P5 H264-iND</a></td>
+          <td class="cell-size">1.5 GB</td>
+          <td class="cell-seed">23</td>
+          <td class="cell-leech">4</td>
+          <td class="cell-id" data-id="proof-1001"></td>
+        </tr>
+        <tr class="result-row">
+          <td class="cell-title"><a href="/download/1002.torrent">Abbott Elementary S01E02 720p WEB-DL AAC2.0 H264-KOGi</a></td>
+          <td class="cell-size">700 MB</td>
+          <td class="cell-seed">128</td>
+          <td class="cell-id" data-id="proof-1002"></td>
+        </tr>
+        <tr class="result-row">
+          <td class="cell-title"><a href="/download/1003.torrent">Abbott Elementary S01E03 1080p WEB-DL DD P5 H264-iND</a></td>
+          <td class="cell-size">N/A</td>
+          <td class="cell-seed">1.2k</td>
+          <td class="cell-leech">17</td>
+        </tr>
+        <tr class="result-row">
+          <td class="cell-title"><a href="javascript:void(0)">Abbott Elementary S01E04 1080p WEB-DD P5 H264-iND (dead link)</a></td>
+          <td class="cell-size">2.0 GB</td>
+          <td class="cell-seed">5</td>
+          <td class="cell-id" data-id="proof-1004"></td>
+        </tr>
+        <tr class="result-row">
+          <td class="cell-title">Abbott Elementary S01E05 1080p WEB-DD P5 H264-iND (no link)</td>
+          <td class="cell-size">2.0 GB</td>
+          <td class="cell-seed">5</td>
+          <td class="cell-id" data-id="proof-1005"></td>
+        </tr>
+      </table>
+    </div>
+  </body>
+</html>

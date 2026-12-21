@@ -21,6 +21,7 @@ function fakeService(options: FakeServiceOptions): FakeIndexerService {
         id: indexer.id,
         name: indexer.name,
         protocol: 'torznab' as const,
+        definition: null,
         baseUrl: 'https://example.invalid/api',
         categories: [],
         enabled: indexer.enabled ?? true,

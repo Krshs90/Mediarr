@@ -15,6 +15,7 @@ import type { IndexerRow, IndexerStore } from '../store.js';
 import { newznabProvider } from './newznab.js';
 import { resolveProvider } from './registry.js';
 import { rssProvider } from './rss.js';
+import { scraperProvider } from './scraper.js';
 import { torznabProvider } from './torznab.js';
 
 const TEST_KEY = '1111111111111111111111111111111111111111111111111111111111111111';
@@ -67,6 +68,7 @@ function seedRow(overrides: Partial<IndexerRow> = {}): IndexerRow {
     id: randomUUID(),
     name: 'fixture-indexer',
     protocol: 'torznab',
+    definition: null,
     baseUrl: 'https://one.example.org',
     apiKey: encryptSecret(TEST_KEY, 'key-one'),
     categories: [],
@@ -107,9 +109,10 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
     expect(resolveProvider('torznab')).toBe(torznabProvider);
     expect(resolveProvider('newznab')).toBe(newznabProvider);
     expect(resolveProvider('rss')).toBe(rssProvider);
-    // A protocol whose provider has not landed (slice D's scraper
-    // framework) — callers map the miss.
-    expect(resolveProvider('scraper')).toBeUndefined();
+    // The scraper framework (slice D, #244) landed as one provider.
+    expect(resolveProvider('scraper')).toBe(scraperProvider);
+    // A protocol whose provider has not landed — callers map the miss.
+    expect(resolveProvider('future-protocol')).toBeUndefined();
     expect(resolveProvider('')).toBeUndefined();
   });
 
@@ -156,9 +159,8 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
     const ghost = seedRow({
       name: 'ghost',
       // The API/DB enum gates writes; a row like this means corruption —
-      // or a protocol whose provider has not landed (slice D's scraper
-      // framework is the next).
-      protocol: 'scraper' as IndexerProtocol,
+      // or a protocol whose provider has not landed.
+      protocol: 'future-protocol' as IndexerProtocol,
       baseUrl: 'https://ghost.example.org',
     });
     const real = seedRow({ baseUrl: 'https://one.example.org' });
@@ -188,7 +190,7 @@ describe('indexer provider registry (M17 slice B, #242)', () => {
   it('probes an unregistered protocol as unhealthy with a static code', async () => {
     const ghost = seedRow({
       name: 'ghost',
-      protocol: 'scraper' as IndexerProtocol,
+      protocol: 'future-protocol' as IndexerProtocol,
       baseUrl: 'https://ghost.example.org',
     });
     const store = createFakeStore([ghost]);

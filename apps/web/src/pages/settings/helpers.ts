@@ -168,6 +168,7 @@ export const INDEXER_PROTOCOL_LABEL: Record<IndexerProtocol, string> = {
   torznab: 'Torznab',
   newznab: 'Newznab',
   rss: 'RSS',
+  scraper: 'Scraper',
 };
 
 /**
@@ -184,6 +185,10 @@ export function indexerProbeMessageText(message: string | undefined): string {
       return 'The indexer is rate limiting requests — try again later.';
     case 'malformed_feed':
       return 'The indexer answered with something that is not a feed — the API path is likely wrong.';
+    case 'malformed_page':
+      return 'The indexer answered with a page Mediarr could not parse.';
+    case 'unknown_definition':
+      return 'This indexer points at a site definition that is no longer built in — edit it and pick another.';
     case 'search_failed':
       return 'The health probe failed.';
     default:

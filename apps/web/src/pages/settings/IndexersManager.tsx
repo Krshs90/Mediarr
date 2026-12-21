@@ -4,7 +4,12 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type { IndexerDto, IndexerProtocol, IndexerRequest } from '@mediarr/shared';
+import type {
+  IndexerDefinitionDto,
+  IndexerDto,
+  IndexerProtocol,
+  IndexerRequest,
+} from '@mediarr/shared';
 import {
   INDEXER_PROTOCOL_LABEL,
   indexerCategoriesText,
@@ -20,6 +25,15 @@ import {
 export function IndexersManager() {
   const queryClient = useQueryClient();
   const indexers = useQuery({ queryKey: ['indexers'], queryFn: api.indexers });
+  // Built-in scraper definitions (#244) feed the definition picker and the
+  // site label on scraper rows.
+  const definitions = useQuery({
+    queryKey: ['indexer-definitions'],
+    queryFn: api.indexerDefinitions,
+  });
+  const definitionNames = new Map(
+    (definitions.data ?? []).map((definition) => [definition.id, definition.displayName]),
+  );
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<IndexerDto | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -54,8 +68,8 @@ export function IndexersManager() {
 
       {indexers.data?.length === 0 && !showForm && (
         <p className="text-sm text-zinc-400">
-          No indexers configured yet. Add a Torznab, Newznab or RSS indexer to enable release
-          searches.
+          No indexers configured yet. Add a Torznab, Newznab, RSS or scraper indexer to enable
+          release searches.
         </p>
       )}
 
@@ -88,11 +102,18 @@ export function IndexersManager() {
                   )}
                 </div>
                 <p className="truncate text-xs text-zinc-500">
-                  {/* Feed indexers carry no category vocabulary (#243) — the
-                   category summary would misdescribe them. */}
-                  {indexer.protocol === 'rss'
-                    ? indexer.baseUrl
-                    : `${indexer.baseUrl} · ${indexerCategoriesText(indexer.categories)}`}
+                  {/* Feed indexers carry no category vocabulary (#243) and
+                   scraper rows carry a definition instead (#244) — the
+                   category summary would misdescribe both. */}
+                  {indexer.protocol === 'scraper'
+                    ? `${indexer.baseUrl} · ${
+                        indexer.definition !== null
+                          ? (definitionNames.get(indexer.definition) ?? indexer.definition)
+                          : 'no definition'
+                      }`
+                    : indexer.protocol === 'rss'
+                      ? indexer.baseUrl
+                      : `${indexer.baseUrl} · ${indexerCategoriesText(indexer.categories)}`}
                 </p>
                 {!indexer.enabled ? (
                   <p className="text-xs text-zinc-500">
@@ -173,7 +194,12 @@ export function IndexersManager() {
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
-        <IndexerForm initial={editing} onSaved={closeForm} onCancel={closeForm} />
+        <IndexerForm
+          initial={editing}
+          definitions={definitions.data ?? []}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
       ) : (
         <button
           type="button"
@@ -192,16 +218,20 @@ export function IndexersManager() {
 
 function IndexerForm({
   initial,
+  definitions,
   onSaved,
   onCancel,
 }: {
   initial: IndexerDto | null;
+  /** Built-in scraper definitions (#244) the picker lists. */
+  definitions: IndexerDefinitionDto[];
   onSaved: () => void;
   onCancel: () => void;
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(initial?.name ?? '');
   const [protocol, setProtocol] = useState<IndexerProtocol>(initial?.protocol ?? 'torznab');
+  const [definitionId, setDefinitionId] = useState(initial?.definition ?? '');
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
   const [categoriesInput, setCategoriesInput] = useState(
@@ -214,6 +244,16 @@ function IndexerForm({
   // field (raw feeds carry no category vocabulary — relevance comes from
   // which feed is configured).
   const isRss = protocol === 'rss';
+  // Scraper rows (#244) are public-site shapes like feeds: no key field
+  // (definitions carry no auth) and no category field (the definition's
+  // per-media-type mapping drives the search URL).
+  const isScraper = protocol === 'scraper';
+  const activeDefinition = definitions.find((definition) => definition.id === definitionId);
+  const urlPlaceholder = isRss
+    ? 'https://tracker.example.org/rss?cat=5040'
+    : isScraper
+      ? (activeDefinition?.defaultBaseUrl ?? 'https://tracker.example.org')
+      : 'https://indexers.example.org/api';
 
   const saveMutation = useMutation({
     mutationFn: (body: IndexerRequest) =>
@@ -225,12 +265,25 @@ function IndexerForm({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    const parsed = parseIndexerCategories(categoriesInput);
-    if (!parsed.ok) {
-      setError('Category ids must be positive integers, separated by commas.');
+    if (isScraper && definitionId === '') {
+      setError('Pick a site definition.');
       return;
     }
-    const request: IndexerRequest = { name, protocol, baseUrl, categories: parsed.categories, enabled };
+    // Scraper rows carry no categories (#244): the hidden field is skipped
+    // entirely so stale text can't leak into the request.
+    let categories: number[] = [];
+    if (!isScraper) {
+      const parsed = parseIndexerCategories(categoriesInput);
+      if (!parsed.ok) {
+        setError('Category ids must be positive integers, separated by commas.');
+        return;
+      }
+      categories = parsed.categories;
+    }
+    const request: IndexerRequest = { name, protocol, baseUrl, categories, enabled };
+    if (isScraper) {
+      request.definition = definitionId;
+    }
     if (apiKey !== '') {
       request.apiKey = apiKey;
     }
@@ -279,9 +332,51 @@ function IndexerForm({
             <option value="torznab">Torznab</option>
             <option value="newznab">Newznab</option>
             <option value="rss">RSS</option>
+            <option value="scraper">Scraper</option>
           </select>
         </div>
       </div>
+
+      {isScraper && (
+        <div>
+          <label htmlFor="indexer-definition" className={labelClass}>
+            Site definition
+          </label>
+          <select
+            id="indexer-definition"
+            value={definitionId}
+            required
+            className={inputClass}
+            onChange={(event) => {
+              const nextId = event.target.value;
+              setDefinitionId(nextId);
+              // Seeding the base URL: on create the definition's default
+              // site fills the field (the user can still point it at a
+              // mirror); on edit the stored URL wins.
+              if (initial === null) {
+                const next = definitions.find((definition) => definition.id === nextId);
+                if (next !== undefined) {
+                  setBaseUrl(next.defaultBaseUrl);
+                }
+              }
+            }}
+          >
+            <option value="" disabled>
+              Select a definition…
+            </option>
+            {definitions.map((definition) => (
+              <option key={definition.id} value={definition.id}>
+                {definition.displayName}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-zinc-500">
+            Built-in, curated definitions ship with Mediarr. The base URL
+            starts at the definition&apos;s default site — change it to point
+            at a mirror.
+          </p>
+        </div>
+      )}
 
       <div>
         <label htmlFor="indexer-url" className={labelClass}>
@@ -293,9 +388,7 @@ function IndexerForm({
           onChange={(event) => setBaseUrl(event.target.value)}
           required
           type="url"
-          placeholder={
-            isRss ? 'https://tracker.example.org/rss?cat=5040' : 'https://indexers.example.org/api'
-          }
+          placeholder={urlPlaceholder}
           className={inputClass}
         />
         {isRss && (
@@ -306,7 +399,7 @@ function IndexerForm({
         )}
       </div>
 
-      {!isRss && (
+      {!isRss && !isScraper && (
         <div>
           <label htmlFor="indexer-api-key" className={labelClass}>
             API key{' '}
@@ -324,7 +417,7 @@ function IndexerForm({
         </div>
       )}
 
-      {!isRss && (
+      {!isRss && !isScraper && (
         <div>
           <label htmlFor="indexer-categories" className={labelClass}>
             Categories

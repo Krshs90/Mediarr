@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Response } from 'express';
 import { INDEXER_REQUEST, INDEXER_SEARCH_REQUEST } from '@mediarr/shared';
+import { listScraperDefinitions } from './definitions/registry.js';
 import { IndexerError, type IndexerService } from './service.js';
 import type { IndexerSearchService } from './search.js';
 
@@ -23,6 +24,13 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
     } catch (error) {
       next(error);
     }
+  });
+
+  // Built-in scraper definitions (M17 slice D, #244): code-owned and
+  // curated — the settings UI lists them for a scraper indexer's
+  // definition picker. Pure static data; no request can fail it.
+  router.get('/definitions', (_req, res) => {
+    res.json(listScraperDefinitions());
   });
 
   router.post('/', async (req, res, next) => {
