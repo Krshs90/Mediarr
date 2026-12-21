@@ -383,6 +383,15 @@ function IndexerForm({
               requests go through FlareSolverr.
             </p>
           )}
+          {activeDefinition?.categories !== undefined && (
+            <p className="mt-1 text-xs text-zinc-500">
+              Searches narrow by media type:{' '}
+              {Object.entries(activeDefinition.categories)
+                .map(([mediaType, value]) => `${mediaType} → ${String(value)}`)
+                .join(', ')}
+              . Unmapped media types search every category.
+            </p>
+          )}
         </div>
       )}
 

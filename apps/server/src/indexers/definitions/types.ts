@@ -12,11 +12,22 @@
  * One field mapping. For html definitions `selector` is a CSS selector
  * within the result row and `attr` reads an attribute instead of the text
  * content. For json definitions `selector` is a dot path into the item
- * object (`attr` is unused — json values are read directly).
+ * object (`attr` is unused — json values are read directly). `capture`
+ * post-processes whatever the mapping extracted, in both formats.
  */
 export interface ScraperFieldMapping {
   selector: string;
   attr?: string;
+  /**
+   * An optional extraction regex (M17 slice F, #246): the first capture
+   * group of the first match becomes the value; no match yields null —
+   * the never-guess posture (#77). Sites carry identities embedded in
+   * larger strings — an info hash inside a magnet href, a size beside a
+   * nested mobile duplicate — and the definition declares the extraction
+   * the way it declares selectors. The regex is code-reviewed like every
+   * other definition field; keep it linear (no nested quantifiers).
+   */
+  capture?: string;
 }
 
 /**
@@ -60,6 +71,17 @@ export interface ScraperDefinition {
    * before. Real sites declare it as they are verified (slice F, #246).
    */
   needsSolver?: boolean;
+  /**
+   * An optional template the mapped downloadUrl value is expanded through
+   * before the grabbable-link gate (M17 slice F, #246): `{value}` is
+   * replaced by the mapped (and captured, if declared) text. Sites that
+   * expose a bare info hash instead of a link — the apibay-style JSON API
+   * — declare `magnet:?xt=urn:btih:{value}` so their rows carry a
+   * grabbable magnet like every other provider shape. The expanded value
+   * goes through the same resolveDownloadUrl gate: a template cannot
+   * smuggle a non-grabbable link past it.
+   */
+  downloadUrlTemplate?: string;
   /** html: CSS selector matching a result row within each fetched page. */
   rowsSelector?: string;
   /** json: dot path to the items array; omitted = the parsed body IS the array. */

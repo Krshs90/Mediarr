@@ -252,6 +252,11 @@ error is reported alongside) instead of failing the search. Search returns
 release metadata and download links — **grabbing (M10) pushes a release to
 a configured download client**.
 
+The scraper protocol's definitions are curated and code-reviewed: 1337x
+(routed through the solver), The Pirate Bay's public JSON API and Nyaa
+ship built-in; new sites are future definition files, never user-authored
+selectors.
+
 Cloudflare-protected sites can route through an optional self-hosted
 [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) solver:
 configure its URL under Settings → Infrastructure and searches and health
