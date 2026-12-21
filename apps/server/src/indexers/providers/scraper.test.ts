@@ -373,4 +373,26 @@ describe('scraper provider (M17 slice D, #244)', () => {
       }),
     ).toEqual({ ok: false, message: 'unreachable' });
   });
+
+  it('keeps the grabbable-link gate over an expanded download template', async () => {
+    // The template expands before the gate (M17 slice F, #246) — a
+    // template that yields a non-magnet, non-http(s) value cannot smuggle
+    // a row past resolveDownloadUrl; the row drops exactly as a dead href
+    // would in the wire protocols.
+    const provider = providerWith({
+      ...JSON_DEFINITION,
+      id: 'templated',
+      displayName: 'Templated fixture',
+      downloadUrlTemplate: 'ftp.example:{value}',
+    });
+    const body = JSON.stringify({
+      results: [
+        { name: 'Templated', magnet: 'x', size: '1', seeders: '1', leechers: '0', id: 't-1' },
+      ],
+    });
+    const releases = await provider.search({ ...SEARCH, definition: 'templated' }, {
+      fetchImpl: fakeFetch({ body }),
+    });
+    expect(releases).toEqual([]);
+  });
 });

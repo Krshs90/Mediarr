@@ -1,16 +1,24 @@
 /**
  * The built-in scraper definition registry (M17 slice D, #244).
- * Code-owned and curated — slice F (#246) adds the real sites as new
- * definition files plus one entry here. A definition id is what an
+ * Code-owned and curated: the framework's proof definition plus the
+ * curated real sites (slice F, #246). A definition id is what an
  * indexer row's `definition` column stores; an id that no longer resolves
  * (a corrupted row, or a definition dropped by an upgrade) is a static
  * failure code, never a guess.
  */
 import type { IndexerDefinitionDto } from '@mediarr/shared';
+import { definition1337x } from './1337x.js';
+import { nyaaDefinition } from './nyaa.js';
 import { proofTableDefinition } from './proof-table.js';
+import { tpbDefinition } from './tpb.js';
 import type { ScraperDefinition } from './types.js';
 
-const definitions: readonly ScraperDefinition[] = [proofTableDefinition];
+const definitions: readonly ScraperDefinition[] = [
+  proofTableDefinition,
+  tpbDefinition,
+  nyaaDefinition,
+  definition1337x,
+];
 
 /** The built-in definitions by id — the scraper provider's default map. */
 export const SCRAPER_DEFINITIONS: ReadonlyMap<string, ScraperDefinition> = new Map(
@@ -35,12 +43,16 @@ export function definitionNeedsSolver(id: string | undefined): boolean {
 
 /** Every built-in definition as a settings-UI summary (#244). */
 export function listScraperDefinitions(): IndexerDefinitionDto[] {
-  return definitions.map(({ id, displayName, format, defaultBaseUrl, needsSolver }) => ({
-    id,
-    displayName,
-    format,
-    defaultBaseUrl,
-    // Omitted unless declared — needsSolver stays optional in the DTO (#245).
-    ...(needsSolver === true ? { needsSolver: true } : {}),
-  }));
+  return definitions.map(
+    ({ id, displayName, format, defaultBaseUrl, needsSolver, categories }) => ({
+      id,
+      displayName,
+      format,
+      defaultBaseUrl,
+      // Omitted unless declared — the solver flag and the category
+      // mapping stay optional in the DTO (#245, #246).
+      ...(needsSolver === true ? { needsSolver: true } : {}),
+      ...(categories !== undefined ? { categories } : {}),
+    }),
+  );
 }

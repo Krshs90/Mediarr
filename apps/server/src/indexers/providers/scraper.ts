@@ -14,6 +14,12 @@
  * baseline header set, so the status/timeout classification and the
  * injectable fetchImpl — slice E's solver-wrapper composition point —
  * stay in one place.
+ *
+ * The mapping contract carries two extraction seams for the curated
+ * sites (slice F, #246): a field's `capture` regex lifts an identity
+ * embedded in a larger string (an info hash inside a magnet href), and a
+ * definition's `downloadUrlTemplate` expands a bare info hash into the
+ * magnet the grab layer accepts (the apibay-style JSON API).
  */
 import { parseHTML } from 'linkedom';
 import type { IndexerRelease } from '@mediarr/shared';
@@ -93,6 +99,19 @@ function sizeFromText(text: string | null): number | null {
 }
 
 /**
+ * The downloadUrl template expansion (M17 slice F, #246): `{value}` is
+ * replaced by the mapped (and captured, if declared) text. A definition
+ * without a template passes the value through unchanged — and the result
+ * still goes through resolveDownloadUrl, so a template cannot smuggle a
+ * non-grabbable link past the gate.
+ */
+function expandDownloadUrl(definition: ScraperDefinition, value: string): string {
+  return definition.downloadUrlTemplate === undefined
+    ? value
+    : definition.downloadUrlTemplate.replaceAll('{value}', value);
+}
+
+/**
  * The mapped href → a fetchable download URL: a magnet: URI passes
  * through; a relative http(s) href resolves against the page's base;
  * anything else (javascript:, data:, garbage) is refused — a row without
@@ -132,6 +151,22 @@ function parseRows(body: string, selector: string): PageElement[] {
   return document.querySelectorAll(selector);
 }
 
+/**
+ * The mapping's `capture` extraction (M17 slice F, #246): the first
+ * capture group of the first match becomes the value; no match = null —
+ * the never-guess posture (#77). The regex source comes from code-reviewed
+ * definitions, never user input — the same trust level as the selectors
+ * themselves; definition-declared captures stay linear.
+ */
+function capturedValue(mapping: ScraperFieldMapping, value: string | null): string | null {
+  if (mapping.capture === undefined || value === null) {
+    return value;
+  }
+  // eslint-disable-next-line security/detect-unsafe-regex -- definition-declared extraction regexes are code-reviewed and kept linear (#246)
+  const match = new RegExp(mapping.capture).exec(value);
+  return match === null ? null : (match[1] ?? null);
+}
+
 /** The html field's text (or attribute) within a row; absent = null. */
 function fieldText(row: PageElement, mapping: ScraperFieldMapping | undefined): string | null {
   if (mapping === undefined) {
@@ -141,7 +176,10 @@ function fieldText(row: PageElement, mapping: ScraperFieldMapping | undefined): 
   if (element === null) {
     return null;
   }
-  return asString(mapping.attr !== undefined ? element.getAttribute(mapping.attr) : element.textContent);
+  return capturedValue(
+    mapping,
+    asString(mapping.attr !== undefined ? element.getAttribute(mapping.attr) : element.textContent),
+  );
 }
 
 /** Seeder/leecher text: only a pure number maps ("1.2k" stays null). */
@@ -159,7 +197,7 @@ function htmlRowToRelease(
   if (title === null || href === null) {
     return null;
   }
-  const downloadUrl = resolveDownloadUrl(href, baseUrl);
+  const downloadUrl = resolveDownloadUrl(expandDownloadUrl(definition, href), baseUrl);
   if (downloadUrl === null) {
     return null;
   }
@@ -193,7 +231,9 @@ function jsonText(
   record: Record<string, unknown>,
   mapping: ScraperFieldMapping | undefined,
 ): string | null {
-  return mapping === undefined ? null : asString(valueAtPath(record, mapping.selector));
+  return mapping === undefined
+    ? null
+    : capturedValue(mapping, asString(valueAtPath(record, mapping.selector)));
 }
 
 function jsonItemToRelease(
@@ -210,7 +250,7 @@ function jsonItemToRelease(
   if (title === null || href === null) {
     return null;
   }
-  const downloadUrl = resolveDownloadUrl(href, baseUrl);
+  const downloadUrl = resolveDownloadUrl(expandDownloadUrl(definition, href), baseUrl);
   if (downloadUrl === null) {
     return null;
   }

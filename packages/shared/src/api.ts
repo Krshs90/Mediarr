@@ -1212,6 +1212,14 @@ export const INDEXER_DEFINITION_DTO = z.object({
    * FlareSolverr solver. Omitted when the definition needs none.
    */
   needsSolver: z.boolean().optional(),
+  /**
+   * The definition's per-media-type category mapping (M17 slice F, #246):
+   * the media-type key maps to the site's own category value its search
+   * URL carries for that type. The settings UI shows it read-only — the
+   * mapping is code-owned, never user-authored. Omitted when the
+   * definition maps none.
+   */
+  categories: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
 });
 export type IndexerDefinitionDto = z.infer<typeof INDEXER_DEFINITION_DTO>;
 

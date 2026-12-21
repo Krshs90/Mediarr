@@ -1,8 +1,9 @@
 /**
- * Built-in definition registry tests (M17 slice D, #244). Definitions are
- * code-owned and code-reviewed; these tests are the machine-enforced half
- * of that review — the SSRF posture every defaultBaseUrl passes through,
- * the template/field invariants the provider relies on, and id resolution.
+ * Built-in definition registry tests (M17 slice D, #244; slice F, #246).
+ * Definitions are code-owned and code-reviewed; these tests are the
+ * machine-enforced half of that review — the SSRF posture every
+ * defaultBaseUrl passes through, the template/field invariants the
+ * provider relies on, and id resolution.
  */
 import { describe, expect, it } from 'vitest';
 import { normalizeIndexerUrl } from '../service.js';
@@ -13,17 +14,23 @@ import {
   SCRAPER_DEFINITIONS,
 } from './registry.js';
 
-describe('scraper definition registry (#244)', () => {
+describe('scraper definition registry (#244, #246)', () => {
   it('resolves built-ins by id and refuses unknown ids', () => {
     expect(resolveScraperDefinition('proof-table')?.id).toBe('proof-table');
+    expect(resolveScraperDefinition('tpb')?.id).toBe('tpb');
+    expect(resolveScraperDefinition('nyaa')?.id).toBe('nyaa');
+    expect(resolveScraperDefinition('1337x')?.id).toBe('1337x');
     expect(resolveScraperDefinition('no-such-site')).toBeUndefined();
     expect(resolveScraperDefinition(undefined)).toBeUndefined();
   });
 
   it('reports which built-ins declare the solver (#245)', () => {
-    // The proof definition is not Cloudflare-challenged; real sites
-    // declare needsSolver as they are verified (slice F, #246).
+    // 1337x is Cloudflare-challenged (verified 2026-12-20); the API- and
+    // HTML-reachable sites declare no solver.
     expect(definitionNeedsSolver('proof-table')).toBe(false);
+    expect(definitionNeedsSolver('tpb')).toBe(false);
+    expect(definitionNeedsSolver('nyaa')).toBe(false);
+    expect(definitionNeedsSolver('1337x')).toBe(true);
     expect(definitionNeedsSolver('no-such-site')).toBe(false);
     expect(definitionNeedsSolver(undefined)).toBe(false);
   });
@@ -71,6 +78,26 @@ describe('scraper definition registry (#244)', () => {
         displayName: 'Proof Table (framework fixture)',
         format: 'html',
         defaultBaseUrl: 'https://proof.example.org',
+      },
+      {
+        id: 'tpb',
+        displayName: 'The Pirate Bay (apibay API)',
+        format: 'json',
+        defaultBaseUrl: 'https://apibay.org',
+      },
+      {
+        id: 'nyaa',
+        displayName: 'Nyaa',
+        format: 'html',
+        defaultBaseUrl: 'https://nyaa.si',
+      },
+      {
+        id: '1337x',
+        displayName: '1337x',
+        format: 'html',
+        defaultBaseUrl: 'https://www.1337x.to',
+        needsSolver: true,
+        categories: { tv: 'TV', movies: 'Movies', music: 'Music' },
       },
     ]);
   });
