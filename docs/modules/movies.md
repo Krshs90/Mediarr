@@ -11,7 +11,7 @@ and tells you what is missing and what is worth upgrading.
 - **`TMDB_API_KEY`** for metadata (search, movie details). Without it,
   metadata routes answer `provider_not_configured` — everything else keeps
   working.
-- At least one **indexer** (Torznab/Newznab) for release search — optional.
+- At least one **indexer** (Torznab/Newznab/RSS) for release search — optional.
 
 ## Library and tracking
 

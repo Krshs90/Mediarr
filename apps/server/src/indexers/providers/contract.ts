@@ -42,6 +42,14 @@ export type IndexerProbeOutcome = { ok: true } | { ok: false; message: string };
 
 export interface IndexerProvider {
   readonly protocol: IndexerProtocol;
+  /**
+   * Whether the provider filters searches by category ids — the #78
+   * intersection gate in search.ts. Defaults to true. Feed providers set
+   * false: a raw rss feed carries no category vocabulary, so the gate must
+   * never skip it (#243 — media-type relevance comes from which feed the
+   * user configures).
+   */
+  readonly categoryAware?: boolean;
   search(request: IndexerSearchRequest, deps: IndexerProviderDeps): Promise<IndexerRelease[]>;
   /**
    * The health probe (#79): the cheapest request that still exercises

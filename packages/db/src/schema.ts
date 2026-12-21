@@ -22,8 +22,9 @@ export const mediaLibrarySyncStateEnum = pgEnum('media_library_sync_state', [
 ]);
 // Mirrors ROOT_FOLDER_MODULE from @mediarr/shared (issue #22); keep in sync.
 export const rootFolderModuleEnum = pgEnum('root_folder_module', ['tv', 'movies', 'music', 'books']);
-// Mirrors INDEXER_PROTOCOL from @mediarr/shared (issue #76); keep in sync.
-export const indexerProtocolEnum = pgEnum('indexer_protocol', ['torznab', 'newznab']);
+// Mirrors INDEXER_PROTOCOL from @mediarr/shared (issue #76; 'rss' added by
+// M17 slice C, #243); keep in sync.
+export const indexerProtocolEnum = pgEnum('indexer_protocol', ['torznab', 'newznab', 'rss']);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -523,8 +524,9 @@ export const bookEditions = pgTable(
   ],
 );
 
-// Indexers (M4, issue #76): Torznab/Newznab sources for the indexer search
-// service (#78). The API key is AES-256-GCM ciphertext (see
+// Indexers (M4, issue #76): Torznab/Newznab/RSS sources for the indexer
+// search service (#78; the rss protocol arrived with M17 slice C, #243).
+// The API key is AES-256-GCM ciphertext (see
 // apps/server/src/lib/crypto.ts), null for public indexers that
 // authenticate nothing (#238); `categories` is a jsonb array of
 // Torznab/Newznab category ids — the db package doesn't depend on shared,

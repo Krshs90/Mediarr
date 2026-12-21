@@ -14,6 +14,7 @@ import {
 } from '@mediarr/shared';
 import {
   DOWNLOAD_CLIENT_TYPE_LABEL,
+  INDEXER_PROTOCOL_LABEL,
   addQuality,
   apiErrorText,
   bookAddQuality,
@@ -357,6 +358,15 @@ describe('quality allow-list editing helpers (issue #112)', () => {
 });
 
 describe('indexer helpers (issue #80)', () => {
+  it('INDEXER_PROTOCOL_LABEL covers every protocol', () => {
+    expect(INDEXER_PROTOCOL_LABEL).toEqual({
+      torznab: 'Torznab',
+      newznab: 'Newznab',
+      // Feed indexers (#243).
+      rss: 'RSS',
+    });
+  });
+
   it('indexerErrorText maps the static API codes', () => {
     expect(indexerErrorText(apiError(409, 'name_conflict'))).toBe(
       'Another indexer already uses that name.',

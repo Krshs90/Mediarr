@@ -1112,9 +1112,11 @@ export type TvFilenameAttributionDto = z.infer<typeof TV_FILENAME_ATTRIBUTION_DT
 /**
  * Indexer protocols (issue #76). Torznab serves torrent indexers, Newznab
  * serves usenet; both answer the same `api?t=query` XML shape over HTTP,
- * which the protocol clients (#77) implement.
+ * which the protocol clients (#77) implement. RSS (M17 slice C, #243) adds
+ * native public-tracker feeds: plain RSS 2.0 fetched as-is — no api?t=
+ * wire core — parsed and title-filtered client-side.
  */
-export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab']);
+export const INDEXER_PROTOCOL = z.enum(['torznab', 'newznab', 'rss']);
 export type IndexerProtocol = z.infer<typeof INDEXER_PROTOCOL>;
 
 /**
@@ -1145,7 +1147,11 @@ export const INDEXER_DTO = z.object({
   name: z.string(),
   protocol: INDEXER_PROTOCOL,
   baseUrl: z.string(),
-  /** Torznab/Newznab category ids this indexer contributes to searches. */
+  /**
+   * Category ids this indexer contributes to searches (the
+   * Torznab/Newznab vocabulary); rss feed indexers are not category-aware
+   * (#243) and always carry none.
+   */
   categories: z.array(z.number().int().positive()),
   enabled: z.boolean(),
   createdAt: z.string(),
@@ -1156,11 +1162,14 @@ export type IndexerDto = z.infer<typeof INDEXER_DTO>;
 
 /**
  * Indexer create/edit request. The base URL must be a plain http(s) URL
- * without userinfo, query or fragment (the protocol clients append the api
- * path). `apiKey` is optional: public indexers that authenticate nothing
- * are stored and queried keyless (#238); on edit, omitting it keeps the
- * stored key. PUT is a full replace: omitted categories/enabled fall back
- * to their defaults ([] / true).
+ * without userinfo or fragment; query parameters are allowed for rss only
+ * (#243 — public feed URLs commonly carry them, e.g. category feeds) and
+ * stay refused for torznab/newznab, whose clients append the api path.
+ * `apiKey` is optional: public indexers that authenticate nothing are
+ * stored and queried keyless (#238) — the slot generalizes to "protocol
+ * secret", unused by public rss feeds (#243); on edit, omitting it keeps
+ * the stored key. PUT is a full replace: omitted categories/enabled fall
+ * back to their defaults ([] / true).
  */
 export const INDEXER_REQUEST = z.object({
   name: z.string().trim().min(1).max(100),
@@ -1185,11 +1194,12 @@ export const INDEXER_RELEASE = z.object({
   /** Torrent feeds only; null for Newznab or feeds without the attribute. */
   seeders: z.number().int().nonnegative().nullable(),
   leechers: z.number().int().nonnegative().nullable(),
-  /** Grabbable link: enclosure .torrent/.nzb URL, magnet, or comments page. */
+  /** Grabbable link: enclosure .torrent/.nzb URL, magnet, or comments page
+   * (Torznab/Newznab); rss items resolve to an enclosure or magnet (#243). */
   downloadUrl: z.string(),
   /** Feed guid — info-hash reference or NZB message id; null when absent. */
   guid: z.string().nullable(),
-  /** Torznab/Newznab category id; null when the item carries none. */
+  /** Category id when the feed carries one; null when the item has none. */
   category: z.number().int().nonnegative().nullable(),
 });
 export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
@@ -1209,7 +1219,9 @@ export type IndexerRelease = z.infer<typeof INDEXER_RELEASE>;
  * Torznab 1.3 spec names it "Books"; the ids are identical either way.
  * Mags (7010) and Comics (7030) share the books block but are content
  * types the module doesn't track; games join with their module (M15);
- * music audiobooks (3030) stay out until M11.
+ * music audiobooks (3030) stay out until M11. The map gates category-aware
+ * indexers only: rss feed providers are not category-aware (#243) and the
+ * intersection never skips them.
  */
 export const INDEXER_MEDIA_TYPE_CATEGORIES: Record<string, number[]> = {
   tv: [5000, 5030, 5040],

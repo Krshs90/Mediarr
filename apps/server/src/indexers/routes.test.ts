@@ -201,6 +201,36 @@ describe('indexer config routes (issue #76)', () => {
     expect(JSON.stringify(body)).not.toContain('apiKey');
   });
 
+  it('creates an rss indexer with a query-bearing feed URL', async () => {
+    const url = await mount(createFakeStore());
+    const res = await postIndexer(url, {
+      name: 'Public Feed',
+      protocol: 'rss',
+      baseUrl: 'https://rss.example.org/feed?cat=5040',
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      name: 'Public Feed',
+      protocol: 'rss',
+      // Query parameters survive for feed URLs (#243).
+      baseUrl: 'https://rss.example.org/feed?cat=5040',
+      categories: [],
+      enabled: true,
+    });
+    expect(JSON.stringify(body)).not.toContain('apiKey');
+  });
+
+  it('refuses query parameters on non-rss base URLs', async () => {
+    const url = await mount(createFakeStore());
+    const res = await postIndexer(url, {
+      ...BASE_REQUEST,
+      baseUrl: 'https://indexer.example.org/api?x=1',
+    });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+  });
+
   it('answers 409 name_conflict on duplicate names', async () => {
     const url = await mount(createFakeStore());
     const first = await postIndexer(url, BASE_REQUEST);
@@ -343,6 +373,34 @@ describe('POST /indexers/:id/test (issue #79)', () => {
       name: 'NZBGeek',
       checkedAt: expect.any(String),
     });
+  });
+
+  it('probes an rss indexer by fetching its feed URL verbatim', async () => {
+    const captured: string[] = [];
+    const store = createFakeStore([
+      seedRow({
+        id: 'ix-rss',
+        name: 'Public Feed',
+        protocol: 'rss',
+        baseUrl: 'https://rss.example.org/feed',
+        apiKey: null,
+        categories: [],
+      }),
+    ]);
+    const url = await mount(store, stubSearch, async (fetchUrl) => {
+      captured.push(fetchUrl);
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({}),
+        text: async () => EMPTY_FEED,
+      };
+    });
+    const res = await fetch(`${url}/indexers/ix-rss/test`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ ok: true, name: 'Public Feed' });
+    // Verbatim (#243): no api path and no wire parameters are appended.
+    expect(captured).toEqual(['https://rss.example.org/feed']);
   });
 
   it('404s unknown ids', async () => {

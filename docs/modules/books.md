@@ -18,7 +18,7 @@ tracking requires Jellyfin (with its books plugin).
   the box. Mediarr self-throttles (~1 request/s) and sends the required
   descriptive User-Agent; cover art comes from OpenLibrary's deterministic
   cover URLs.
-- At least one **indexer** (Torznab/Newznab) for release search — optional.
+- At least one **indexer** (Torznab/Newznab/RSS) for release search — optional.
 
 ## Library and tracking
 

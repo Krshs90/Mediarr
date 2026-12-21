@@ -9,6 +9,11 @@
  * URLs and credentials never flow into messages, mirroring
  * media-servers/clients.ts. `fetchImpl` is injectable so the tests run
  * against recorded fixtures, never a live indexer.
+ *
+ * The wire primitives (fetchFeed, parseRssItems and the coercing helpers)
+ * are exported for the rss provider (#243, M17 slice C), which speaks raw
+ * feeds instead of the api?t= core but shares the parser configuration,
+ * the structure check and the static-code vocabulary.
  */
 import { XMLParser } from 'fast-xml-parser';
 import type { IndexerRelease } from '@mediarr/shared';
@@ -55,14 +60,14 @@ const xmlParser = new XMLParser({
   parseTagValue: true,
 });
 
-type XmlRecord = Record<string, unknown>;
+export type XmlRecord = Record<string, unknown>;
 
-function asRecord(value: unknown): XmlRecord {
+export function asRecord(value: unknown): XmlRecord {
   return typeof value === 'object' && value !== null ? (value as XmlRecord) : {};
 }
 
 /** Feed values arrive as strings or parsed numbers — coerce, never guess. */
-function asString(value: unknown): string | null {
+export function asString(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return String(value);
   }
@@ -74,7 +79,7 @@ function asString(value: unknown): string | null {
 }
 
 /** Sizes and counts are non-negative integers; anything else is null. */
-function asNonNegativeInt(value: unknown): number | null {
+export function asNonNegativeInt(value: unknown): number | null {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value >= 0 ? value : null;
   }
@@ -86,7 +91,7 @@ function asNonNegativeInt(value: unknown): number | null {
 }
 
 /** First candidate that parses wins — feeds carry values as child or attr. */
-function firstNumber(...candidates: (unknown | undefined)[]): number | null {
+export function firstNumber(...candidates: (unknown | undefined)[]): number | null {
   for (const candidate of candidates) {
     const parsed = asNonNegativeInt(candidate);
     if (parsed !== null) {
@@ -124,7 +129,12 @@ function buildSearchUrl(request: IndexerSearchRequest): string {
   return `${apiUrl(request.baseUrl)}?${params.toString()}`;
 }
 
-async function fetchFeed(
+/**
+ * The shared wire fetch: timeout, the status→static-code mapping (#240's
+ * keyed/keyless 401/403 split included) and the body read. Reused by the
+ * rss provider (#243), which fetches feed URLs verbatim.
+ */
+export async function fetchFeed(
   url: string,
   fetchImpl: HttpFetch,
   hasKey: boolean,
@@ -156,9 +166,10 @@ async function fetchFeed(
 
 /**
  * Collects <torznab:attr>/<newznab:attr> name-value pairs regardless of the
- * namespace prefix, keyed by lowercased name.
+ * namespace prefix, keyed by lowercased name. Bare <attr> elements (the
+ * shape raw rss feeds that echo torznab data carry) resolve too.
  */
-function attrMap(item: XmlRecord): Map<string, string> {
+export function attrMap(item: XmlRecord): Map<string, string> {
   const attrs = new Map<string, string>();
   const push = (entry: unknown): void => {
     const record = asRecord(entry);
@@ -212,16 +223,20 @@ function toItem(item: XmlRecord): IndexerRelease | null {
   };
 }
 
-function parseFeed(xml: string): IndexerRelease[] {
+/**
+ * Parses an RSS 2.0 document into its <item> records. fast-xml-parser is
+ * lenient — it reconstructs structure from almost any input — so
+ * "malformed" means structurally wrong: no <rss> root or no <channel>,
+ * e.g. an HTML error page served with a 200. Shared with the rss provider
+ * (#243), which maps the records with its own item shape.
+ */
+export function parseRssItems(xml: string): XmlRecord[] {
   let parsed: unknown;
   try {
     parsed = xmlParser.parse(xml);
   } catch {
     throw new IndexerClientError('malformed_feed');
   }
-  // fast-xml-parser is lenient — it reconstructs structure from almost any
-  // input — so "malformed" means structurally wrong: no <rss> root or no
-  // <channel>, e.g. an HTML error page served with a 200.
   const rss = asRecord(asRecord(parsed)['rss']);
   const channel = asRecord(rss['channel']);
   if (Object.keys(rss).length === 0 || Object.keys(channel).length === 0) {
@@ -233,8 +248,12 @@ function parseFeed(xml: string): IndexerRelease[] {
     : rawItems === undefined
       ? []
       : [rawItems];
-  return items
-    .map((entry) => toItem(asRecord(entry)))
+  return items.map((entry) => asRecord(entry));
+}
+
+function parseFeed(xml: string): IndexerRelease[] {
+  return parseRssItems(xml)
+    .map(toItem)
     .filter((release): release is IndexerRelease => release !== null);
 }
 

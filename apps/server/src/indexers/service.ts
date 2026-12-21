@@ -1,4 +1,10 @@
-import type { IndexerDto, IndexerHealth, IndexerRequest, IndexerTestResult } from '@mediarr/shared';
+import type {
+  IndexerDto,
+  IndexerHealth,
+  IndexerProtocol,
+  IndexerRequest,
+  IndexerTestResult,
+} from '@mediarr/shared';
 import { INDEXER_HEALTH } from '@mediarr/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
@@ -58,12 +64,16 @@ function toDto(row: IndexerRow): IndexerDto {
 }
 
 /**
- * Accepts only plain http(s) URLs, rejecting embedded userinfo, queries and
- * fragments so a stored URL can't smuggle credentials or redirect the search
- * request elsewhere. Paths are allowed — indexer APIs commonly live under one
- * (e.g. https://example.org/api). Trailing slash is normalized away.
+ * Accepts only plain http(s) URLs, rejecting embedded userinfo and fragments
+ * so a stored URL can't smuggle credentials or redirect the search request
+ * elsewhere. Query parameters are protocol-dependent (#243): rss feed URLs
+ * commonly carry them (category feeds), while torznab/newznab bases refuse
+ * them because the protocol clients append the api path. Paths are allowed —
+ * indexer APIs commonly live under one (e.g. https://example.org/api).
+ * Trailing slash is normalized away — for query-bearing URLs only off the
+ * path, since a query value may legitimately end in a slash.
  */
-export function normalizeIndexerUrl(raw: string): string {
+export function normalizeIndexerUrl(raw: string, protocol?: IndexerProtocol): string {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -73,10 +83,13 @@ export function normalizeIndexerUrl(raw: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new IndexerError(400, 'invalid_request');
   }
-  if (url.username || url.password || url.search || url.hash) {
+  if (url.username || url.password || url.hash) {
     throw new IndexerError(400, 'invalid_request');
   }
-  return url.href.replace(/\/+$/, '');
+  if (url.search !== '' && protocol !== 'rss') {
+    throw new IndexerError(400, 'invalid_request');
+  }
+  return url.search === '' ? url.href.replace(/\/+$/, '') : url.href;
 }
 
 export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
@@ -104,7 +117,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
     },
 
     async create(request) {
-      const baseUrl = normalizeIndexerUrl(request.baseUrl);
+      const baseUrl = normalizeIndexerUrl(request.baseUrl, request.protocol);
       await assertNameAvailable(request.name, null);
       // Public indexers authenticate nothing and store no key (#238); the
       // credential key is only needed when a key is actually supplied.
@@ -128,7 +141,7 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       if (!existing) {
         throw new IndexerError(404, 'not_found');
       }
-      const baseUrl = normalizeIndexerUrl(request.baseUrl);
+      const baseUrl = normalizeIndexerUrl(request.baseUrl, request.protocol);
       // Keeping this indexer's own name is not a conflict with itself.
       await assertNameAvailable(request.name, id);
       // Omitting apiKey keeps the stored ciphertext — null (a public

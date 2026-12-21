@@ -1,0 +1,1 @@
+ALTER TYPE "public"."indexer_protocol" ADD VALUE 'rss';
