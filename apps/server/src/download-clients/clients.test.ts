@@ -254,7 +254,7 @@ describe('Transmission torrent operations', () => {
                 name: 'Seeding.Release',
                 status: 6,
                 error: 0,
-                percentDone: 100,
+                percentDone: 1,
                 downloadDir: '/downloads/seeds',
                 labels: ['movies', ''],
                 addedDate: 1765000000,
@@ -264,7 +264,7 @@ describe('Transmission torrent operations', () => {
                 hashString: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                 name: 'Downloading.Release',
                 status: 4,
-                percentDone: 52.5,
+                percentDone: 0.525,
                 labels: [],
                 addedDate: 1765000100,
                 doneDate: 0,
@@ -308,7 +308,7 @@ describe('Transmission torrent operations', () => {
           result: 'success',
           arguments: {
             torrents: [
-              { hashString: HASH, name: 'Over', status: 4, percentDone: 150 },
+              { hashString: HASH, name: 'Over', status: 4, percentDone: 1.5 },
               { hashString: 'b'.repeat(40), name: 'Broke', status: 4, error: 6 },
               { hashString: 'c'.repeat(40), name: 'Weird', status: 9 },
             ],

@@ -368,7 +368,7 @@ describe('download-client torrent operations', () => {
           hashString: HASH,
           name: 'Release',
           status: 4,
-          percentDone: 40,
+          percentDone: 0.4,
           labels: ['tv'],
           addedDate: 1765000000,
         },

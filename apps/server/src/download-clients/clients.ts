@@ -169,7 +169,7 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
     id,
     name,
     status: mapTransmissionStatus(torrent.status, torrent.error),
-    progress: Math.min(1, Math.max(0, percent / 100)),
+    progress: Math.min(1, Math.max(0, percent)),
     downloadPath: typeof torrent.downloadDir === 'string' ? torrent.downloadDir : null,
     category: category ?? null,
     addedAt: unixToIso(torrent.addedDate),
