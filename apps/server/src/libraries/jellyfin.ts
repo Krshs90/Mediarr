@@ -136,7 +136,7 @@ interface JellyfinItemJson {
   DateCreated?: unknown;
   DateModified?: unknown;
   ProductionYear?: unknown;
-  RunTicks?: unknown;
+  RunTimeTicks?: unknown;
   CommunityRating?: unknown;
   ProviderIds?: unknown;
   ImageTags?: unknown;
@@ -204,7 +204,7 @@ function mapJellyfinItem(raw: unknown): DiscoveredItem | null {
     return null;
   }
   const details: Record<string, unknown> = {};
-  const runTicks = asNumber(record.RunTicks);
+  const runTicks = asNumber(record.RunTimeTicks);
   if (runTicks !== null) {
     details.runTicks = runTicks;
   }
