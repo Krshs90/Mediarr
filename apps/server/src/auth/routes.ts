@@ -69,9 +69,8 @@ export function authRoutes(deps: AuthRouteDeps): Router {
         res.status(401).json({ error: 'invalid_credentials' });
         return;
       }
-      // Built with the same normalizer the throttle middleware counts with,
-      // so the clear always targets the keys the attempt incremented
-      // (issue #290: the raw username left mixed-case counters uncleared).
+      // Built with the same helper the throttle middleware counts with, so
+      // the clear always targets the keys the attempt incremented (issue #290).
       await deps.onLoginSuccess?.(loginIdentity(req));
       res.cookie(SESSION_COOKIE, result.token, cookieOptions(deps.config));
       res.json({ user: result.user });

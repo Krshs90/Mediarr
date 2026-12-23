@@ -1,11 +1,12 @@
 /**
- * Regression tests for issue #290: the throttle middleware counts login
- * attempts under the normalized (lowercased) username, but the login route
- * cleared the counters under the username as typed. For accounts like
- * `Admin`, a successful login never reset the counted key, so even correct
- * logins accumulated until they tripped a 429. These mount the throttle
- * middleware and the auth router the way app.ts wires them and drive
- * POST /login with successful logins for a mixed-case account.
+ * Regression tests for issue #290: the throttle middleware counted login
+ * attempts under the lowercased username, but the login route cleared the
+ * counters under the username as typed. For accounts like `Admin`, a
+ * successful login never reset the counted key, so even correct logins
+ * accumulated until they tripped a 429. Both sides now use the exact
+ * username, matching the case-sensitive account lookup. These mount the
+ * throttle middleware and the auth router the way app.ts wires them and
+ * drive POST /login with successful logins for a mixed-case account.
  */
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -186,8 +187,8 @@ describe('login throttle success clearing (issue #290)', () => {
     const { url, throttleStore } = await mount();
 
     // More correct logins than maxAttempts: before the fix the counted
-    // `login-throttle:user:admin` key was never cleared, so attempt 4 —
-    // and every later one — answered 429 instead of 200.
+    // key was never cleared, so attempt 4 — and every later one — answered
+    // 429 instead of 200.
     for (let attempt = 1; attempt <= OPTIONS.maxAttempts + 3; attempt += 1) {
       const res = await login(url, 'Admin');
       expect(res.status, `attempt ${attempt}`).toBe(200);
@@ -197,16 +198,18 @@ describe('login throttle success clearing (issue #290)', () => {
     expect(throttleStore.keys.size).toBe(0);
   });
 
-  it('clears the lowercase counter the middleware incremented, not the typed name', async () => {
+  it("leaves a case-variant account's counter alone", async () => {
     const { url, throttleStore } = await mount();
+    // Wrong guesses already counted against the separate account `admin`.
+    await throttleStore.incr('login-throttle:user:admin', OPTIONS.windowSeconds);
+    await throttleStore.incr('login-throttle:user:admin', OPTIONS.windowSeconds);
 
     const res = await login(url, 'Admin');
     expect(res.status).toBe(200);
 
-    // The middleware counts under the normalized key; the success must
-    // clear exactly that key. Before the fix it deleted `...:Admin`,
-    // which never existed, leaving `...:admin` behind.
-    expect(throttleStore.keys.has('login-throttle:user:admin')).toBe(false);
+    // Logging in as `Admin` clears only its own counter; otherwise its owner
+    // could reset the throttle between batches of guesses at `admin`.
     expect(throttleStore.keys.has('login-throttle:user:Admin')).toBe(false);
+    expect(throttleStore.keys.get('login-throttle:user:admin')?.value).toBe('2');
   });
 });
