@@ -78,6 +78,10 @@ function createFakeThrottleStore(): LoginThrottleStore & {
       entry.value = String(count);
       return count;
     },
+    async decr(key) {
+      const entry = keys.get(key);
+      if (entry && Number(entry.value) > 0) entry.value = String(Number(entry.value) - 1);
+    },
     async ttl(key) {
       return keys.get(key)?.ttl ?? -2;
     },
@@ -195,7 +199,9 @@ describe('login throttle success clearing (issue #290)', () => {
       await expect(res.json()).resolves.toMatchObject({ user: { username: 'Admin' } });
     }
 
-    expect(throttleStore.keys.size).toBe(0);
+    // Only the IP counter is left, back at zero until its window expires.
+    expect([...throttleStore.keys.values()]).toEqual([{ value: '0', ttl: OPTIONS.windowSeconds }]);
+    expect([...throttleStore.keys.keys()][0]).toMatch(/^login-throttle:ip:/);
   });
 
   it("leaves a case-variant account's counter alone", async () => {
