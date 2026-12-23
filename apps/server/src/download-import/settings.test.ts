@@ -15,8 +15,11 @@ describe('download import settings (#32)', () => {
     expect(parseStoredMode('move')).toBe('move');
   });
 
+  it('defaults to hardlink when no mode is stored', () => {
+    expect(parseStoredMode(null)).toBe(DEFAULT_DOWNLOAD_IMPORT_MODE);
+  });
+
   it('rejects corrupted mode values', () => {
-    expect(() => parseStoredMode(null)).toThrow('Stored download import mode is invalid');
     expect(() => parseStoredMode('copy')).toThrow('Stored download import mode is invalid');
     expect(() => parseStoredMode('')).toThrow('Stored download import mode is invalid');
   });
