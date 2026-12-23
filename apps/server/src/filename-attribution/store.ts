@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Persistence for the filename→series attribution opt-in (issue #98,
@@ -30,7 +30,10 @@ export function createFilenameAttributionStore(db: MediarrDb): FilenameAttributi
       // The value is jsonb and only this service writes it, so a
       // non-boolean means data corruption, not user error.
       if (typeof row.value !== 'boolean') {
-        throw new Error('Stored filename-attribution setting is not a boolean');
+        throw new StoredDataError(
+          `invalid_setting.${FILENAME_ATTRIBUTION_KEY}`,
+          'Stored filename-attribution setting is not a boolean',
+        );
       }
       return row.value;
     },

@@ -18,7 +18,7 @@
  *   cf-mitigated) or for a definition that declares needsSolver.
  */
 import { eq } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 import type { FetchResponse, HttpFetch } from '../media-servers/clients.js';
 import { asNonNegativeInt, asRecord, IndexerClientError } from './clients.js';
 
@@ -55,7 +55,10 @@ export function createIndexerSolverSettingsStore(db: MediarrDb): IndexerSolverSe
       // means data corruption, not user error (the download-import store's
       // posture).
       if (typeof row.value !== 'string') {
-        throw new Error(`Stored ${INDEXER_SOLVER_URL_KEY} setting is not a string`);
+        throw new StoredDataError(
+          `invalid_setting.${INDEXER_SOLVER_URL_KEY}`,
+          `Stored ${INDEXER_SOLVER_URL_KEY} setting is not a string`,
+        );
       }
       return row.value;
     },

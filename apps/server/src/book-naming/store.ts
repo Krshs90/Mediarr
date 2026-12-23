@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Minimal persistence surface the book-naming service (issue #45) needs —
@@ -41,7 +41,10 @@ export function createBookNamingStore(db: MediarrDb): BookNamingStore {
       // The value is jsonb and only this service writes it, so a
       // non-string means data corruption, not user error.
       if (typeof row.value !== 'string') {
-        throw new Error('Stored book-naming format is not a string');
+        throw new StoredDataError(
+          `invalid_setting.${BOOK_NAMING_FORMAT_KEY}`,
+          'Stored book-naming format is not a string',
+        );
       }
       return row.value;
     },

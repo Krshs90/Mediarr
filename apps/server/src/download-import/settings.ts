@@ -5,7 +5,7 @@ import {
   type DownloadImportMode,
   type DownloadImportSettings,
 } from '@mediarr/shared';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Download-import settings (#32) — the first settings-table consumers
@@ -29,7 +29,10 @@ export const DEFAULT_DOWNLOAD_IMPORT_MODE: DownloadImportMode = 'hardlink';
 export function parseStoredMode(value: string | null): DownloadImportMode {
   const parsed = DOWNLOAD_IMPORT_MODE.safeParse(value);
   if (!parsed.success) {
-    throw new Error('Stored download import mode is invalid');
+    throw new StoredDataError(
+      `invalid_setting.${DOWNLOAD_IMPORT_MODE_KEY}`,
+      'Stored download import mode is invalid',
+    );
   }
   return parsed.data;
 }
@@ -39,7 +42,10 @@ export function parseStoredFileMode(value: string | null): string | null {
     return null;
   }
   if (!DOWNLOAD_IMPORT_FILE_MODE_PATTERN.test(value)) {
-    throw new Error('Stored download import file mode is invalid');
+    throw new StoredDataError(
+      `invalid_setting.${DOWNLOAD_IMPORT_FILE_MODE_KEY}`,
+      'Stored download import file mode is invalid',
+    );
   }
   return value;
 }
@@ -65,7 +71,10 @@ export function createDownloadImportSettingsStore(db: MediarrDb): DownloadImport
     // The value is jsonb and only this store writes it, so a non-string
     // means data corruption, not user error (the naming stores' posture).
     if (typeof row.value !== 'string') {
-      throw new Error(`Stored ${key} setting is not a string`);
+      throw new StoredDataError(
+        `invalid_setting.${key}`,
+        `Stored ${key} setting is not a string`,
+      );
     }
     return row.value;
   }

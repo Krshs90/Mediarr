@@ -1,5 +1,5 @@
 import { eq, isNotNull } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 import { TV_EPISODE_QUALITY, type TvEpisodeQuality } from '@mediarr/shared';
 
 /**
@@ -30,7 +30,10 @@ function parseStoredQuality(id: string, value: unknown): TvEpisodeQuality | null
   }
   const parsed = TV_EPISODE_QUALITY.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`TV episode ${id} has invalid stored quality`);
+    throw new StoredDataError(
+      'invalid_stored_quality',
+      `TV episode ${id} has invalid stored quality`,
+    );
   }
   return parsed.data;
 }

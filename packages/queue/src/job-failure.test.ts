@@ -51,6 +51,67 @@ describe('describeJobFailure', () => {
     expect(describeJobFailure(undefined, spacedCode)).not.toHaveProperty('errorCode');
   });
 
+  it('finds the code on the cause of a wrapped error', () => {
+    // Drizzle's shape: `name` never set, driver error on `cause`, and the
+    // query text with its parameters in the message.
+    class DrizzleQueryError extends Error {}
+    const wrapped = new DrizzleQueryError('Failed query: select $1\nparams: s3cret', {
+      cause: Object.assign(new Error('duplicate key'), { code: '23505' }),
+    });
+    expect(describeJobFailure(undefined, wrapped)).toEqual({
+      errorName: 'DrizzleQueryError',
+      errorCode: '23505',
+    });
+  });
+
+  it('prefers the outer code and drops unsafe codes on causes', () => {
+    const cause = Object.assign(new Error('inner'), { code: 'inner_code' });
+    const outer = Object.assign(new Error('outer', { cause }), { code: 'outer_code' });
+    expect(describeJobFailure(undefined, outer)).toMatchObject({ errorCode: 'outer_code' });
+
+    const unsafe = Object.assign(new Error('inner'), { code: 'redis://:s3cret@redis' });
+    expect(describeJobFailure(undefined, new Error('outer', { cause: unsafe }))).toEqual({
+      errorName: 'Error',
+    });
+  });
+
+  it('terminates on circular cause chains', () => {
+    const error = new Error('loop');
+    error.cause = error;
+    expect(describeJobFailure(undefined, error)).toEqual({ errorName: 'Error' });
+  });
+
+  it.each([
+    ['Failed to add repeatable job for next iteration: s3cret', 'reschedule_failed'],
+    ['could not renew lock for job s3cret', 'lock_renewal_failed'],
+    ['Missing lock for job s3cret. moveToFinished', 'job_lock_missing'],
+    ['Lock mismatch for job s3cret. Cmd moveToFinished from active', 'job_lock_mismatch'],
+    ['Missing key for job s3cret. moveToFinished', 'job_missing'],
+    ['job stalled more than allowable limit', 'job_stalled'],
+    ['job started more than allowable limit', 'job_started_too_often'],
+  ])('maps the BullMQ message "%s" to a constant reason', (message, reason) => {
+    const fields = describeJobFailure(undefined, new Error(message));
+    expect(fields).toEqual({ errorName: 'Error', errorReason: reason });
+  });
+
+  it('keeps the integer codes of BullMQ script errors', () => {
+    const error = Object.assign(new Error('Missing lock for job 1. moveToFinished'), { code: -2 });
+    expect(describeJobFailure(undefined, error)).toEqual({
+      errorName: 'Error',
+      errorCode: -2,
+      errorReason: 'job_lock_missing',
+    });
+  });
+
+  it('logs only the leading token of a Redis error reply', () => {
+    const reply = new Error('WRONGPASS invalid username-password pair s3cret');
+    reply.name = 'ReplyError';
+    expect(describeJobFailure(undefined, reply)).toEqual({
+      errorName: 'ReplyError',
+      errorCode: 'WRONGPASS',
+    });
+  });
+
   it('never logs raw error messages', () => {
     const err = new Error('connect ECONNREFUSED postgres://user:s3cret@db:5432/mediarr');
     const logged = JSON.stringify(describeJobFailure(JOB, err));
