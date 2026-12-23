@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
 import { createIndexerService, IndexerError } from './service.js';
@@ -295,7 +295,10 @@ describe('indexer config routes (issue #76)', () => {
     expect(updated.status).toBe(200);
     await expect(updated.json()).resolves.toMatchObject({ name: 'Renamed', enabled: false });
 
-    const missing = await fetch(`${url}/indexers/ix-9`, {
+    // A well-formed but unknown uuid: Postgres accepts the shape and the
+    // store answers not_found. A non-uuid param is rejected with 400
+    // before the store — see the guard test below (#291).
+    const missing = await fetch(`${url}/indexers/${randomUUID()}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(BASE_REQUEST),
@@ -312,8 +315,29 @@ describe('indexer config routes (issue #76)', () => {
     const deleted = await fetch(`${url}/indexers/${id}`, { method: 'DELETE' });
     expect(deleted.status).toBe(204);
 
-    const missing = await fetch(`${url}/indexers/ix-9`, { method: 'DELETE' });
+    const missing = await fetch(`${url}/indexers/${randomUUID()}`, { method: 'DELETE' });
     expect(missing.status).toBe(404);
+  });
+
+  it('rejects non-uuid ids with 400 before the store is touched (issue #291)', async () => {
+    const store = createFakeStore([seedRow()]);
+    const getById = vi.spyOn(store, 'getById');
+    const url = await mount(store);
+
+    const requests = [
+      ['PUT', '/indexers/not-a-uuid', JSON.stringify(BASE_REQUEST)],
+      ['DELETE', '/indexers/not-a-uuid', undefined],
+      ['POST', '/indexers/not-a-uuid/test', undefined],
+    ] as const;
+    for (const [method, path, body] of requests) {
+      const res = await fetch(`${url}${path}`, {
+        method,
+        ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body }),
+      });
+      expect(res.status, `${method} ${path}`).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    expect(getById).not.toHaveBeenCalled();
   });
 });
 
@@ -396,19 +420,22 @@ describe('POST /indexers/:id/test (issue #79)', () => {
   });
 
   it('returns the probe outcome and persists it as the row health', async () => {
+    // Ids are uuids like the real store's defaultRandom: the route guards
+    // reject non-uuid params with 400 before the service (#291).
+    const id = randomUUID();
     const store = createFakeStore([
       seedRow({
-        id: 'ix-1',
+        id,
         apiKey: encryptSecret(TEST_KEY, SECRET),
       }),
     ]);
     const url = await mount(store, stubSearch, feedFetch);
-    const res = await fetch(`${url}/indexers/ix-1/test`, { method: 'POST' });
+    const res = await fetch(`${url}/indexers/${id}/test`, { method: 'POST' });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toEqual({ ok: true, name: 'NZBGeek' });
 
-    const row = await store.getById('ix-1');
+    const row = await store.getById(id);
     if (!row?.health) throw new Error('expected the health outcome to persist');
     expect(row.health).toMatchObject({
       ok: true,
@@ -419,9 +446,10 @@ describe('POST /indexers/:id/test (issue #79)', () => {
 
   it('probes an rss indexer by fetching its feed URL verbatim', async () => {
     const captured: string[] = [];
+    const id = randomUUID();
     const store = createFakeStore([
       seedRow({
-        id: 'ix-rss',
+        id,
         name: 'Public Feed',
         protocol: 'rss',
         baseUrl: 'https://rss.example.org/feed',
@@ -438,7 +466,7 @@ describe('POST /indexers/:id/test (issue #79)', () => {
         text: async () => EMPTY_FEED,
       };
     });
-    const res = await fetch(`${url}/indexers/ix-rss/test`, { method: 'POST' });
+    const res = await fetch(`${url}/indexers/${id}/test`, { method: 'POST' });
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ ok: true, name: 'Public Feed' });
     // Verbatim (#243): no api path and no wire parameters are appended.
@@ -447,7 +475,9 @@ describe('POST /indexers/:id/test (issue #79)', () => {
 
   it('404s unknown ids', async () => {
     const url = await mount(createFakeStore(), stubSearch, feedFetch);
-    const res = await fetch(`${url}/indexers/ix-missing/test`, { method: 'POST' });
+    // A well-formed but unknown uuid — a non-uuid param is rejected with
+    // 400 before the store (issue #291).
+    const res = await fetch(`${url}/indexers/${randomUUID()}/test`, { method: 'POST' });
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({ error: 'not_found' });
   });

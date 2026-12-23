@@ -135,10 +135,13 @@ export function createApp(deps: AppDeps): Express {
   // matches the real number of proxies. The bundled nginx alone is 1.
   app.set('trust proxy', deps.config.trustProxyHops);
   app.use(helmet());
+  // Mounted before anything that can reject a request: a body express.json
+  // refuses or an origin the guard blocks skips every later middleware, so
+  // logging mounted after them would leave those requests without a trace.
+  app.use(createRequestLogging(deps.logger));
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
   app.use(originGuard());
-  app.use(createRequestLogging(deps.logger));
 
   app.use(
     `${API_PREFIX}/health`,
@@ -735,10 +738,32 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
-    deps.logger.error({ err: error }, 'Unhandled request error');
+    const clientError = clientRequestError(error);
+    if (!clientError) {
+      deps.logger.error({ err: error }, 'Unhandled request error');
+    }
     if (res.headersSent) return;
+    if (clientError) {
+      res.status(clientError.status).json({ error: clientError.code });
+      return;
+    }
     res.status(500).json({ error: 'internal_error' });
   });
 
   return app;
+}
+
+/**
+ * Request-body mistakes body-parser tags with types of its own (issue
+ * #291): malformed JSON and bodies over the express.json limit. They are
+ * the client's error, not a server fault — answer with the matching status
+ * and a static code instead of a 500, and keep them out of the error log:
+ * request logging is mounted ahead of express.json, so pino-http's access
+ * line already records the request and its status.
+ */
+function clientRequestError(error: unknown): { status: number; code: string } | null {
+  const type = (error as { type?: unknown }).type;
+  if (type === 'entity.parse.failed') return { status: 400, code: 'invalid_json' };
+  if (type === 'entity.too.large') return { status: 413, code: 'payload_too_large' };
+  return null;
 }

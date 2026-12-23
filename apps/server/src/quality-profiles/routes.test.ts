@@ -292,7 +292,9 @@ function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
       expect(updated.status).toBe(200);
       await expect(updated.json()).resolves.toMatchObject({ name: 'HD+', upgradeAllowed: false });
 
-      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-9`, {
+      // A well-formed but unknown uuid — a non-uuid param is rejected with
+      // 400 before the service (issue #291, guard test below).
+      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${randomUUID()}`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -305,9 +307,13 @@ function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
     });
 
     it('deletes with 204, protects the default with 409 and 404s on unknown ids', async () => {
+      // Seeded ids are uuids like the real store's defaultRandom: the
+      // management routes reject non-uuid params with 400 before the
+      // service (issue #291), so the fixtures use well-formed ids.
+      const defaultId = randomUUID();
       const store = createFakeStore(moduleId, [
         {
-          id: 'qp-default',
+          id: defaultId,
           module: moduleId,
           name: 'Any',
           isDefault: true,
@@ -318,12 +324,14 @@ function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
       ]);
       const url = await mount(store);
 
-      const protectedRes = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-default`, {
+      const protectedRes = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${defaultId}`, {
         method: 'DELETE',
       });
       await expectJson(protectedRes, 409, { error: 'default_protected' });
 
-      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/qp-9`, { method: 'DELETE' });
+      const missing = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${randomUUID()}`, {
+        method: 'DELETE',
+      });
       expect(missing.status).toBe(404);
 
       const created = await fetch(`${url}/${moduleId}/${MANAGEMENT}`, {
@@ -338,6 +346,20 @@ function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
       const { id } = (await created.json()) as { id: string };
       const deleted = await fetch(`${url}/${moduleId}/${MANAGEMENT}/${id}`, { method: 'DELETE' });
       expect(deleted.status).toBe(204);
+    });
+
+    it('rejects non-uuid profile ids with 400 before the service (issue #291)', async () => {
+      const url = await mount(createFakeStore(moduleId));
+
+      const put = await fetch(`${url}/${moduleId}/${MANAGEMENT}/not-a-uuid`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'X', qualities: [fixture.first], upgradeAllowed: true }),
+      });
+      await expectJson(put, 400, { error: 'invalid_request' });
+
+      const del = await fetch(`${url}/${moduleId}/${MANAGEMENT}/not-a-uuid`, { method: 'DELETE' });
+      await expectJson(del, 400, { error: 'invalid_request' });
     });
   });
 

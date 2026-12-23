@@ -40,11 +40,13 @@ const ENTITY_PROFILE_REQUEST = z.object({
   profileId: z.uuid().nullable(),
 });
 
-/** Entity ids are uuids; validating before the service keeps a malformed
- * param from reaching Postgres as an invalid-uuid query error — the same
- * guard the movie collection toggle (#36) and tv-series routes (#123) pin,
- * now unified across every module's assignment route (#205). */
-const ENTITY_ID_SCHEMA = z.string().uuid();
+/** Ids are uuids throughout — profile ids on the management routes, entity
+ * ids on the assignment route. Validating before the service keeps a
+ * malformed param from reaching Postgres as an invalid-uuid query error
+ * (issue #291) — the same guard the movie collection toggle (#36) and
+ * tv-series routes (#123) pin, unified across every module's assignment
+ * route (#205). */
+const UUID_ID_SCHEMA = z.string().uuid();
 
 export function qualityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
   deps: QualityProfileRouteDeps<Q, K>,
@@ -75,6 +77,10 @@ export function qualityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
 
   router.put('/:id', async (req, res, next) => {
     try {
+      if (!UUID_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
+        return;
+      }
       const parsed = profileRequest.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
@@ -88,6 +94,10 @@ export function qualityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
 
   router.delete('/:id', async (req, res, next) => {
     try {
+      if (!UUID_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
+        return;
+      }
       await deps.service.remove(req.params.id);
       res.status(204).end();
     } catch (error) {
@@ -116,7 +126,7 @@ export function entityProfileRoutes<Q, K extends QualityProfileEntityIdKey>(
       const rawEntityId = req.params[deps.definition.entityIdKey];
       // The typeof check narrows express 5's param values (string |
       // string[] | undefined) to the string the uuid guard validates.
-      if (typeof rawEntityId !== 'string' || !ENTITY_ID_SCHEMA.safeParse(rawEntityId).success) {
+      if (typeof rawEntityId !== 'string' || !UUID_ID_SCHEMA.safeParse(rawEntityId).success) {
         res.status(400).json(ERROR_RESPONSE.parse({ error: 'invalid_request' }));
         return;
       }

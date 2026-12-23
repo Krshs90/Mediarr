@@ -1,10 +1,16 @@
 import { Router, type NextFunction, type Response } from 'express';
+import { z } from 'zod';
 import { ROOT_FOLDER_REQUEST } from '@mediarr/shared';
 import { RootFolderError, type RootFolderService } from './service.js';
 
 export interface RootFolderRouteDeps {
   service: RootFolderService;
 }
+
+// Root-folder ids are uuids; validating the param before the service keeps
+// a malformed id from reaching Postgres as an invalid-uuid query error
+// (issue #291) — the same guard the users and tv-series routes pin.
+const ROOT_FOLDER_ID_SCHEMA = z.string().uuid();
 
 /**
  * Root-folder management API (issue #22). Mounted behind requireAuth +
@@ -38,6 +44,10 @@ export function rootFolderRoutes(deps: RootFolderRouteDeps): Router {
 
   router.put('/:id', async (req, res, next) => {
     try {
+      if (!ROOT_FOLDER_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       const parsed = ROOT_FOLDER_REQUEST.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'invalid_request' });
@@ -51,6 +61,10 @@ export function rootFolderRoutes(deps: RootFolderRouteDeps): Router {
 
   router.delete('/:id', async (req, res, next) => {
     try {
+      if (!ROOT_FOLDER_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       await deps.service.remove(req.params.id);
       res.status(204).end();
     } catch (error) {
