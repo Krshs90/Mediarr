@@ -163,11 +163,15 @@ export async function recordLoginSuccess(
   await store.del(lockKey(identity.username));
 }
 
-/** Normalized username a login attempt targets, for the per-account counter. */
+/**
+ * Username a login attempt targets, for the per-account counter. Case is
+ * preserved because accounts are case-sensitive (`Admin` and `admin` can both
+ * exist): folding it would let a login as one reset the other's counters.
+ */
 export function loginUserKey(req: Request): string {
   const body = req.body as { username?: unknown } | undefined;
   const username = typeof body?.username === 'string' ? body.username : 'unknown';
-  return username.slice(0, 64).toLowerCase();
+  return username.slice(0, 64);
 }
 
 export function loginIdentity(req: Request): LoginIdentity {
