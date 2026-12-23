@@ -53,13 +53,13 @@ const OPTIONS: LoginThrottleOptions = {
 };
 
 function identity(ip: string, username = 'admin'): LoginIdentity {
-  return { ip, username: username.toLowerCase() };
+  return { ip, username };
 }
 
 describe('loginUserKey', () => {
-  it('extracts and normalizes the targeted username', () => {
+  it('extracts the targeted username with its case preserved', () => {
     const req = { body: { username: 'Admin' } } as unknown as Request;
-    expect(loginUserKey(req)).toBe('admin');
+    expect(loginUserKey(req)).toBe('Admin');
   });
 
   it('caps the key length', () => {
