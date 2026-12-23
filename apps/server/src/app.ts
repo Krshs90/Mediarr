@@ -130,9 +130,10 @@ export function createApp(deps: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // One trusted proxy (nginx) in front; it appends the real client IP to
-  // X-Forwarded-For, which req.ip then reports for rate limiting.
-  app.set('trust proxy', 1);
+  // Each proxy in front appends the address it saw to X-Forwarded-For, so
+  // req.ip (which login throttling keys on) is the client's only when this
+  // matches the real number of proxies. The bundled nginx alone is 1.
+  app.set('trust proxy', deps.config.trustProxyHops);
   app.use(helmet());
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
@@ -150,7 +151,9 @@ export function createApp(deps: AppDeps): Express {
   );
   // Login throttling: Redis-backed per-IP and per-username counters with an
   // escalating username lockout (issue #15), applied before the auth router
-  // so every login attempt is counted.
+  // so every login attempt is counted. The middleware itself skips anything
+  // but POST; app.use matches at least every path spelling the router's
+  // POST /login does (trailing slash, casing), so none gets around it.
   const loginThrottle = createLoginThrottle({
     store: createRedisLoginThrottleStore(deps.redis),
     options: {
@@ -178,8 +181,8 @@ export function createApp(deps: AppDeps): Express {
       store: deps.store,
       config: deps.config,
       logger: deps.logger,
-      // A successful login clears the attempt counters so typos and shared
-      // NAT addresses don't accumulate against the account or the IP.
+      // A successful login clears the username counters and takes its own
+      // attempt back off the IP counter; failures from that IP stay counted.
       onLoginSuccess: (who) => loginThrottle.recordSuccess(who),
       users: userService,
     }),

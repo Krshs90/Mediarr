@@ -66,9 +66,13 @@ already preserves `$http_host`; keep that behavior in front of it.
 
 Two more details worth knowing:
 
-- The server sets `trust proxy = 1`: it trusts exactly **one** proxy hop for
-  client IPs (the login rate limiter keys on them). Extra proxy layers in
-  front change IP accounting.
+- **Set `TRUST_PROXY_HOPS=2` in `.env` when you add your own proxy.** The
+  login rate limiter works per client IP, and the default of `1` counts only
+  the bundled nginx, so every user would share your proxy's address and one
+  person's failed logins could block everyone. Add one for each further proxy,
+  but never go above the real number, or clients can forge their IP. Keep
+  `MEDIARR_PORT` reachable only through your proxy for the same reason. See
+  the [configuration reference](/configuration#reverse-proxies).
 - No WebSocket configuration is needed — the UI talks plain REST.
 
 ## Hardening checklist

@@ -16,12 +16,44 @@ const IP_KEY_PREFIX = 'login-throttle:ip:';
 const USER_KEY_PREFIX = 'login-throttle:user:';
 const LOCK_KEY_PREFIX = 'login-throttle:lock:';
 
+/**
+ * Increments a counter and gives it the window TTL if it has none. As one
+ * script, the key can't expire or be deleted between the two steps, and a
+ * counter that somehow lost its TTL gets one back on the next attempt. An
+ * existing TTL is never extended: the window is fixed.
+ */
+const INCR_WITH_TTL_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+`;
+
+/**
+ * Decrements only a counter that exists and is above zero. A plain DECR would
+ * create a missing key at -1 with no TTL, and a separate GET would race the
+ * window expiring, so the check and the decrement run as one script. DECR
+ * leaves the key's TTL alone.
+ */
+const DECR_IF_POSITIVE_SCRIPT = `
+if tonumber(redis.call('GET', KEYS[1]) or '0') > 0 then
+  redis.call('DECR', KEYS[1])
+end
+return 0
+`;
+
 export interface LoginThrottleStore {
   /**
-   * Increments a counter, arming the window TTL on the first increment.
-   * Returns the new count.
+   * Increments a counter, arming the window TTL when it has none. Must not
+   * extend a TTL that is already running. Returns the new count.
    */
   incr(key: string, windowSeconds: number): Promise<number>;
+  /**
+   * Takes one off a counter without touching its TTL. Must do nothing when
+   * the key is absent (its window expired) or already at zero.
+   */
+  decr(key: string): Promise<void>;
   /** Remaining TTL in seconds; -2 when the key is absent, -1 when persistent. */
   ttl(key: string): Promise<number>;
   set(key: string, value: string, ttlSeconds: number): Promise<void>;
@@ -31,10 +63,10 @@ export interface LoginThrottleStore {
 export function createRedisLoginThrottleStore(redis: Redis): LoginThrottleStore {
   return {
     async incr(key, windowSeconds) {
-      // Arming the TTL with SET NX before INCR means a crash between the
-      // two commands can never leave a counter without an expiry.
-      await redis.set(key, '0', 'EX', windowSeconds, 'NX');
-      return redis.incr(key);
+      return Number(await redis.eval(INCR_WITH_TTL_SCRIPT, 1, key, windowSeconds));
+    },
+    async decr(key) {
+      await redis.eval(DECR_IF_POSITIVE_SCRIPT, 1, key);
     },
     async ttl(key) {
       return redis.ttl(key);
@@ -127,15 +159,17 @@ export async function checkLoginThrottle(
 }
 
 /**
- * A successful login clears all three counters for the attempt, so bursts
- * of typos — and ordinary NAT-mates sharing an IP — don't accumulate
- * against the account or the address.
+ * A successful login clears the account's counter and lock, so bursts of
+ * typos don't accumulate against it. The IP counter only gets this attempt's
+ * own increment back: successful logins never add up to a throttled address,
+ * but failures against other usernames stay counted. Clearing it would let
+ * anyone with one valid account reset the limit and keep guessing.
  */
 export async function recordLoginSuccess(
   store: LoginThrottleStore,
   identity: LoginIdentity,
 ): Promise<void> {
-  await store.del(ipKey(identity.ip));
+  await store.decr(ipKey(identity.ip));
   await store.del(userKey(identity.username));
   await store.del(lockKey(identity.username));
 }
@@ -162,9 +196,12 @@ export interface LoginThrottleDeps {
 }
 
 export interface LoginThrottle {
-  /** Express middleware: answers throttled attempts with 429 + Retry-After. */
+  /**
+   * Express middleware: answers throttled attempts with 429 + Retry-After.
+   * Only POST requests count as attempts.
+   */
   middleware: RequestHandler;
-  /** Clears the attempt counters after a successful login. */
+  /** Clears the username counters and uncounts the attempt for the IP. */
   recordSuccess(identity: LoginIdentity): Promise<void>;
 }
 
@@ -172,6 +209,13 @@ export function createLoginThrottle(deps: LoginThrottleDeps): LoginThrottle {
   return {
     // Express 5 forwards rejections from async middleware to the error handler.
     middleware: async (req, res, _next) => {
+      // Login is POST-only. Counting other methods would let any web page lock
+      // its visitors out with a few cross-site GETs (image tags), which
+      // originGuard lets through.
+      if (req.method !== 'POST') {
+        _next();
+        return;
+      }
       const identity = loginIdentity(req);
       const decision = await checkLoginThrottle(deps.store, deps.options, identity);
       if (!decision.allowed) {

@@ -45,10 +45,10 @@ treatment.
 
 - Every environment variable documented in the README configuration table
   keeps its name, meaning, and default: `NODE_ENV`, `PORT`, `DATABASE_URL`,
-  `REDIS_URL`, `LOG_LEVEL`, the four `LOGIN_*` throttling variables,
-  `ADMIN_USERNAME`/`ADMIN_PASSWORD`, `CREDENTIAL_KEY` (64-hex-char), and
-  `TMDB_API_KEY`. Renaming, removing, or changing the default of an
-  existing variable is a MAJOR change; new variables are always optional
+  `REDIS_URL`, `LOG_LEVEL`, `TRUST_PROXY_HOPS`, the four `LOGIN_*`
+  throttling variables, `ADMIN_USERNAME`/`ADMIN_PASSWORD`, `CREDENTIAL_KEY`
+  (64-hex-char), and `TMDB_API_KEY`. Renaming, removing, or changing the
+  default of an existing variable is a MAJOR change; new variables are always optional
   and arrive in MINOR releases.
 - `MEDIARR_VERSION` pins the image tag in `.env` (default `latest`);
   release images bake in the tag they were built from, and the health
