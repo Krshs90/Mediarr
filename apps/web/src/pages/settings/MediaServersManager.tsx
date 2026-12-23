@@ -163,7 +163,10 @@ export function MediaServersManager() {
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
+        // Keyed by the edited row: the form seeds its state from `initial`
+        // once, so switching Edit targets must remount it (#279).
         <ServerForm
+          key={editing?.id ?? 'new'}
           initial={editing}
           onSaved={closeForm}
           onCancel={closeForm}

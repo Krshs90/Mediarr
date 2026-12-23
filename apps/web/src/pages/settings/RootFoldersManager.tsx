@@ -146,7 +146,14 @@ export function RootFoldersManager() {
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
-        <RootFolderForm initial={editing} onSaved={closeForm} onCancel={closeForm} />
+        // Keyed by the edited row: the form seeds its state from `initial`
+        // once, so switching Edit targets must remount it (#279).
+        <RootFolderForm
+          key={editing?.id ?? 'new'}
+          initial={editing}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
       ) : (
         <button
           type="button"

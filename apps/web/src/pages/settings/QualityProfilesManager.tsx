@@ -104,7 +104,10 @@ export function QualityProfilesManager<
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
+        // Keyed by the edited row: the form seeds its state from `initial`
+        // once, so switching Edit targets must remount it (#279).
         <QualityProfileForm
+          key={editing?.id ?? 'new'}
           config={config}
           initial={editing}
           onSaved={closeForm}
