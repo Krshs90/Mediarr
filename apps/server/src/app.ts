@@ -150,7 +150,9 @@ export function createApp(deps: AppDeps): Express {
   );
   // Login throttling: Redis-backed per-IP and per-username counters with an
   // escalating username lockout (issue #15), applied before the auth router
-  // so every login attempt is counted.
+  // so every login attempt is counted. The middleware itself skips anything
+  // but POST; app.use matches at least every path spelling the router's
+  // POST /login does (trailing slash, casing), so none gets around it.
   const loginThrottle = createLoginThrottle({
     store: createRedisLoginThrottleStore(deps.redis),
     options: {
@@ -178,8 +180,8 @@ export function createApp(deps: AppDeps): Express {
       store: deps.store,
       config: deps.config,
       logger: deps.logger,
-      // A successful login clears the attempt counters so typos and shared
-      // NAT addresses don't accumulate against the account or the IP.
+      // A successful login clears the username counters and takes its own
+      // attempt back off the IP counter; failures from that IP stay counted.
       onLoginSuccess: (who) => loginThrottle.recordSuccess(who),
       users: userService,
     }),

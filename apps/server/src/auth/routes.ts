@@ -21,7 +21,7 @@ export interface AuthRouteDeps {
   store: SessionStore;
   config: ServerConfig;
   logger: Logger;
-  /** Called after a successful login; clears the throttling counters. */
+  /** Called after a successful login; settles the throttling counters. */
   onLoginSuccess?: (identity: LoginIdentity) => Promise<void>;
   /** Change-own-password (issue #16); not admin-only, so it lives here. */
   users: Pick<UserService, 'changeOwnPassword'>;
