@@ -9,6 +9,11 @@ const EnvSchema = z.object({
     .default('postgres://mediarr:mediarr@localhost:5432/mediarr'),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  // Reverse proxies between the client and the server, the bundled nginx
+  // included. req.ip, which login throttling keys on, is read this many
+  // entries from the end of X-Forwarded-For. Too low and every user shares
+  // the outer proxy's address; too high and clients can forge theirs.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(1).default(1),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   LOGIN_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(10).default(900),
   // Escalating username lockout (issue #15): the first attempt beyond
@@ -39,6 +44,7 @@ export interface ServerConfig {
   databaseUrl: string;
   redisUrl: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
+  trustProxyHops: number;
   loginRateLimitMax: number;
   loginRateLimitWindowSeconds: number;
   loginLockoutBaseSeconds: number;
@@ -74,6 +80,8 @@ function fixHintFor(variable: string): string {
       return 'REDIS_URL: must be a non-empty connection URL';
     case 'LOG_LEVEL':
       return 'LOG_LEVEL: must be one of fatal, error, warn, info, debug, or trace';
+    case 'TRUST_PROXY_HOPS':
+      return 'TRUST_PROXY_HOPS: must be an integer of at least 1';
     case 'LOGIN_RATE_LIMIT_MAX':
       return 'LOGIN_RATE_LIMIT_MAX: must be an integer of at least 1';
     case 'LOGIN_RATE_LIMIT_WINDOW_SECONDS':
@@ -109,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl: e.DATABASE_URL,
     redisUrl: e.REDIS_URL,
     logLevel: e.LOG_LEVEL,
+    trustProxyHops: e.TRUST_PROXY_HOPS,
     loginRateLimitMax: e.LOGIN_RATE_LIMIT_MAX,
     loginRateLimitWindowSeconds: e.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     loginLockoutBaseSeconds: e.LOGIN_LOCKOUT_BASE_SECONDS,

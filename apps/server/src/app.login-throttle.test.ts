@@ -16,6 +16,7 @@ import { createLogger } from './lib/logger.js';
 import { createModuleRegistry } from './modules/registry.js';
 
 const MAX_ATTEMPTS = 3;
+const WINDOW_SECONDS = 900;
 const PASSWORD = 'correct-password';
 const LOGIN_PATH = '/api/v1/auth/login';
 
@@ -25,38 +26,55 @@ const CONFIG: ServerConfig = {
   databaseUrl: 'postgres://unused-in-tests',
   redisUrl: 'redis://unused-in-tests',
   logLevel: 'fatal',
+  trustProxyHops: 1,
   loginRateLimitMax: MAX_ATTEMPTS,
-  loginRateLimitWindowSeconds: 900,
+  loginRateLimitWindowSeconds: WINDOW_SECONDS,
   loginLockoutBaseSeconds: 60,
   loginLockoutMaxSeconds: 3600,
 };
 
+interface Counter {
+  count: number;
+  /** Seconds; -1 for a key with no expiry, as Redis reports it. */
+  ttl: number;
+}
+
 /**
- * The Redis commands the throttle store issues. `eval` stands in for its one
- * script, a decrement that skips missing and zero counters.
+ * The Redis commands the throttle store issues. `eval` stands in for its two
+ * scripts, told apart by the command only one of them contains: the
+ * increment that arms a missing TTL, and the decrement that skips missing
+ * and zero counters.
  */
-function fakeRedis(): { redis: Redis; counters: Map<string, number> } {
-  const counters = new Map<string, number>();
+function fakeRedis() {
+  const counters = new Map<string, Counter>();
   const redis = {
-    set: async (key: string, value: string, _ex: string, _ttl: number, nx?: string) => {
+    set: async (key: string, value: string, _ex: string, ttl: number, nx?: string) => {
       if (nx === 'NX' && counters.has(key)) return null;
-      counters.set(key, Number(value));
+      counters.set(key, { count: Number(value), ttl });
       return 'OK';
     },
     incr: async (key: string) => {
-      const next = (counters.get(key) ?? 0) + 1;
+      const entry = counters.get(key) ?? { count: 0, ttl: -1 };
+      entry.count += 1;
+      counters.set(key, entry);
+      return entry.count;
+    },
+    eval: async (script: string, _numKeys: number, key: string, windowSeconds?: number) => {
+      const entry = counters.get(key);
+      if (script.includes("'DECR'")) {
+        if (entry && entry.count > 0) entry.count -= 1;
+        return 0;
+      }
+      const next = entry ?? { count: 0, ttl: -1 };
+      next.count += 1;
+      if (next.ttl < 0) next.ttl = Number(windowSeconds);
       counters.set(key, next);
-      return next;
+      return next.count;
     },
-    eval: async (_script: string, _numKeys: number, key: string) => {
-      const count = counters.get(key) ?? 0;
-      if (count > 0) counters.set(key, count - 1);
-      return 0;
-    },
-    ttl: async (key: string) => (counters.has(key) ? 900 : -2),
+    ttl: async (key: string) => counters.get(key)?.ttl ?? -2,
     del: async (key: string) => (counters.delete(key) ? 1 : 0),
   };
-  return { redis: redis as unknown as Redis, counters };
+  return { redis, counters };
 }
 
 function fakeSessionStore(): SessionStore {
@@ -93,13 +111,13 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start() {
+async function start(overrides: Partial<ServerConfig> = {}) {
   const { redis, counters } = fakeRedis();
   const app = createApp({
     db: fakeDb(),
-    redis,
+    redis: redis as unknown as Redis,
     store: fakeSessionStore(),
-    config: CONFIG,
+    config: { ...CONFIG, ...overrides },
     logger: createLogger(CONFIG),
     registry: createModuleRegistry(),
     moduleCtx: {} as ModuleContext,
@@ -110,16 +128,24 @@ async function start() {
   server = listening;
   await new Promise<void>((resolve) => listening.once('listening', resolve));
   const base = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
-  const login = async (username: string, password: string, path = LOGIN_PATH) => {
+  const login = async (
+    username: string,
+    password: string,
+    path = LOGIN_PATH,
+    headers: Record<string, string> = {},
+  ) => {
     const res = await fetch(base + path, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ username, password }),
     });
     await res.arrayBuffer();
     return res.status;
   };
-  return { base, counters, login };
+  /** A failed login arriving with this X-Forwarded-For. */
+  const guessVia = (forwardedFor: string, username: string) =>
+    login(username, 'wrong', LOGIN_PATH, { 'x-forwarded-for': forwardedFor });
+  return { base, redis, counters, login, guessVia };
 }
 
 describe('login throttle wiring', () => {
@@ -160,5 +186,62 @@ describe('login throttle wiring', () => {
     for (let i = 0; i < MAX_ATTEMPTS * 3; i += 1) {
       expect(await login('mallory', PASSWORD)).toBe(200);
     }
+  });
+});
+
+// The bundled nginx always connects last, so X-Forwarded-For ends with the
+// address nginx saw: the client, or the outer proxy when there is one.
+describe('login throttle client addresses', () => {
+  const OUTER_PROXY = '172.18.0.1';
+
+  it('counts clients behind the same outer proxy separately with two hops', async () => {
+    const { guessVia } = await start({ trustProxyHops: 2 });
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) {
+      expect(await guessVia(`203.0.113.1, ${OUTER_PROXY}`, `victim${i}`)).toBe(401);
+    }
+    expect(await guessVia(`203.0.113.1, ${OUTER_PROXY}`, 'victim')).toBe(429);
+    expect(await guessVia(`203.0.113.2, ${OUTER_PROXY}`, 'someone')).toBe(401);
+  });
+
+  it.each([
+    { hops: 1, seen: '203.0.113.1' },
+    { hops: 2, seen: `203.0.113.1, ${OUTER_PROXY}` },
+  ])('ignores an address the client forged with $hops hop(s)', async ({ hops, seen }) => {
+    const { guessVia } = await start({ trustProxyHops: hops });
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) {
+      expect(await guessVia(`198.51.100.${i}, ${seen}`, `victim${i}`)).toBe(401);
+    }
+    expect(await guessVia(`198.51.100.99, ${seen}`, 'victim')).toBe(429);
+  });
+});
+
+describe('login throttle counter expiry', () => {
+  const IP_KEY = 'login-throttle:ip:203.0.113.1';
+
+  it('gives a counter that lost its expiry a new one', async () => {
+    const { counters, guessVia } = await start();
+    counters.set(IP_KEY, { count: MAX_ATTEMPTS, ttl: -1 });
+    expect(await guessVia('203.0.113.1', 'victim')).toBe(429);
+    expect(counters.get(IP_KEY)?.ttl).toBe(WINDOW_SECONDS);
+  });
+
+  it('does not extend a window that is already running', async () => {
+    const { counters, guessVia } = await start();
+    counters.set(IP_KEY, { count: 1, ttl: 500 });
+    expect(await guessVia('203.0.113.1', 'victim')).toBe(401);
+    expect(counters.get(IP_KEY)).toEqual({ count: 2, ttl: 500 });
+  });
+
+  it('never leaves a counter without an expiry when the old one lapses mid-attempt', async () => {
+    const { redis, counters, guessVia } = await start();
+    // The worst moment for the old window to end: right after a separate SET.
+    const { set } = redis;
+    redis.set = async (key, ...rest) => {
+      const result = await set(key, ...rest);
+      counters.delete(key);
+      return result;
+    };
+    expect(await guessVia('203.0.113.1', 'victim')).toBe(401);
+    expect(counters.get(IP_KEY)).toEqual({ count: 1, ttl: WINDOW_SECONDS });
   });
 });

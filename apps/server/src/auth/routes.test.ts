@@ -52,6 +52,7 @@ const CONFIG: ServerConfig = {
   databaseUrl: 'postgres://unused-in-tests',
   redisUrl: 'redis://unused-in-tests',
   logLevel: 'warn',
+  trustProxyHops: 1,
   loginRateLimitMax: OPTIONS.maxAttempts,
   loginRateLimitWindowSeconds: OPTIONS.windowSeconds,
   loginLockoutBaseSeconds: OPTIONS.lockoutBaseSeconds,

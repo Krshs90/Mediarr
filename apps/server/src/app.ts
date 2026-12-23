@@ -130,9 +130,10 @@ export function createApp(deps: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // One trusted proxy (nginx) in front; it appends the real client IP to
-  // X-Forwarded-For, which req.ip then reports for rate limiting.
-  app.set('trust proxy', 1);
+  // Each proxy in front appends the address it saw to X-Forwarded-For, so
+  // req.ip (which login throttling keys on) is the client's only when this
+  // matches the real number of proxies. The bundled nginx alone is 1.
+  app.set('trust proxy', deps.config.trustProxyHops);
   app.use(helmet());
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));

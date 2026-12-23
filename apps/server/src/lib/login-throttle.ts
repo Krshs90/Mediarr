@@ -17,6 +17,20 @@ const USER_KEY_PREFIX = 'login-throttle:user:';
 const LOCK_KEY_PREFIX = 'login-throttle:lock:';
 
 /**
+ * Increments a counter and gives it the window TTL if it has none. As one
+ * script, the key can't expire or be deleted between the two steps, and a
+ * counter that somehow lost its TTL gets one back on the next attempt. An
+ * existing TTL is never extended: the window is fixed.
+ */
+const INCR_WITH_TTL_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+`;
+
+/**
  * Decrements only a counter that exists and is above zero. A plain DECR would
  * create a missing key at -1 with no TTL, and a separate GET would race the
  * window expiring, so the check and the decrement run as one script. DECR
@@ -31,8 +45,8 @@ return 0
 
 export interface LoginThrottleStore {
   /**
-   * Increments a counter, arming the window TTL on the first increment.
-   * Returns the new count.
+   * Increments a counter, arming the window TTL when it has none. Must not
+   * extend a TTL that is already running. Returns the new count.
    */
   incr(key: string, windowSeconds: number): Promise<number>;
   /**
@@ -49,10 +63,7 @@ export interface LoginThrottleStore {
 export function createRedisLoginThrottleStore(redis: Redis): LoginThrottleStore {
   return {
     async incr(key, windowSeconds) {
-      // Arming the TTL with SET NX before INCR means a crash between the
-      // two commands can never leave a counter without an expiry.
-      await redis.set(key, '0', 'EX', windowSeconds, 'NX');
-      return redis.incr(key);
+      return Number(await redis.eval(INCR_WITH_TTL_SCRIPT, 1, key, windowSeconds));
     },
     async decr(key) {
       await redis.eval(DECR_IF_POSITIVE_SCRIPT, 1, key);

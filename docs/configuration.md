@@ -25,6 +25,21 @@ mirrors it for humans.
 | `PORT` | no | `3001` | API listen port. The compose stack does not publish it — nginx in the web container proxies `/api` to it. |
 | `LOG_LEVEL` | no | `info` | pino level: `fatal`, `error`, `warn`, `info`, `debug`, `trace`. Request logs redact the `cookie` and `authorization` headers, so session tokens never reach your log aggregator. |
 
+### Reverse proxies
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `TRUST_PROXY_HOPS` | no | `1` | Number of reverse proxies in front of the server, counting the bundled nginx (minimum 1). Login throttling uses it to find each client's IP. |
+
+Set it to the real number of proxies: `1` for the compose stack alone, `2`
+with your own TLS proxy in front.
+
+- **Too low:** everyone appears to come from your proxy's address, so ten
+  failed logins by anyone block logins for all users until the window ends.
+- **Too high:** clients can forge their IP through `X-Forwarded-For` and dodge
+  the per-IP login limit. The same applies to anyone who can reach
+  `MEDIARR_PORT` directly instead of going through your proxy.
+
 ### Database and cache
 
 | Variable | Required | Default | Purpose |

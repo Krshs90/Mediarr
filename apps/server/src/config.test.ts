@@ -10,6 +10,7 @@ describe('loadConfig', () => {
       databaseUrl: 'postgres://mediarr:mediarr@localhost:5432/mediarr',
       redisUrl: 'redis://localhost:6379',
       logLevel: 'info',
+      trustProxyHops: 1,
       loginRateLimitMax: 10,
       loginRateLimitWindowSeconds: 900,
       loginLockoutBaseSeconds: 60,
@@ -58,6 +59,15 @@ describe('loadConfig', () => {
     });
     expect(config.loginLockoutBaseSeconds).toBe(30);
     expect(config.loginLockoutMaxSeconds).toBe(600);
+  });
+
+  it('reads the trusted proxy count and rejects values that would trust none', () => {
+    expect(loadConfig({ TRUST_PROXY_HOPS: '2' }).trustProxyHops).toBe(2);
+    for (const value of ['0', '-1', '1.5', 'true', '']) {
+      expect(configProblems({ TRUST_PROXY_HOPS: value })).toEqual([
+        'TRUST_PROXY_HOPS: must be an integer of at least 1',
+      ]);
+    }
   });
 
   it('requires PORT within range when set', () => {
