@@ -287,6 +287,32 @@ describe('download-client routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, version: '4.0.6' });
   });
+
+  it('rejects non-uuid client ids with 400 before the store is touched (issue #291)', async () => {
+    const store = createFakeStore([seedRow()]);
+    const base = await mount(store);
+
+    const requests = [
+      ['DELETE', `/download-clients/not-a-uuid`, undefined],
+      ['PUT', `/download-clients/not-a-uuid`, JSON.stringify(BASE_REQUEST)],
+      ['POST', `/download-clients/not-a-uuid/test`, undefined],
+      ['GET', `/download-clients/not-a-uuid/torrents`, undefined],
+      ['POST', `/download-clients/not-a-uuid/torrents`, JSON.stringify({ link: 'magnet:?xt=x' })],
+      ['POST', `/download-clients/not-a-uuid/torrents/${HASH}/pause`, undefined],
+      ['POST', `/download-clients/not-a-uuid/torrents/${HASH}/resume`, undefined],
+      ['DELETE', `/download-clients/not-a-uuid/torrents/${HASH}`, undefined],
+    ] as const;
+    for (const [method, path, body] of requests) {
+      const res = await fetch(base + path, {
+        method,
+        ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body }),
+      });
+      expect(res.status, `${method} ${path}`).toBe(400);
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_request' });
+    }
+    // The malformed id never reached the store — no row was touched.
+    expect(store.rows).toHaveLength(1);
+  });
 });
 
 describe('download-client torrent routes', () => {

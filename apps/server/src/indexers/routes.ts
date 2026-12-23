@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Response } from 'express';
+import { z } from 'zod';
 import { INDEXER_REQUEST, INDEXER_SEARCH_REQUEST, INDEXER_SOLVER_REQUEST } from '@mediarr/shared';
 import { listScraperDefinitions } from './definitions/registry.js';
 import { IndexerError, normalizeIndexerUrl, type IndexerService } from './service.js';
@@ -15,6 +16,11 @@ export interface IndexerRouteDeps {
    */
   solver: IndexerSolverSettingsStore;
 }
+
+// Indexer ids are uuids; validating the param before the service keeps a
+// malformed id from reaching Postgres as an invalid-uuid query error
+// (issue #291) — the same guard the users and tv-series routes pin.
+const INDEXER_ID_SCHEMA = z.string().uuid();
 
 /**
  * Indexer configuration API (issue #76). Mounted behind requireAuth +
@@ -105,6 +111,10 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
 
   router.put('/:id', async (req, res, next) => {
     try {
+      if (!INDEXER_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       const parsed = INDEXER_REQUEST.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'invalid_request' });
@@ -118,6 +128,10 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
 
   router.delete('/:id', async (req, res, next) => {
     try {
+      if (!INDEXER_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       await deps.service.remove(req.params.id);
       res.status(204).end();
     } catch (error) {
@@ -130,6 +144,10 @@ export function indexerRoutes(deps: IndexerRouteDeps): Router {
   // through the DTO's health field.
   router.post('/:id/test', async (req, res, next) => {
     try {
+      if (!INDEXER_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       res.json(await deps.service.test(req.params.id));
     } catch (error) {
       respondError(res, next, error);

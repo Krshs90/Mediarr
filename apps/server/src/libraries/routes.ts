@@ -1,9 +1,15 @@
 import { Router, type NextFunction, type Response } from 'express';
+import { z } from 'zod';
 import { LibraryServerError, type LibraryService } from './service.js';
 
 export interface LibraryRouteDeps {
   service: LibraryService;
 }
+
+// Library ids are uuids; validating the param before the service keeps a
+// malformed id from reaching Postgres as an invalid-uuid query error
+// (issue #291) — the same guard the users and tv-series routes pin.
+const LIBRARY_ID_SCHEMA = z.string().uuid();
 
 /**
  * Library API (issue #63). Mounted behind requireAuth + requireAdmin in
@@ -24,6 +30,10 @@ export function libraryRoutes(deps: LibraryRouteDeps): Router {
 
   router.post('/:id/sync', async (req, res, next) => {
     try {
+      if (!LIBRARY_ID_SCHEMA.safeParse(req.params.id).success) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
       const jobId = await deps.service.triggerLibrary(req.params.id);
       res.status(202).json({ jobId });
     } catch (error) {
