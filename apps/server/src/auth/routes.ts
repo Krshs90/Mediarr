@@ -9,7 +9,7 @@ import {
 import type { MediarrDb } from '@mediarr/db';
 import type { ServerConfig } from '../config.js';
 import type { Logger } from '../lib/logger.js';
-import type { LoginIdentity } from '../lib/login-throttle.js';
+import { loginIdentity, type LoginIdentity } from '../lib/login-throttle.js';
 import { UserError, type UserService } from '../users/service.js';
 import type { SessionStore } from './sessions.js';
 import { destroySession } from './sessions.js';
@@ -69,7 +69,10 @@ export function authRoutes(deps: AuthRouteDeps): Router {
         res.status(401).json({ error: 'invalid_credentials' });
         return;
       }
-      await deps.onLoginSuccess?.({ ip: req.ip ?? 'unknown', username: parsed.data.username });
+      // Built with the same normalizer the throttle middleware counts with,
+      // so the clear always targets the keys the attempt incremented
+      // (issue #290: the raw username left mixed-case counters uncleared).
+      await deps.onLoginSuccess?.(loginIdentity(req));
       res.cookie(SESSION_COOKIE, result.token, cookieOptions(deps.config));
       res.json({ user: result.user });
     } catch (error) {
