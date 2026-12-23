@@ -1,6 +1,6 @@
 import { eq, inArray } from 'drizzle-orm';
 import { ROOT_FOLDER_MODULE, type DownloadAcquisitionDefaults, type RootFolderModule } from '@mediarr/shared';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Acquisition defaults (#33) — which download client each module grabs
@@ -56,7 +56,10 @@ export function createDownloadDefaultsStore(db: MediarrDb): DownloadDefaultsStor
     // means data corruption, not user error (the download-import store's
     // posture).
     if (typeof row.value !== 'string') {
-      throw new Error(`Stored ${key} setting is not a string`);
+      throw new StoredDataError(
+        `invalid_setting.${key}`,
+        `Stored ${key} setting is not a string`,
+      );
     }
     return row.value;
   }

@@ -49,13 +49,58 @@ export interface ServerConfig {
   tmdbApiKey?: string;
 }
 
+export class ConfigValidationError extends Error {
+  constructor(readonly problems: string[]) {
+    super('Invalid environment configuration');
+    this.name = 'ConfigValidationError';
+  }
+}
+
+// Startup prints one line per invalid variable (issue #288), and
+// docs/configuration.md promises the CREDENTIAL_KEY rejection includes the
+// fix. The lines are hand-written constants selected by variable name
+// through control flow — never zod issue text and never the invalid values
+// themselves, so no env-derived string ever reaches a log in clear text.
+// Keep in sync with EnvSchema.
+function fixHintFor(variable: string): string {
+  switch (variable) {
+    case 'NODE_ENV':
+      return 'NODE_ENV: must be one of development, production, or test';
+    case 'PORT':
+      return 'PORT: must be an integer between 1 and 65535';
+    case 'DATABASE_URL':
+      return 'DATABASE_URL: must be a non-empty connection URL';
+    case 'REDIS_URL':
+      return 'REDIS_URL: must be a non-empty connection URL';
+    case 'LOG_LEVEL':
+      return 'LOG_LEVEL: must be one of fatal, error, warn, info, debug, or trace';
+    case 'LOGIN_RATE_LIMIT_MAX':
+      return 'LOGIN_RATE_LIMIT_MAX: must be an integer of at least 1';
+    case 'LOGIN_RATE_LIMIT_WINDOW_SECONDS':
+      return 'LOGIN_RATE_LIMIT_WINDOW_SECONDS: must be an integer of at least 10';
+    case 'LOGIN_LOCKOUT_BASE_SECONDS':
+      return 'LOGIN_LOCKOUT_BASE_SECONDS: must be an integer of at least 1';
+    case 'LOGIN_LOCKOUT_MAX_SECONDS':
+      return 'LOGIN_LOCKOUT_MAX_SECONDS: must be an integer of at least 1';
+    case 'ADMIN_USERNAME':
+      return 'ADMIN_USERNAME: must be 3-64 characters';
+    case 'ADMIN_PASSWORD':
+      return 'ADMIN_PASSWORD: must be 8-1024 characters';
+    case 'CREDENTIAL_KEY':
+      return 'CREDENTIAL_KEY: must be 64 hex characters (openssl rand -hex 32)';
+    case 'TMDB_API_KEY':
+      return 'TMDB_API_KEY: must be 1-256 characters';
+    default:
+      return 'invalid value — see docs/configuration.md';
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
-    // Deliberately static: validation errors derived from env values can carry
-    // secrets (connection strings, credentials) into logs. The variable names
-    // are documented in README.md instead.
-    throw new Error('Invalid environment configuration — see the configuration table in README.md');
+    throw new ConfigValidationError(
+      parsed.error.issues.map((issue) => fixHintFor(issue.path.join('.'))),
+    );
   }
   const e = parsed.data;
   return {

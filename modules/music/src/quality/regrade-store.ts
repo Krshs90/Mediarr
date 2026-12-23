@@ -1,5 +1,5 @@
 import { eq, isNotNull } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 import { MUSIC_FILE_QUALITY, type MusicFileQuality } from '@mediarr/shared';
 
 /**
@@ -29,7 +29,10 @@ function parseStoredQuality(id: string, value: unknown): MusicFileQuality | null
   }
   const parsed = MUSIC_FILE_QUALITY.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`Music track ${id} has invalid stored quality`);
+    throw new StoredDataError(
+      'invalid_stored_quality',
+      `Music track ${id} has invalid stored quality`,
+    );
   }
   return parsed.data;
 }

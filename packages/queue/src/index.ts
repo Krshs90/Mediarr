@@ -1,6 +1,7 @@
 import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
 
 export * from './connection.js';
+export * from './job-failure.js';
 
 export const MEDIARR_QUEUE_NAME = 'mediarr';
 

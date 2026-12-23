@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Minimal persistence surface the music-naming service (issue #41) needs —
@@ -43,7 +43,10 @@ export function createMusicNamingStore(db: MediarrDb): MusicNamingStore {
       // The value is jsonb and only this service writes it, so a
       // non-string means data corruption, not user error.
       if (typeof row.value !== 'string') {
-        throw new Error('Stored music-naming format is not a string');
+        throw new StoredDataError(
+          `invalid_setting.${MUSIC_NAMING_FORMAT_KEY}`,
+          'Stored music-naming format is not a string',
+        );
       }
       return row.value;
     },

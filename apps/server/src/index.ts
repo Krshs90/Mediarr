@@ -1,6 +1,12 @@
 import { createDb, runMigrations, schema } from '@mediarr/db';
 import { eq } from 'drizzle-orm';
-import { connectionOptionsFromUrl, createQueue, createWorker, JOB_NAMES } from '@mediarr/queue';
+import {
+  attachJobFailureLogging,
+  connectionOptionsFromUrl,
+  createQueue,
+  createWorker,
+  JOB_NAMES,
+} from '@mediarr/queue';
 import {
   createTmdbClient,
   createTvImportStore,
@@ -34,7 +40,7 @@ import {
   runBooksImport,
 } from '@mediarr/module-books';
 import type { ModuleContext } from '@mediarr/module-api';
-import { loadConfig } from './config.js';
+import { ConfigValidationError, loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
 import { createRedisClient } from './lib/redis.js';
 import { createRedisSessionStore } from './auth/sessions.js';
@@ -428,6 +434,9 @@ async function main(): Promise<void> {
       }
     },
   });
+  // Failed jobs leave no trace without listeners (#288) — scheduled jobs are
+  // removed from Redis on failure, so the log is the only record.
+  attachJobFailureLogging(worker, logger);
   // BullMQ 6 job schedulers are idempotent by id: restarting Mediarr updates
   // the existing schedule instead of stacking duplicates, and the scheduler
   // runs its first job right away — no separate boot-time sweep needed.
@@ -610,7 +619,23 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
-main().catch(() => {
+main().catch((error: unknown) => {
+  if (error instanceof ConfigValidationError) {
+    // loadConfig throws before main() builds its logger, so build one here
+    // at a fixed level — a startup failure must print whatever LOG_LEVEL
+    // says (createLogger reads only logLevel; nodeEnv is inert). The
+    // problems are hand-written constant hints, never env values (see
+    // fixHintFor in config.ts), but they ride an env-derived error object:
+    // console sinks trip CodeQL's js/clear-text-logging on exactly that,
+    // while the pino logger the server logs through does not.
+    const startupLogger = createLogger({ logLevel: 'info', nodeEnv: 'production' });
+    startupLogger.error(
+      { problems: error.problems },
+      'Fatal startup error: invalid environment configuration. ' +
+        'Fix the listed variables and restart (see docs/configuration.md).',
+    );
+    process.exit(1);
+  }
   // Deliberately does not log the error object: env-derived values (connection
   // strings, credentials) can flow into error messages. The structured logs
   // above already show the last successful startup step, which localizes the

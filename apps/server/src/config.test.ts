@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from './config.js';
+import { ConfigValidationError, loadConfig } from './config.js';
 
 describe('loadConfig', () => {
   it('applies sane defaults for an empty environment', () => {
@@ -63,5 +63,59 @@ describe('loadConfig', () => {
   it('requires PORT within range when set', () => {
     expect(() => loadConfig({ PORT: '0' })).toThrow(/Invalid environment configuration/);
     expect(() => loadConfig({ PORT: '70000' })).toThrow(/Invalid environment configuration/);
+  });
+});
+
+function configProblems(env: NodeJS.ProcessEnv): string[] {
+  try {
+    loadConfig(env);
+  } catch (error) {
+    if (error instanceof ConfigValidationError) return error.problems;
+    throw error;
+  }
+  throw new Error('expected loadConfig to throw');
+}
+
+describe('config validation problems (#288)', () => {
+  it('names the variable and the fix for an invalid CREDENTIAL_KEY', () => {
+    const problems = configProblems({ CREDENTIAL_KEY: 'deadbeef' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('CREDENTIAL_KEY');
+    expect(problems[0]).toContain('openssl rand -hex 32');
+  });
+
+  it('reports one line per invalid variable', () => {
+    const problems = configProblems({
+      PORT: 'not-a-number',
+      NODE_ENV: 'staging',
+      ADMIN_PASSWORD: 'short',
+    });
+    expect(problems).toHaveLength(3);
+    expect(problems.some((line) => line.startsWith('PORT:'))).toBe(true);
+    expect(problems.some((line) => line.startsWith('NODE_ENV:'))).toBe(true);
+    expect(problems.some((line) => line.startsWith('ADMIN_PASSWORD:'))).toBe(true);
+  });
+
+  it('never prints the invalid values themselves', () => {
+    const problems = configProblems({
+      NODE_ENV: 'leakenv1',
+      LOG_LEVEL: 'leaklog2',
+      PORT: 'leakport3',
+      CREDENTIAL_KEY: 'leakkey4',
+      ADMIN_PASSWORD: 'leakpw5',
+      LOGIN_RATE_LIMIT_MAX: 'leakmax6',
+    });
+    expect(problems.length).toBeGreaterThanOrEqual(5);
+    const joined = problems.join('\n');
+    for (const token of [
+      'leakenv1',
+      'leaklog2',
+      'leakport3',
+      'leakkey4',
+      'leakpw5',
+      'leakmax6',
+    ]) {
+      expect(joined).not.toContain(token);
+    }
   });
 });

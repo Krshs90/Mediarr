@@ -22,6 +22,16 @@ export const MODULE_SYNC_JOB_DATA = z.object({
 });
 export type ModuleSyncJobData = z.infer<typeof MODULE_SYNC_JOB_DATA>;
 
+/** The static `code` is what job-failure logging (#288) records. */
+export class ModuleSyncPayloadError extends Error {
+  readonly code = 'invalid_module_sync_job_payload';
+
+  constructor() {
+    super('invalid_module_sync_job_payload');
+    this.name = 'ModuleSyncPayloadError';
+  }
+}
+
 export interface LibrarySyncRunResult {
   mode: 'sweep' | 'server' | 'library';
   synced: number;
@@ -42,7 +52,7 @@ export async function runLibrarySync(
 ): Promise<LibrarySyncRunResult> {
   const parsed = MODULE_SYNC_JOB_DATA.safeParse(data);
   if (!parsed.success) {
-    throw new Error('invalid_module_sync_job_payload');
+    throw new ModuleSyncPayloadError();
   }
   const { serverId, libraryId } = parsed.data;
 

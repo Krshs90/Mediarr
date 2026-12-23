@@ -109,6 +109,9 @@ describe('runLibrarySync', () => {
     await expect(runLibrarySync(undefined, deps, logger)).rejects.toThrow(
       'invalid_module_sync_job_payload',
     );
+    await expect(runLibrarySync('nonsense', deps, logger)).rejects.toMatchObject({
+      code: 'invalid_module_sync_job_payload',
+    });
   });
 
   it('sweep mode syncs every server and isolates a broken one', async () => {

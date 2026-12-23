@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { schema, type MediarrDb } from '@mediarr/db';
+import { schema, StoredDataError, type MediarrDb } from '@mediarr/db';
 
 /**
  * Minimal persistence surface the episode-naming service (issue #111)
@@ -44,7 +44,10 @@ export function createEpisodeNamingStore(db: MediarrDb): EpisodeNamingStore {
       // The value is jsonb and only this service writes it, so a
       // non-string means data corruption, not user error.
       if (typeof row.value !== 'string') {
-        throw new Error('Stored episode-naming format is not a string');
+        throw new StoredDataError(
+          `invalid_setting.${EPISODE_NAMING_FORMAT_KEY}`,
+          'Stored episode-naming format is not a string',
+        );
       }
       return row.value;
     },
