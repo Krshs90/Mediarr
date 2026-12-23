@@ -47,9 +47,16 @@ jobs:
       # package.json. The docs toolchain's subtree (issue #51/#53:
       # vitepress 1.6.4 → vite ≤6.4.5 → esbuild 0.21.5) is fixed the same
       # way — a scoped override pins vitepress's vite to 6.4.6, which also
-      # brings esbuild ≥ 0.25, so a FULL `npm audit` is clean as of
-      # 2026-12-18. Any future dev-only advisory must be documented here,
-      # not silently gated around.
+      # brings esbuild ≥ 0.25. The production chain linkedom 0.18.15 →
+      # htmlparser2 10 → domutils 3 (GHSA-42h4-gpjh-8xhf and siblings,
+      # patched only in 4.1.0) has no upstream release to move to, so a
+      # scoped override gives htmlparser2 10 domutils 4.1.2+. That is a major
+      # bump, but htmlparser2 itself calls only domutils' getFeed, and
+      # linkedom uses only its Parser. The override is keyed to htmlparser2
+      # 10, so it stops applying — and can be deleted — once linkedom moves
+      # to a newer major. A FULL `npm audit` is clean as of 2026-12-22.
+      # Any future dev-only advisory must be documented here, not silently
+      # gated around.
       - run: npm audit --omit=dev --audit-level=high
       - name: Verify migrations apply to a clean database
         run: npm run db:migrate
