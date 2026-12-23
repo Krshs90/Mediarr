@@ -170,12 +170,20 @@ function providerMbid(
   return null;
 }
 
-/** Walker runTicks (100ns) → milliseconds; anything else stays null. */
+/** Largest value music_tracks.duration_ms (a Postgres integer) can hold. */
+const MAX_DURATION_MS = 2_147_483_647;
+
+/**
+ * Walker runTicks (100ns) → milliseconds; anything else stays null. So does
+ * a corrupt runtime too large for the column: writing it would throw and
+ * abort the whole import over one bad file.
+ */
 function durationFromTicks(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
     return null;
   }
-  return Math.round(value / 10_000);
+  const durationMs = Math.round(value / 10_000);
+  return durationMs <= MAX_DURATION_MS ? durationMs : null;
 }
 
 export async function runMusicImport(store: MusicImportStore): Promise<MusicImportSummary> {

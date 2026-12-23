@@ -85,7 +85,7 @@ function canonicalProviderIds(providerIds: unknown): string | null {
  * 12.x dropped DateModified from every surface — /Items listings, item
  * details, and the /Library/Media/Updated delta — so the only way to notice
  * an edit is to compare what the listing does report. Any change to the
- * hashed fields (rename, file move, re-add, re-number) produces a new key;
+ * hashed fields (rename, file move, re-add, re-number, runtime) produces a new key;
  * purely cosmetic server-side edits that touch none of them stay invisible,
  * which is the accepted limitation versus 10.x's DateModified.
  *
@@ -93,6 +93,10 @@ function canonicalProviderIds(providerIds: unknown): string | null {
  * #144): a metadata refresh that adds or changes ids must rewrite the row —
  * and the one-time key change backfills providerIds onto rows synced before
  * the walk requested the field, then settles.
+ *
+ * The runtime joins it for the same reason (issue #298): Jellyfin can list
+ * an item before probing its media, and the runtime that arrives later may
+ * be the only field that changes.
  */
 export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
   const [firstPath] = toList(record.Path).map((path) => asString(path));
@@ -112,6 +116,7 @@ export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
       : null,
     typeof imageTags?.Primary === 'string' ? imageTags.Primary : null,
     canonicalProviderIds(record.ProviderIds),
+    asNumber(record.RunTimeTicks),
   ]);
   return createHash('sha256').update(key).digest('hex');
 }

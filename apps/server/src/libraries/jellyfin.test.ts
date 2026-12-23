@@ -127,6 +127,8 @@ describe('jellyfinItemChangeKey (issue #97)', () => {
       // refresh that adds or changes ids must rewrite the row.
       { ...base, ProviderIds: { Tmdb: '1396' } },
       { ...base, ProviderIds: { Imdb: 'tt0111161', Tvdb: '99999' } },
+      // A runtime probed after the first sync must reach the row (#298).
+      { ...base, RunTimeTicks: 2_030_000_000 },
     ];
     for (const edited of edits) {
       expect(jellyfinItemChangeKey(edited)).not.toBe(jellyfinItemChangeKey(base));
@@ -142,11 +144,11 @@ describe('jellyfinItemChangeKey (issue #97)', () => {
   });
 
   it('ignores fields outside the fingerprint (metadata-only edits)', () => {
-    // CommunityRating/RunTimeTicks are not listing-visible on 12.x and deliberately
-    // do not participate — the accepted limitation vs 10.x DateModified.
-    expect(
-      jellyfinItemChangeKey({ ...base, CommunityRating: 9.1, RunTimeTicks: 1 }),
-    ).toBe(jellyfinItemChangeKey(base));
+    // CommunityRating deliberately does not participate — the accepted
+    // limitation vs 10.x DateModified.
+    expect(jellyfinItemChangeKey({ ...base, CommunityRating: 9.1 })).toBe(
+      jellyfinItemChangeKey(base),
+    );
   });
 });
 

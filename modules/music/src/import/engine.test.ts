@@ -432,6 +432,24 @@ describe('runMusicImport — durations and summary', () => {
     expect(store.state.writes.map((write) => write.durationMs)).toEqual([20_300, null, null]);
   });
 
+  it('drops a runtime too large for the integer column', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/Artist/Album/01 - A.mp3',
+          runTicks: 21_474_836_470_000,
+        }),
+        item('mi-2', {
+          filePath: '/data/media/music/Artist/Album/02 - B.mp3',
+          runTicks: 30_000_000_000_000,
+        }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.writes.map((write) => write.durationMs)).toEqual([2_147_483_647, null]);
+  });
+
   it('reports a null success rate when nothing was scanned', async () => {
     const summary = await runMusicImport(fakeStore());
 
