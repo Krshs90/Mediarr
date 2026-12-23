@@ -108,6 +108,7 @@ const TORRENT_FIELDS = [
   'status',
   'error',
   'percentDone',
+  'leftUntilDone',
   'downloadDir',
   'labels',
   'addedDate',
@@ -153,6 +154,12 @@ export function mapTransmissionStatus(status: unknown, error: unknown): TorrentS
   }
 }
 
+/**
+ * The largest fraction below 1 that Transmission's four-decimal
+ * serialization can express: what an unfinished torrent is capped at.
+ */
+const MAX_UNFINISHED_PROGRESS = 0.9999;
+
 function toTorrent(value: unknown): DownloadClientTorrent | null {
   const torrent = asRecord(value);
   const id = torrent.hashString;
@@ -161,6 +168,11 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
     return null;
   }
   const percent = typeof torrent.percentDone === 'number' ? torrent.percentDone : 0;
+  // Transmission 4.0.x rounds percentDone to four decimals, so a torrent
+  // that is still downloading can report 1 — and the import sweep takes a
+  // full bar as completion. Bytes left to download rule that out. A zero
+  // proves nothing by itself: a magnet without metadata reports it too.
+  const unfinished = typeof torrent.leftUntilDone === 'number' && torrent.leftUntilDone > 0;
   const labels = Array.isArray(torrent.labels) ? torrent.labels : [];
   const category = labels.find(
     (label): label is string => typeof label === 'string' && label.length > 0,
@@ -169,7 +181,7 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
     id,
     name,
     status: mapTransmissionStatus(torrent.status, torrent.error),
-    progress: Math.min(1, Math.max(0, percent / 100)),
+    progress: Math.min(unfinished ? MAX_UNFINISHED_PROGRESS : 1, Math.max(0, percent)),
     downloadPath: typeof torrent.downloadDir === 'string' ? torrent.downloadDir : null,
     category: category ?? null,
     addedAt: unixToIso(torrent.addedDate),

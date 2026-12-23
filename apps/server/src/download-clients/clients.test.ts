@@ -254,7 +254,7 @@ describe('Transmission torrent operations', () => {
                 name: 'Seeding.Release',
                 status: 6,
                 error: 0,
-                percentDone: 100,
+                percentDone: 1,
                 downloadDir: '/downloads/seeds',
                 labels: ['movies', ''],
                 addedDate: 1765000000,
@@ -264,7 +264,7 @@ describe('Transmission torrent operations', () => {
                 hashString: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                 name: 'Downloading.Release',
                 status: 4,
-                percentDone: 52.5,
+                percentDone: 0.525,
                 labels: [],
                 addedDate: 1765000100,
                 doneDate: 0,
@@ -308,7 +308,7 @@ describe('Transmission torrent operations', () => {
           result: 'success',
           arguments: {
             torrents: [
-              { hashString: HASH, name: 'Over', status: 4, percentDone: 150 },
+              { hashString: HASH, name: 'Over', status: 4, percentDone: 1.5 },
               { hashString: 'b'.repeat(40), name: 'Broke', status: 4, error: 6 },
               { hashString: 'c'.repeat(40), name: 'Weird', status: 9 },
             ],
@@ -319,6 +319,32 @@ describe('Transmission torrent operations', () => {
     const torrents = await createTransmissionClient(options(fetchImpl)).listTorrents();
     expect(torrents.map((torrent) => torrent.status)).toEqual(['downloading', 'error', 'error']);
     expect(torrents[0]!.progress).toBe(1);
+  });
+
+  it('never reports full progress while bytes are still missing', async () => {
+    // Transmission 4.0.x serializes percentDone with four decimals, so
+    // 0.99996 arrives as 1.0000 — leftUntilDone tells the two apart.
+    const { fetchImpl, calls } = scriptedFetch([
+      {
+        status: 200,
+        body: {
+          result: 'success',
+          arguments: {
+            torrents: [
+              { hashString: HASH, name: 'Almost', status: 4, percentDone: 1, leftUntilDone: 2_000_000 },
+              { hashString: 'b'.repeat(40), name: 'Done', status: 0, percentDone: 1, leftUntilDone: 0 },
+              // A magnet without metadata: nothing left, but nothing done either.
+              { hashString: 'c'.repeat(40), name: 'Magnet', status: 4, percentDone: 0, leftUntilDone: 0 },
+            ],
+          },
+        },
+      },
+    ]);
+    const torrents = await createTransmissionClient(options(fetchImpl)).listTorrents();
+    expect(calls[0]!.body.arguments).toEqual({
+      fields: expect.arrayContaining(['percentDone', 'leftUntilDone']),
+    });
+    expect(torrents.map((torrent) => torrent.progress)).toEqual([0.9999, 1, 0]);
   });
 
   it('fails the list when an entry lacks the core fields', async () => {
