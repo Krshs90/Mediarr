@@ -8,7 +8,7 @@ import {
   releaseCarriesNames,
   searchErrorCode,
 } from '../grabs/release-selection.js';
-import type { DownloadGrabStore } from '../grabs/store.js';
+import { RECENT_IMPORT_GRAB_WINDOW_MS, type DownloadGrabStore } from '../grabs/store.js';
 import type { IndexerSearchService } from '../indexers/search.js';
 import type { IndexerStore } from '../indexers/store.js';
 import type { Logger } from '../lib/logger.js';
@@ -53,7 +53,10 @@ const SEARCH_RESULT_LIMIT = 25;
 
 export interface BookWantedSearchDeps {
   wantedStore: BookWantedStore;
-  grabStore: Pick<DownloadGrabStore, 'grabsByGuids' | 'inFlightBookIds'>;
+  grabStore: Pick<
+    DownloadGrabStore,
+    'grabsByGuids' | 'inFlightBookIds' | 'recentlyImportedBookIds'
+  >;
   grabService: Pick<GrabService, 'grab'>;
   indexerSearch: Pick<IndexerSearchService, 'search'>;
   /** The early bail: no enabled indexer means nothing to search. */
@@ -199,11 +202,18 @@ export async function runBookWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - BOOK_WANTED_SEARCH_COOLDOWN_MS);
+  // The #294 shield: a book whose import landed recently is left out even
+  // while the library has not caught up — the sweep must not grab it a
+  // second time.
+  const recentlyImported = await deps.grabStore.recentlyImportedBookIds(
+    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
+  );
   // Over-fetch: the SQL limit applies before the in-flight filter, so pull
   // extra and slice to the budget after.
   const rows = await deps.wantedStore.listWanted(
     cooldownBefore,
     BOOK_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
   );
   const inFlight = await deps.grabStore.inFlightBookIds();
   const targets = rows

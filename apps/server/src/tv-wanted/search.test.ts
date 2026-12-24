@@ -144,6 +144,8 @@ interface HarnessOptions {
   /** Static result list, or a per-query function. */
   searchResults?: IndexerRelease[] | ((query: string) => IndexerRelease[]);
   inFlight?: Set<string>;
+  /** The #294 shield input: ids with an imported grab inside the window. */
+  recentlyImported?: Set<string>;
   grabsByGuids?: Map<string, GrabVerdict>;
   /** undefined → a working assigned profile; null → getById returns null. */
   profile?: QualityProfileRow | null;
@@ -164,9 +166,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const deps: TvWantedSearchDeps = {
     wantedStore: {
-      async listWanted(_now, _cooldownBefore, limit) {
+      async listWanted(_now, _cooldownBefore, limit, excludeIds) {
         listWantedLimits.push(limit);
-        return options.wanted ?? [];
+        // Like the store: excluded first, then limited.
+        return (options.wanted ?? []).filter((row) => !excludeIds.has(row.episodeId)).slice(0, limit);
       },
       async markSearched(episodeIds) {
         markSearchedCalls.push([...episodeIds]);
@@ -179,6 +182,9 @@ function createHarness(options: HarnessOptions = {}) {
       },
       async inFlightEpisodeIds() {
         return options.inFlight ?? new Set<string>();
+      },
+      async recentlyImportedEpisodeIds() {
+        return options.recentlyImported ?? new Set<string>();
       },
     },
     grabService: {
@@ -269,6 +275,40 @@ describe('runTvWantedSearch — gating and budget', () => {
     expect(summary.candidates).toBe(1);
     // Only the eligible episode is searched, with its own SxxExx query.
     expect(h.searchQueries).toEqual(['Abbott Elementary S01E07']);
+  });
+
+  it('does not re-grab an episode whose import landed recently — the #294 shield', async () => {
+    // The #294 window: the import placed the files, the media server has
+    // not scanned them yet, so the episode still looks missing once the
+    // cooldown expires — the shield must keep the sweep off it.
+    const imported = episodeRow({ episodeId: 'ep-imported', episodeNumber: '2' });
+    const eligible = episodeRow({ episodeId: 'ep-ok', episodeNumber: '3' });
+    const h = createHarness({
+      wanted: [imported, eligible],
+      recentlyImported: new Set(['ep-imported']),
+      searchResults: [release()],
+    });
+    const summary = await runTvWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    // The release matches the imported episode (S01E02) — the shield keeps
+    // it out; only the other episode is searched, and nothing is grabbed.
+    expect(h.searchQueries).toEqual(['Abbott Elementary S01E03']);
+    expect(summary.grabbed).toBe(0);
+    expect(h.grabCalls).toHaveLength(0);
+    expect(h.markSearchedCalls).toEqual([[eligible.episodeId]]);
+  });
+
+  it('still reaches the rest of the queue behind a large shielded batch (#294)', async () => {
+    // Shielded rows are never marked searched, so they stay at the front of
+    // the queue: enough of them must not fill the whole fetch.
+    const shielded = Array.from({ length: TV_WANTED_SEARCH_BUDGET * 4 }, (_, i) => `imported-${i}`);
+    const h = createHarness({
+      wanted: [...shielded, 'eligible'].map((id) => episodeRow({ episodeId: id, episodeNumber: '2' })),
+      recentlyImported: new Set(shielded),
+    });
+    const summary = await runTvWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([['eligible']]);
   });
 
   it('builds the SxxExx query from the series title and numbering', async () => {

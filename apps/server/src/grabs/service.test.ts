@@ -158,6 +158,18 @@ function createFakeGrabStore(): FakeGrabStore {
     async inFlightBookIds() {
       return new Set<string>();
     },
+    async recentlyImportedEpisodeIds() {
+      return new Set<string>();
+    },
+    async recentlyImportedMovieIds() {
+      return new Set<string>();
+    },
+    async recentlyImportedAlbumIds() {
+      return new Set<string>();
+    },
+    async recentlyImportedBookIds() {
+      return new Set<string>();
+    },
   };
   return { store, inserts, listCalls, listMovieCalls, listAlbumCalls, listBookCalls };
 }

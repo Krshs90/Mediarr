@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -27,8 +27,15 @@ export interface TvWantedStore {
    * within the cooldown. Never-searched episodes sort first (coalesced to
    * -infinity), then least-recently-searched, then oldest aired — a
    * backlog of unmatchable releases can't starve the queue.
+   * `excludeIds` are left out before the limit applies: dropped after it,
+   * they would keep their place at the front and crowd out the rest (#294).
    */
-  listWanted(now: Date, cooldownBefore: Date, limit: number): Promise<TvWantedEpisodeRow[]>;
+  listWanted(
+    now: Date,
+    cooldownBefore: Date,
+    limit: number,
+    excludeIds: ReadonlySet<string>,
+  ): Promise<TvWantedEpisodeRow[]>;
   /** Stamps the search time so the cooldown applies; empty input is a no-op. */
   markSearched(episodeIds: string[], at: Date): Promise<void>;
 }
@@ -39,7 +46,7 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
   const series = schema.tvSeries;
 
   return {
-    async listWanted(now, cooldownBefore, limit) {
+    async listWanted(now, cooldownBefore, limit, excludeIds) {
       const rows = await db
         .select({
           episodeId: episodes.id,
@@ -63,6 +70,7 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
             lt(episodes.airDate, now),
             isNull(episodes.filePath),
             isNull(episodes.mediaItemId),
+            excludeIds.size > 0 ? notInArray(episodes.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched episodes are skipped; NULL
             // (never searched) always qualifies.
             or(

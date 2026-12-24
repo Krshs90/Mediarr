@@ -88,8 +88,13 @@ function errorCode(error: unknown): string {
  * Decrypts the server's stored credential. Missing key or credential, and
  * tampered ciphertext, all surface as static codes (credential_key_required,
  * credential_required, internal_error) — never plaintext or upstream values.
+ * Shared with the post-import refresh (#294), which needs the token for the
+ * scan requests but none of the sync engine's other deps.
  */
-async function resolveToken(server: MediaServerRow, deps: LibrarySyncDeps): Promise<string> {
+export async function resolveToken(
+  server: MediaServerRow,
+  deps: Pick<LibrarySyncDeps, 'credentialKey'>,
+): Promise<string> {
   if (!deps.credentialKey) {
     throw new LibraryFetchError('credential_key_required');
   }

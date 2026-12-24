@@ -8,7 +8,7 @@ import {
   searchErrorCode,
   titlesMatch,
 } from '../grabs/release-selection.js';
-import type { DownloadGrabStore } from '../grabs/store.js';
+import { RECENT_IMPORT_GRAB_WINDOW_MS, type DownloadGrabStore } from '../grabs/store.js';
 import type { IndexerSearchService } from '../indexers/search.js';
 import type { IndexerStore } from '../indexers/store.js';
 import type { Logger } from '../lib/logger.js';
@@ -52,7 +52,10 @@ const SINGLE_EPISODE_PATTERN = /^\d+$/;
 
 export interface TvWantedSearchDeps {
   wantedStore: TvWantedStore;
-  grabStore: Pick<DownloadGrabStore, 'grabsByGuids' | 'inFlightEpisodeIds'>;
+  grabStore: Pick<
+    DownloadGrabStore,
+    'grabsByGuids' | 'inFlightEpisodeIds' | 'recentlyImportedEpisodeIds'
+  >;
   grabService: Pick<GrabService, 'grab'>;
   indexerSearch: Pick<IndexerSearchService, 'search'>;
   /** The early bail: no enabled indexer means nothing to search. */
@@ -208,12 +211,19 @@ export async function runTvWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - TV_WANTED_SEARCH_COOLDOWN_MS);
+  // The #294 shield: an episode whose import landed recently is left out even
+  // while the library has not caught up — the sweep must not grab it a
+  // second time.
+  const recentlyImported = await deps.grabStore.recentlyImportedEpisodeIds(
+    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
+  );
   // Over-fetch: the SQL limit applies before the in-flight and
   // single-episode filters, so pull extra and slice to the budget after.
   const rows = await deps.wantedStore.listWanted(
     now,
     cooldownBefore,
     TV_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
   );
   const inFlight = await deps.grabStore.inFlightEpisodeIds();
   const targets = rows

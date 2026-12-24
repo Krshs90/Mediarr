@@ -7,6 +7,7 @@ export const MEDIARR_QUEUE_NAME = 'mediarr';
 
 export const JOB_NAMES = {
   moduleSync: 'module.sync',
+  libraryScan: 'library.scan',
   mediaServerHealth: 'media-server.health',
   indexerHealth: 'indexer.health',
   downloadClientHealth: 'download-client.health',

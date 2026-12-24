@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -27,8 +27,14 @@ export interface MovieWantedStore {
    * the cooldown. Never-searched movies sort first (coalesced to
    * -infinity), then least-recently-searched, then oldest tracked — a
    * backlog of unmatchable releases can't starve the queue.
+   * `excludeIds` are left out before the limit applies: dropped after it,
+   * they would keep their place at the front and crowd out the rest (#294).
    */
-  listWanted(cooldownBefore: Date, limit: number): Promise<MovieWantedRow[]>;
+  listWanted(
+    cooldownBefore: Date,
+    limit: number,
+    excludeIds: ReadonlySet<string>,
+  ): Promise<MovieWantedRow[]>;
   /** Stamps the search time so the cooldown applies; empty input is a no-op. */
   markSearched(movieIds: string[], at: Date): Promise<void>;
 }
@@ -37,7 +43,7 @@ export function createMovieWantedStore(db: MediarrDb): MovieWantedStore {
   const movies = schema.movies;
 
   return {
-    async listWanted(cooldownBefore, limit) {
+    async listWanted(cooldownBefore, limit, excludeIds) {
       return db
         .select({
           movieId: movies.id,
@@ -52,6 +58,7 @@ export function createMovieWantedStore(db: MediarrDb): MovieWantedStore {
             eq(movies.monitored, true),
             isNull(movies.filePath),
             isNull(movies.mediaItemId),
+            excludeIds.size > 0 ? notInArray(movies.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched movies are skipped; NULL (never
             // searched) always qualifies.
             or(

@@ -13,7 +13,7 @@ import {
   searchErrorCode,
   titlesMatch,
 } from '../grabs/release-selection.js';
-import type { DownloadGrabStore } from '../grabs/store.js';
+import { RECENT_IMPORT_GRAB_WINDOW_MS, type DownloadGrabStore } from '../grabs/store.js';
 import type { IndexerSearchService } from '../indexers/search.js';
 import type { IndexerStore } from '../indexers/store.js';
 import type { Logger } from '../lib/logger.js';
@@ -57,7 +57,10 @@ const SEARCH_RESULT_LIMIT = 25;
 
 export interface MovieWantedSearchDeps {
   wantedStore: MovieWantedStore;
-  grabStore: Pick<DownloadGrabStore, 'grabsByGuids' | 'inFlightMovieIds'>;
+  grabStore: Pick<
+    DownloadGrabStore,
+    'grabsByGuids' | 'inFlightMovieIds' | 'recentlyImportedMovieIds'
+  >;
   grabService: Pick<GrabService, 'grab'>;
   indexerSearch: Pick<IndexerSearchService, 'search'>;
   /** The early bail: no enabled indexer means nothing to search. */
@@ -205,11 +208,18 @@ export async function runMovieWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - MOVIE_WANTED_SEARCH_COOLDOWN_MS);
+  // The #294 shield: a movie whose import landed recently is left out even
+  // while the library has not caught up — the sweep must not grab it a
+  // second time.
+  const recentlyImported = await deps.grabStore.recentlyImportedMovieIds(
+    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
+  );
   // Over-fetch: the SQL limit applies before the in-flight filter, so pull
   // extra and slice to the budget after.
   const rows = await deps.wantedStore.listWanted(
     cooldownBefore,
     MOVIE_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
   );
   const inFlight = await deps.grabStore.inFlightMovieIds();
   const targets = rows

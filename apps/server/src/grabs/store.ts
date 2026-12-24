@@ -1,7 +1,17 @@
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
+import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
 import { LOCAL_FAILURE_REASONS, type SentGrab } from '../download-import/failures.js';
+
+/**
+ * How long a successful import shields its item from the wanted sweeps
+ * (#294). The import pipeline triggers media-server scans and a delayed
+ * re-sync, but a server that is down or slow leaves the item looking
+ * missing after the search cooldown expires — without the shield the sweep
+ * would grab it a second time. The window matches the daily sync cadence:
+ * by the time it expires, the catch-up has had a full day to land.
+ */
+export const RECENT_IMPORT_GRAB_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Persistence surface for grab records (#29, movie scope #145, music
@@ -119,6 +129,17 @@ export interface DownloadGrabStore {
   listByBook(bookId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
   /** Book ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe (#176). */
   inFlightBookIds(): Promise<Set<string>>;
+  /**
+   * Item ids shielded from the wanted sweeps by a recent successful import
+   * (#294): those whose grab was stamped `imported` within the shield
+   * window, however long the download itself took. The files are in the library, but the media server may not have
+   * scanned them yet, so the item still looks missing — the sweeps must not
+   * grab it a second time until the shield expires.
+   */
+  recentlyImportedEpisodeIds(since: Date): Promise<Set<string>>;
+  recentlyImportedMovieIds(since: Date): Promise<Set<string>>;
+  recentlyImportedAlbumIds(since: Date): Promise<Set<string>>;
+  recentlyImportedBookIds(since: Date): Promise<Set<string>>;
 }
 
 export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
@@ -179,7 +200,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
     async stampStatusByTorrent(clientId, torrentId, status, reason) {
       const updated = await db
         .update(grabs)
-        .set({ status, reason })
+        .set({ status, reason, importedAt: status === 'imported' ? new Date() : null })
         .where(
           and(
             eq(grabs.clientId, clientId),
@@ -429,6 +450,59 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ bookId: grabs.bookId })
         .from(grabs)
         .where(and(inFlight, isNotNull(grabs.bookId)));
+      return new Set(
+        rows
+          .map((row) => row.bookId)
+          .filter((bookId): bookId is string => bookId !== null),
+      );
+    },
+
+    // The #294 shields: items whose import landed recently, read exactly
+    // like the in-flight sets — only the status and the window differ.
+    async recentlyImportedEpisodeIds(since) {
+      const rows = await db
+        .select({ episodeId: grabEpisodes.episodeId })
+        .from(grabEpisodes)
+        .innerJoin(grabs, eq(grabEpisodes.grabId, grabs.id))
+        .where(and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since)));
+      return new Set(rows.map((row) => row.episodeId));
+    },
+
+    async recentlyImportedMovieIds(since) {
+      const rows = await db
+        .select({ movieId: grabs.movieId })
+        .from(grabs)
+        .where(
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.movieId)),
+        );
+      return new Set(
+        rows
+          .map((row) => row.movieId)
+          .filter((movieId): movieId is string => movieId !== null),
+      );
+    },
+
+    async recentlyImportedAlbumIds(since) {
+      const rows = await db
+        .select({ albumId: grabs.albumId })
+        .from(grabs)
+        .where(
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.albumId)),
+        );
+      return new Set(
+        rows
+          .map((row) => row.albumId)
+          .filter((albumId): albumId is string => albumId !== null),
+      );
+    },
+
+    async recentlyImportedBookIds(since) {
+      const rows = await db
+        .select({ bookId: grabs.bookId })
+        .from(grabs)
+        .where(
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.bookId)),
+        );
       return new Set(
         rows
           .map((row) => row.bookId)

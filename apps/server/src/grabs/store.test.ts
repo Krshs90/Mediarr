@@ -1,0 +1,102 @@
+import { schema, type MediarrDb } from '@mediarr/db';
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { describe, expect, it } from 'vitest';
+import { createBookWantedStore } from '../book-wanted/store.js';
+import { createMovieWantedStore } from '../movie-wanted/store.js';
+import { createMusicWantedStore } from '../music-wanted/store.js';
+import { createTvWantedStore } from '../tv-wanted/store.js';
+import { createDownloadGrabStore } from './store.js';
+
+/**
+ * The SQL behind the wanted sweeps' re-grab shield (#294). The sweep tests
+ * run against fakes, so what the stores really ask the database is checked
+ * here: a driver that records each query and answers with no rows.
+ */
+function recordingDb() {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(
+    async (sql, params) => {
+      queries.push({ sql, params });
+      return { rows: [] };
+    },
+    { schema },
+  );
+  return { db: db as unknown as MediarrDb, queries };
+}
+
+const SINCE = new Date('2026-12-23T12:00:00.000Z');
+
+describe('download grab store — the #294 shield', () => {
+  it.each([
+    'recentlyImportedEpisodeIds',
+    'recentlyImportedMovieIds',
+    'recentlyImportedAlbumIds',
+    'recentlyImportedBookIds',
+  ] as const)('%s counts from the import, not from the grab', async (method) => {
+    const { db, queries } = recordingDb();
+    // eslint-disable-next-line security/detect-object-injection -- fixed method names from the table above
+    await createDownloadGrabStore(db)[method](SINCE);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql).toContain('"download_grabs"."imported_at" >= ');
+    expect(queries[0]?.sql).not.toContain('created_at');
+    expect(queries[0]?.params).toEqual(['imported', SINCE.toISOString()]);
+  });
+
+  it('stamps the import time with an imported verdict only', async () => {
+    const { db, queries } = recordingDb();
+    const store = createDownloadGrabStore(db);
+    const before = Date.now();
+    await store.stampStatusByTorrent('c1', 't1', 'imported', null);
+    await store.stampStatusByTorrent('c1', 't2', 'failed', 'io_error');
+
+    expect(queries[0]?.sql).toContain('"imported_at" = $');
+    const [status, , importedAt] = queries[0]?.params ?? [];
+    expect(status).toBe('imported');
+    expect(Date.parse(String(importedAt))).toBeGreaterThanOrEqual(before);
+    expect(queries[1]?.params.slice(0, 3)).toEqual(['failed', 'io_error', null]);
+  });
+});
+
+describe('wanted stores — excluded ids (#294)', () => {
+  const NONE = new Set<string>();
+  const IDS = new Set(['id-1', 'id-2']);
+  const cases = [
+    {
+      name: 'episodes',
+      column: '"tv_episodes"."id"',
+      list: (db: MediarrDb, ids: Set<string>) =>
+        createTvWantedStore(db).listWanted(SINCE, SINCE, 40, ids),
+    },
+    {
+      name: 'movies',
+      column: '"movies"."id"',
+      list: (db: MediarrDb, ids: Set<string>) =>
+        createMovieWantedStore(db).listWanted(SINCE, 40, ids),
+    },
+    {
+      name: 'albums',
+      column: '"music_albums"."id"',
+      list: (db: MediarrDb, ids: Set<string>) =>
+        createMusicWantedStore(db).listWanted(SINCE, 40, ids),
+    },
+    {
+      name: 'books',
+      column: '"book_books"."id"',
+      list: (db: MediarrDb, ids: Set<string>) =>
+        createBookWantedStore(db).listWanted(SINCE, 40, ids),
+    },
+  ];
+
+  it.each(cases)('leaves excluded $name out before the limit applies', async ({ column, list }) => {
+    const { db, queries } = recordingDb();
+    await list(db, IDS);
+    await list(db, NONE);
+    const [excluding, plain] = queries;
+    expect(excluding?.sql).toContain(`${column} not in (`);
+    expect(excluding?.sql.indexOf('not in (')).toBeLessThan(
+      excluding?.sql.lastIndexOf(' limit ') ?? -1,
+    );
+    expect(excluding?.params).toEqual(expect.arrayContaining([...IDS]));
+    expect(plain?.sql).not.toContain('not in (');
+  });
+});

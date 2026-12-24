@@ -187,6 +187,49 @@ async function jellyfinGet(
   }
 }
 
+const JELLYFIN_SCAN_QUERY =
+  '?Recursive=true&metadataRefreshMode=Default&imageRefreshMode=Default';
+
+/**
+ * Asks Jellyfin to rescan one library section (#294): POST
+ * /Items/{id}/Refresh — the section's item id is the virtual-folder ItemId
+ * the walker stores as externalId. Both refresh modes must be sent: they
+ * default to None, which adds a new file to the library but skips the
+ * metadata providers, so the item would arrive without the provider ids
+ * the module imports match on. Default only fills in what is missing.
+ *
+ * Verified against a live 12.4 server (the scan, not the modes): a newly
+ * placed file was discovered within 10 s, while the server's own
+ * LibraryMonitor had not noticed it over a minute later. The whole-server
+ * POST /Library/Refresh exists (204) but rescans every library.
+ */
+export async function refreshJellyfinLibrary(
+  baseUrl: string,
+  sectionId: string,
+  token: string,
+  fetchImpl: HttpFetch,
+): Promise<void> {
+  let res;
+  try {
+    res = await fetchImpl(
+      `${baseUrl}/Items/${encodeURIComponent(sectionId)}/Refresh${JELLYFIN_SCAN_QUERY}`,
+      {
+        method: 'POST',
+        headers: jellyfinAuthHeaders(token),
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    throw new LibraryFetchError(classifyFetchError(error).message ?? 'unreachable');
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new LibraryFetchError('unauthorized');
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new LibraryFetchError(`unexpected_status_${res.status}`);
+  }
+}
+
 function jellyfinGuid(providerIds: unknown): string | null {
   if (typeof providerIds !== 'object' || providerIds === null) {
     return null;

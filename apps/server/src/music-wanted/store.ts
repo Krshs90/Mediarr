@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, isNull, lt, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, lt, notExists, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -32,8 +32,14 @@ export interface MusicWantedStore {
    * below-cutoff upgrades stay manual, like #145. Not searched within
    * the cooldown; never-searched albums sort first, so a backlog of
    * unmatchable releases can't starve the queue.
+   * `excludeIds` are left out before the limit applies: dropped after it,
+   * they would keep their place at the front and crowd out the rest (#294).
    */
-  listWanted(cooldownBefore: Date, limit: number): Promise<MusicWantedRow[]>;
+  listWanted(
+    cooldownBefore: Date,
+    limit: number,
+    excludeIds: ReadonlySet<string>,
+  ): Promise<MusicWantedRow[]>;
   /** Stamps the search time so the cooldown applies; empty input is a no-op. */
   markSearched(albumIds: string[], at: Date): Promise<void>;
 }
@@ -44,7 +50,7 @@ export function createMusicWantedStore(db: MediarrDb): MusicWantedStore {
   const tracks = schema.musicTracks;
 
   return {
-    async listWanted(cooldownBefore, limit) {
+    async listWanted(cooldownBefore, limit, excludeIds) {
       return db
         .select({
           albumId: albums.id,
@@ -74,6 +80,7 @@ export function createMusicWantedStore(db: MediarrDb): MusicWantedStore {
                   .where(and(eq(tracks.albumId, albums.id), isNull(tracks.filePath))),
               ),
             ),
+            excludeIds.size > 0 ? notInArray(albums.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched albums are skipped; NULL (never
             // searched) always qualifies.
             or(

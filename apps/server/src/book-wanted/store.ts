@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, lt, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, lt, notExists, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -34,8 +34,14 @@ export interface BookWantedStore {
    * re-searched — below-cutoff upgrades stay manual, like #145/#161. Not
    * searched within the cooldown; never-searched books sort first, so a
    * backlog of unmatchable releases can't starve the queue.
+   * `excludeIds` are left out before the limit applies: dropped after it,
+   * they would keep their place at the front and crowd out the rest (#294).
    */
-  listWanted(cooldownBefore: Date, limit: number): Promise<BookWantedRow[]>;
+  listWanted(
+    cooldownBefore: Date,
+    limit: number,
+    excludeIds: ReadonlySet<string>,
+  ): Promise<BookWantedRow[]>;
   /** Stamps the search time so the cooldown applies; empty input is a no-op. */
   markSearched(bookIds: string[], at: Date): Promise<void>;
 }
@@ -46,7 +52,7 @@ export function createBookWantedStore(db: MediarrDb): BookWantedStore {
   const editions = schema.bookEditions;
 
   return {
-    async listWanted(cooldownBefore, limit) {
+    async listWanted(cooldownBefore, limit, excludeIds) {
       return db
         .select({
           bookId: books.id,
@@ -74,6 +80,7 @@ export function createBookWantedStore(db: MediarrDb): BookWantedStore {
                 .from(editions)
                 .where(and(eq(editions.bookId, books.id), isNotNull(editions.mediaItemId))),
             ),
+            excludeIds.size > 0 ? notInArray(books.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched books are skipped; NULL (never
             // searched) always qualifies.
             or(
