@@ -34,7 +34,11 @@ describe('createMusicImportTrigger', () => {
     expect(enqueueJob).toHaveBeenCalledWith(
       JOB_NAMES.musicImport,
       {},
-      { jobId: 'music-import', removeOnComplete: true, removeOnFail: true },
+      {
+        deduplication: { id: 'music-import', keepLastIfActive: true },
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
   });
 });

@@ -1,5 +1,4 @@
 import { JOB_NAMES, type JobName } from '@mediarr/queue';
-import type { ImportLock } from './download-import/lock.js';
 import type { Logger } from './lib/logger.js';
 
 /**
@@ -16,76 +15,122 @@ import type { Logger } from './lib/logger.js';
  * remakes and same-name entities are legitimate, and a unique index would
  * fail on installs that already hold duplicates), so the fix lives at the
  * wiring: one fixed dedupe id per module, shared by both enqueue paths.
- * BullMQ's addStandardJob returns the existing job while its id key still
- * exists, so a chained import collapses into a queued or running manual
- * one; the removal policies free the id again once the job finishes. The
- * per-module lock is the in-process guard for anything that still
- * overlaps — the second run skips instead of racing the first's rows.
+ *
+ * An import lists its items once, at the start, so a request that arrives
+ * while one is running must not simply collapse into it: the running import
+ * never sees the rows the later sync wrote. BullMQ's `keepLastIfActive`
+ * deduplication covers both cases — a request collapses into a job that is
+ * still waiting, and one that meets an active job queues a single follow-up
+ * for when that job finishes. A plain `jobId` cannot do this: it swallows
+ * the add for as long as the job exists, active included.
  *
  * Finished and failed jobs are removed, the same ephemeral posture every
  * scheduler and manual trigger uses; completed import jobs used to stay in
  * Redis forever, four per sync.
  */
 
-export const TV_IMPORT_JOB_ID = 'tv-import';
-export const MOVIE_IMPORT_JOB_ID = 'movie-import';
-export const MUSIC_IMPORT_JOB_ID = 'music-import';
-export const BOOKS_IMPORT_JOB_ID = 'books-import';
+export const TV_IMPORT_DEDUPE_ID = 'tv-import';
+export const MOVIE_IMPORT_DEDUPE_ID = 'movie-import';
+export const MUSIC_IMPORT_DEDUPE_ID = 'music-import';
+export const BOOKS_IMPORT_DEDUPE_ID = 'books-import';
 
 /** The four module-import jobs, in post-sync chain order. */
 export const MODULE_IMPORT_ENQUEUES = [
-  { jobName: JOB_NAMES.tvImport, jobId: TV_IMPORT_JOB_ID },
-  { jobName: JOB_NAMES.movieImport, jobId: MOVIE_IMPORT_JOB_ID },
-  { jobName: JOB_NAMES.musicImport, jobId: MUSIC_IMPORT_JOB_ID },
-  { jobName: JOB_NAMES.booksImport, jobId: BOOKS_IMPORT_JOB_ID },
+  { jobName: JOB_NAMES.tvImport, dedupeId: TV_IMPORT_DEDUPE_ID },
+  { jobName: JOB_NAMES.movieImport, dedupeId: MOVIE_IMPORT_DEDUPE_ID },
+  { jobName: JOB_NAMES.musicImport, dedupeId: MUSIC_IMPORT_DEDUPE_ID },
+  { jobName: JOB_NAMES.booksImport, dedupeId: BOOKS_IMPORT_DEDUPE_ID },
 ] as const;
+
+/** The BullMQ options every module import is enqueued with. */
+export interface ModuleImportJobOptions {
+  deduplication: { id: string; keepLastIfActive: boolean };
+  removeOnComplete: boolean;
+  removeOnFail: boolean;
+}
+
+/** Shared by the manual triggers and the post-sync chain, so they cannot diverge. */
+export function moduleImportJobOptions(dedupeId: string): ModuleImportJobOptions {
+  return {
+    deduplication: { id: dedupeId, keepLastIfActive: true },
+    removeOnComplete: true,
+    removeOnFail: true,
+  };
+}
 
 /** The enqueue shape the chain needs; the server's queue adapter satisfies it. */
 export type ModuleImportEnqueue = (
   jobName: JobName,
   data: unknown,
-  opts: { jobId: string; removeOnComplete: boolean; removeOnFail: boolean },
+  opts: ModuleImportJobOptions,
 ) => Promise<unknown>;
 
 /**
- * Chains the four library-import jobs after a sync. Each add carries the
- * module's fixed dedupe id — the same one the manual trigger uses — and the
- * removal policies. A failed enqueue is warned and skipped, never fatal:
- * the next sync chains again.
+ * Chains the four library-import jobs after a sync, with the same options
+ * the manual triggers use. A failed enqueue is warned and skipped, never
+ * fatal: the next sync chains again.
  */
 export async function enqueueModuleImports(
   enqueue: ModuleImportEnqueue,
   logger: Pick<Logger, 'warn'>,
 ): Promise<void> {
-  for (const { jobName, jobId } of MODULE_IMPORT_ENQUEUES) {
+  for (const { jobName, dedupeId } of MODULE_IMPORT_ENQUEUES) {
     try {
-      await enqueue(jobName, {}, { jobId, removeOnComplete: true, removeOnFail: true });
+      await enqueue(jobName, {}, moduleImportJobOptions(dedupeId));
     } catch {
       logger.warn({ jobName }, 'Module import enqueue after sync failed');
     }
   }
 }
 
+/** One module's in-process import state; create one per module. */
+export interface ModuleImportGuard {
+  running: boolean;
+  /** A request arrived mid-run; the running import owes it another pass. */
+  rerunRequested: boolean;
+}
+
+export function createModuleImportGuard(): ModuleImportGuard {
+  return { running: false, rerunRequested: false };
+}
+
 /**
- * Runs one module-import attribution pass under the module's lock. A
- * second run of the same module skips instead of racing the first's
- * find-then-create rows into duplicates; the lock frees on completion,
- * including failure.
+ * Runs one module-import attribution pass, never two at once. The queue's
+ * deduplication already keeps a module's jobs apart; this guards what it
+ * cannot see (a stalled job handed out again while its first run is still
+ * going, a job queued by an older version). An overlapping call does not
+ * race the first's find-then-create rows and is not dropped either: the
+ * running import does one more pass for it, however many calls arrive.
+ *
+ * A pass that fails with a rerun owed is retried by that rerun; the last
+ * pass decides whether the job fails.
  */
 export async function runModuleImport(
-  lock: ImportLock,
-  logger: Pick<Logger, 'info'>,
+  guard: ModuleImportGuard,
+  logger: Pick<Logger, 'info' | 'warn'>,
   label: string,
   run: () => Promise<void>,
 ): Promise<void> {
-  const release = lock.tryAcquire();
-  if (release === null) {
-    logger.info(`${label} import skipped: a previous run is still in progress`);
+  if (guard.running) {
+    guard.rerunRequested = true;
+    logger.info(`${label} import already running: it will run once more when it finishes`);
     return;
   }
+  guard.running = true;
   try {
-    await run();
+    do {
+      guard.rerunRequested = false;
+      try {
+        await run();
+      } catch (error) {
+        // rerunRequested can flip while run() is awaited.
+        if (!guard.rerunRequested) {
+          throw error;
+        }
+        logger.warn(`${label} import pass failed: running the requested follow-up`);
+      }
+    } while (guard.rerunRequested);
   } finally {
-    release();
+    guard.running = false;
   }
 }

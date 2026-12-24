@@ -122,12 +122,17 @@ export interface AppDeps {
   /**
    * Enqueues a background job and returns the (possibly deduplicated) job
    * id. Distinct from moduleCtx.enqueueJob because sync triggers pass BullMQ
-   * opts (jobId dedupe, removal policies) that the module contract lacks.
+   * opts (dedupe ids, removal policies) that the module contract lacks.
    */
   enqueueJob(
     jobName: JobName,
     data: unknown,
-    opts?: { jobId?: string; removeOnComplete?: boolean; removeOnFail?: boolean },
+    opts?: {
+      jobId?: string;
+      deduplication?: { id: string; keepLastIfActive?: boolean };
+      removeOnComplete?: boolean;
+      removeOnFail?: boolean;
+    },
   ): Promise<string>;
 }
 
@@ -367,20 +372,20 @@ export function createApp(deps: AppDeps): Express {
   );
   // TV library import (issue #88): a whole-library operation like sync, so
   // admin-only with the same 202 + job-id trigger shape. The fixed dedupe
-  // jobId makes repeat triggers no-ops that answer with the running job's
-  // id, so the trigger cannot amplify work.
+  // id caps repeat triggers at the running job plus one follow-up (#289),
+  // so the trigger cannot amplify work.
   app.use(`${API_PREFIX}/tv`, requireAuthMiddleware, requireAdmin, tvImportRoutes({ triggerImport: createTvImportTrigger(deps.enqueueJob) }));
   // Movie library import (issue #144): a whole-library operation like the
   // TV import — admin-only with the same 202 + job-id trigger shape and
-  // fixed dedupe jobId.
+  // fixed dedupe id.
   app.use(`${API_PREFIX}/movies`, requireAuthMiddleware, requireAdmin, moviesImportRoutes({ triggerImport: createMoviesImportTrigger(deps.enqueueJob) }));
   // Music library import (issue #160): a whole-library operation like the
   // TV/movie imports — admin-only with the same 202 + job-id trigger shape
-  // and fixed dedupe jobId.
+  // and fixed dedupe id.
   app.use(`${API_PREFIX}/music`, requireAuthMiddleware, requireAdmin, musicImportRoutes({ triggerImport: createMusicImportTrigger(deps.enqueueJob) }));
   // Books library import (issue #175): a whole-library operation like the
   // TV/movie/music imports — admin-only with the same 202 + job-id trigger
-  // shape and fixed dedupe jobId.
+  // shape and fixed dedupe id.
   app.use(`${API_PREFIX}/books`, requireAuthMiddleware, requireAdmin, booksImportRoutes({ triggerImport: createBooksImportTrigger(deps.enqueueJob) }));
   // Book quality profiles (issue #205; management was #45): one shared
   // factory serves every module — admin-only, the seeded default ("Any")

@@ -77,7 +77,11 @@ import {
 } from './jobs/download-import.js';
 import type { DownloadImportDeps } from './download-import/pipeline.js';
 import { createImportLock } from './download-import/lock.js';
-import { enqueueModuleImports, runModuleImport } from './import-jobs.js';
+import {
+  createModuleImportGuard,
+  enqueueModuleImports,
+  runModuleImport,
+} from './import-jobs.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
 import { createFsOps } from './download-import/fsops.js';
@@ -338,16 +342,15 @@ async function main(): Promise<void> {
     indexerStore,
     profileStore: createQualityProfileStore(db, 'books'),
   };
-  // One attribution run per module at a time (#289): the fixed dedupe job
-  // ids shared by the manual triggers and the post-sync chain collapse
-  // concurrent triggers before they become two jobs; these locks are the
-  // in-process guard — if two runs of the same module ever do overlap, the
-  // second skips instead of racing the first's find-then-create rows.
-  const moduleImportLocks = {
-    tv: createImportLock(),
-    movies: createImportLock(),
-    music: createImportLock(),
-    books: createImportLock(),
+  // One attribution run per module at a time (#289). The queue's dedupe ids
+  // already keep a module's import jobs apart; these are the in-process
+  // guard — an overlapping run becomes one more pass of the running import
+  // instead of racing its find-then-create rows.
+  const moduleImportGuards = {
+    tv: createModuleImportGuard(),
+    movies: createModuleImportGuard(),
+    music: createModuleImportGuard(),
+    books: createModuleImportGuard(),
   };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
@@ -356,12 +359,11 @@ async function main(): Promise<void> {
       // Library attribution chains after sync (#29): placed files reach the
       // module tables without a manual import trigger. The media server's
       // own scan cadence remains the pacing factor; a failed enqueue is
-      // logged, never fatal — the daily sweep is the backstop. Each add
-      // carries the module's fixed dedupe id (#289 — the same one the
-      // manual trigger uses), so a chained import collapses into a queued
-      // or running manual one instead of overlapping it and duplicating
-      // find-then-create rows; the removal policies keep finished jobs out
-      // of Redis.
+      // logged, never fatal — the daily sweep is the backstop. The
+      // module's dedupe id (#289 — the same one the manual trigger uses)
+      // collapses a chained import into a waiting one; if one is already
+      // running, which listed its items before this sync's rows existed, a
+      // single follow-up run is queued behind it.
       await enqueueModuleImports(
         async (jobName, data, opts) => {
           const job = await queue.add(jobName, data, opts);
@@ -395,7 +397,7 @@ async function main(): Promise<void> {
       logger.info(summary, 'TV wanted-episode search completed');
     },
     [JOB_NAMES.tvImport]: async () => {
-      await runModuleImport(moduleImportLocks.tv, logger, 'TV', async () => {
+      await runModuleImport(moduleImportGuards.tv, logger, 'TV', async () => {
         // The opt-in is read per run (issue #98): a settings change applies
         // to the next import without a restart.
         const filenameSeriesAttribution = await filenameAttributionStore.getEnabled();
@@ -418,19 +420,19 @@ async function main(): Promise<void> {
       logger.info(summary, 'Books wanted search completed');
     },
     [JOB_NAMES.movieImport]: async () => {
-      await runModuleImport(moduleImportLocks.movies, logger, 'Movie', async () => {
+      await runModuleImport(moduleImportGuards.movies, logger, 'Movie', async () => {
         const summary = await runMovieImport(createMovieImportStore(db));
         logger.info(summary, 'Movie import completed');
       });
     },
     [JOB_NAMES.musicImport]: async () => {
-      await runModuleImport(moduleImportLocks.music, logger, 'Music', async () => {
+      await runModuleImport(moduleImportGuards.music, logger, 'Music', async () => {
         const summary = await runMusicImport(createMusicImportStore(db));
         logger.info(summary, 'Music import completed');
       });
     },
     [JOB_NAMES.booksImport]: async () => {
-      await runModuleImport(moduleImportLocks.books, logger, 'Books', async () => {
+      await runModuleImport(moduleImportGuards.books, logger, 'Books', async () => {
         const summary = await runBooksImport(createBooksImportStore(db));
         logger.info(summary, 'Books import completed');
       });
