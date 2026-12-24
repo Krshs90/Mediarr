@@ -27,7 +27,7 @@ async function mount(store: MovieCollectionAdminStore): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use('/movies', moviesCollectionRoutes({ store }));
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const { port } = server.address() as AddressInfo;
   servers.push(server);
