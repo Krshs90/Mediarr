@@ -18,12 +18,7 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write
-  packages: write
-  # check-runs API read for the publish gate; OIDC token for keyless cosign.
-  actions: read
-  id-token: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -32,6 +27,7 @@ concurrency:
 jobs:
   context:
     runs-on: ubuntu-latest
+    permissions: {}
     outputs:
       repo_lc: ${{ steps.vars.outputs.repo_lc }}
       version: ${{ steps.vars.outputs.version }}
@@ -66,6 +62,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   gate:
+    permissions:
+      contents: read
+      actions: read
     # Issue #52: "publishing only ever runs after CI passes, on the exact
     # tested commit". ci.yml runs on every push to main, so the merge commit
     # a release tag points at carries its own check runs — verify they are
@@ -139,6 +138,9 @@ jobs:
           printf '%s\n' "$runs"
 
   build:
+    permissions:
+      contents: read
+      packages: write
     # One job per image × arch on native runners (issue #52): the arm64
     # jobs use GitHub's free arm64 runners for public repositories, so no
     # QEMU emulation is involved. Each job pushes an internal per-arch tag;
@@ -184,6 +186,10 @@ jobs:
 
   publish:
     needs: [context, gate, build]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -202,10 +208,20 @@ jobs:
         uses: sigstore/cosign-installer@v4.1.4
 
       - name: Install syft
+        env:
+          SYFT_VERSION: 1.58.0
+          # sha256 of the linux_amd64 archive; update together with the version.
+          SYFT_SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
         run: |
-          # Pinned container-SBOM generator (issue #52).
-          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
-            | sh -s -- -b /usr/local/bin v1.58.0
+          set -euo pipefail
+          # Pinned container-SBOM generator (issue #52). The archive is checked
+          # against a pinned hash instead of running syft's install.sh, which
+          # downloads and executes a second, unpinned script (issue #307).
+          archive="$RUNNER_TEMP/syft.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "$SYFT_SHA256  $archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C /usr/local/bin syft
 
       - name: Merge per-arch images into manifest lists
         env:
@@ -216,16 +232,13 @@ jobs:
           set -euo pipefail
           for image in server web; do
             args=(-t "ghcr.io/$REPO_LC-$image:$SUFFIX")
-            if [ "$PUBLISH" = "true" ]; then
-              # `latest` tracks the newest release; dry runs must not touch it.
-              args+=(-t "ghcr.io/$REPO_LC-$image:latest")
-            fi
             docker buildx imagetools create "${args[@]}" \
               "ghcr.io/$REPO_LC-$image:$SUFFIX-amd64" \
               "ghcr.io/$REPO_LC-$image:$SUFFIX-arm64"
           done
 
       - name: Sign images and attach SBOMs
+        id: sign
         env:
           REPO_LC: ${{ needs.context.outputs.repo_lc }}
           SUFFIX: ${{ needs.context.outputs.suffix }}
@@ -265,7 +278,31 @@ jobs:
             cosign verify-attestation --type spdxjson "$ref@$digest" \
               --certificate-oidc-issuer "$issuer" \
               --certificate-identity-regexp "$identity"
+            echo "${image}_digest=$digest" >> "$GITHUB_OUTPUT"
             echo "::endgroup::"
+          done
+
+      - name: Move latest tag after signing stable releases
+        if: needs.context.outputs.publish == 'true'
+        env:
+          REPO_LC: ${{ needs.context.outputs.repo_lc }}
+          SUFFIX: ${{ needs.context.outputs.suffix }}
+          DIGEST_server: ${{ steps.sign.outputs.server_digest }}
+          DIGEST_web: ${{ steps.sign.outputs.web_digest }}
+        run: |
+          set -euo pipefail
+          case "$SUFFIX" in
+            *-*)
+              echo "Skipping :latest for pre-release tag $SUFFIX"
+              exit 0
+              ;;
+          esac
+          for image in server web; do
+            # Point at the digest that was signed, never the mutable tag.
+            digest_var="DIGEST_$image"
+            docker buildx imagetools create \
+              -t "ghcr.io/$REPO_LC-$image:latest" \
+              "ghcr.io/$REPO_LC-$image@${!digest_var}"
           done
 
       - name: Create GitHub Release
