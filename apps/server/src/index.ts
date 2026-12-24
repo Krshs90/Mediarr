@@ -76,6 +76,7 @@ import {
   createDownloadImportSweep,
 } from './jobs/download-import.js';
 import type { DownloadImportDeps } from './download-import/pipeline.js';
+import { createImportLock } from './download-import/lock.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
 import { createFsOps } from './download-import/fsops.js';
@@ -277,7 +278,10 @@ async function main(): Promise<void> {
       return row !== undefined;
     },
   });
+  // Shared with the admin API's manual retry (#281).
+  const importLock = createImportLock();
   const downloadImportDeps: DownloadImportDeps = {
+    importLock,
     clientService: downloadClientService,
     importStore: createDownloadImportStore(db),
     settingsStore: createDownloadImportSettingsStore(db),
@@ -601,6 +605,7 @@ async function main(): Promise<void> {
     registry,
     moduleCtx,
     startedAt,
+    importLock,
     enqueueJob: async (jobName, data, opts) => {
       const job = await queue.add(jobName, data, opts);
       return String(job.id);

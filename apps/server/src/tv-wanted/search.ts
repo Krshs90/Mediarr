@@ -3,6 +3,7 @@ import { QUALITY, type IndexerRelease, type TvQuality } from '@mediarr/shared';
 import { meetsProfile, parseEpisodePath, parseQuality, parseSeriesTitle } from '@mediarr/module-tv';
 import { isGrabbableLink, type GrabService } from '../grabs/service.js';
 import {
+  isGuidBlocked,
   pickBetterRelease,
   searchErrorCode,
   titlesMatch,
@@ -157,18 +158,14 @@ async function searchAndGrab(
       continue;
     }
     // Guid dedupe: a sent or imported grab is never re-grabbed; a failed
-    // grab blocks its guid only inside the cooldown. Guid-less releases
-    // can't be deduped — the episode's own state (file, in-flight grab)
-    // is the guard there.
-    if (release.guid !== null) {
-      const verdict = existing.get(release.guid);
-      if (
-        verdict !== undefined &&
-        (verdict.status !== 'failed' ||
-          now.getTime() - verdict.createdAt.getTime() < TV_FAILED_GRAB_COOLDOWN_MS)
-      ) {
-        continue;
-      }
+    // grab blocks its guid only inside the cooldown, an expired one for
+    // good. Guid-less releases can't be deduped — the episode's own state
+    // (file, in-flight grab) is the guard there.
+    if (
+      release.guid !== null &&
+      isGuidBlocked(existing.get(release.guid), now, TV_FAILED_GRAB_COOLDOWN_MS)
+    ) {
+      continue;
     }
     best = pickBetterRelease(best, release);
   }

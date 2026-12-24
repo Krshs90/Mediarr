@@ -10,6 +10,7 @@ import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow } from '../root-folders/store.js';
 import { IO_ERROR_RETRY_MS, STALE_GRAB_MS } from './failures.js';
 import type { FsOps } from './fsops.js';
+import { createImportLock } from './lock.js';
 import type { DownloadImportDeps, DownloadImportSweepSummary } from './pipeline.js';
 import { retryDownloadImport, runDownloadImport } from './pipeline.js';
 import type { DownloadImportSettingsStore } from './settings.js';
@@ -257,7 +258,9 @@ function grabRow(overrides: Partial<DownloadGrabRow> & { id: string }): Download
     status: 'sent',
     reason: null,
     rootFolderId: null,
-    createdAt: new Date('2026-12-18T00:00:00Z'),
+    // Relative to the clock the sweep reads: a fixed date would drift past
+    // the stale window and expire (#281).
+    createdAt: new Date(Date.now() - 60 * 60 * 1000),
     ...overrides,
   };
 }
@@ -286,6 +289,8 @@ interface HarnessOptions {
   tracked?: DownloadImportRow[];
   /** Initial grab records (#29): the attribution input. */
   grabs?: DownloadGrabRow[];
+  /** Ids of grabs whose item already has its files. */
+  filedGrabs?: string[];
   insertFails?: boolean;
   syncFails?: boolean;
 }
@@ -386,25 +391,17 @@ function createHarness(options: HarnessOptions = {}) {
   const grabs = [...(options.grabs ?? [])];
   const grabStore: Pick<
     DownloadGrabStore,
-    | 'listSentUnattributed'
-    | 'stampTorrentIdByName'
+    | 'listSent'
+    | 'setTorrentId'
     | 'findByTorrent'
     | 'stampStatusByTorrent'
-    | 'listSent'
     | 'expireSentGrabs'
+    | 'grabsWithFiledItem'
   > = {
-    async listSentUnattributed(clientId) {
-      return grabs
-        .filter(
-          (grab) =>
-            grab.clientId === clientId && grab.status === 'sent' && grab.torrentId === null,
-        )
-        .map(({ id, title }) => ({ id, title }));
-    },
     async listSent(clientId) {
       return grabs
         .filter((grab) => grab.clientId === clientId && grab.status === 'sent')
-        .map(({ id, torrentId, createdAt }) => ({ id, torrentId, createdAt }));
+        .map(({ id, title, torrentId, createdAt }) => ({ id, title, torrentId, createdAt }));
     },
     async expireSentGrabs(ids, reason) {
       let changed = 0;
@@ -417,20 +414,14 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return changed;
     },
-    async stampTorrentIdByName(clientId, title, torrentId) {
-      let changed = 0;
-      for (const grab of grabs) {
-        if (
-          grab.clientId === clientId &&
-          grab.title === title &&
-          grab.status === 'sent' &&
-          grab.torrentId === null
-        ) {
-          grab.torrentId = torrentId;
-          changed += 1;
-        }
+    async setTorrentId(id, torrentId) {
+      const grab = grabs.find((entry) => entry.id === id && entry.status === 'sent');
+      if (grab !== undefined) {
+        grab.torrentId = torrentId;
       }
-      return changed;
+    },
+    async grabsWithFiledItem(ids) {
+      return new Set(ids.filter((id) => options.filedGrabs?.includes(id)));
     },
     async findByTorrent(clientId, torrentId) {
       const matches = grabs.filter(
@@ -464,6 +455,7 @@ function createHarness(options: HarnessOptions = {}) {
     importStore,
     settingsStore,
     grabStore,
+    importLock: createImportLock(),
     rootFolderStore: {
       async list() {
         return rootFolders;
@@ -1462,7 +1454,7 @@ describe('runDownloadImport — stale grab expiry (#281)', () => {
     expect(harness.grabs[0]?.status).toBe('sent');
   });
 
-  it('survives a failing expiry query — the import verdicts still land', async () => {
+  it('survives a failing grab listing — the import verdicts still land', async () => {
     const harness = tvHarness();
     harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
     harness.deps.grabStore.listSent = async () => {
@@ -1474,28 +1466,145 @@ describe('runDownloadImport — stale grab expiry (#281)', () => {
     expect(summary.imported).toBe(1);
     expect(harness.logger.warn).toHaveBeenCalledWith(
       { clientId: 'c1', code: 'internal_error' },
+      'Sent grab listing failed',
+    );
+  });
+
+  it('survives a failing expiry query — the import verdicts still land', async () => {
+    const harness = tvHarness({
+      grabs: [grabRow({ id: 'g1', torrentId: 'vanished' })],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.deps.grabStore.expireSentGrabs = async () => {
+      throw new Error('database down');
+    };
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', code: 'internal_error' },
       'Stale grab expiry failed',
     );
   });
+
+  it('does not judge a grab made while the sweep was running', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    // The wanted sweep grabs another release while this one is placed: its
+    // torrent is on the client, but not in the listing the sweep holds.
+    const link = harness.deps.fsOps.link;
+    harness.deps.fsOps.link = async (from, to) => {
+      harness.grabs.push(grabRow({ id: 'g-new', torrentId: 't-new' }));
+      await link(from, to);
+    };
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, grabsExpired: 0 });
+    expect(harness.grabs[0]).toMatchObject({ id: 'g-new', status: 'sent', reason: null });
+  });
+
+  it('follows a hybrid torrent listed under another id than its magnet', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({
+              id: 'v2-truncated',
+              infoHashV1: 'v1-hash',
+              category: 'tv',
+              status: 'downloading',
+              progress: 0.4,
+              downloadPath: '/dl',
+            }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [grabRow({ id: 'g1', torrentId: 'v1-hash' })],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.grabsExpired).toBe(0);
+    expect(harness.grabs[0]).toMatchObject({ status: 'sent', torrentId: 'v2-truncated' });
+  });
+
+  it.each([
+    { status: 'imported', reason: null },
+    { status: 'failed', reason: 'target_conflict' },
+  ] as const)(
+    'gives a repeated grab the verdict its torrent already has ($status)',
+    async ({ status, reason }) => {
+      const harness = tvHarness({
+        tracked: [trackedRow({ status, reason })],
+        grabs: [
+          grabRow({
+            id: 'g1',
+            torrentId: 't1',
+            createdAt: new Date(Date.now() - STALE_GRAB_MS * 2),
+          }),
+        ],
+      });
+
+      const summary = await harness.run();
+
+      expect(summary).toMatchObject({ checked: 0, grabsExpired: 0 });
+      expect(harness.grabs[0]).toMatchObject({ status, reason });
+    },
+  );
+
+  it('keeps the imported verdict when the torrent has since been removed', async () => {
+    const harness = tvHarness({
+      tracked: [trackedRow({ torrentId: 'seeded-out', status: 'imported', reason: null })],
+      grabs: [grabRow({ id: 'g1', torrentId: 'seeded-out' })],
+    });
+
+    await harness.run();
+
+    expect(harness.grabs[0]).toMatchObject({ status: 'imported', reason: null });
+  });
+
+  it('does not call an unidentified grab failed when its item has its files', async () => {
+    const old = new Date(Date.now() - STALE_GRAB_MS * 2);
+    const harness = tvHarness({
+      grabs: [
+        grabRow({ id: 'filed', createdAt: old }),
+        grabRow({ id: 'missing', createdAt: old }),
+      ],
+      filedGrabs: ['filed'],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.grabsExpired).toBe(1);
+    expect(harness.grabs).toMatchObject([
+      { id: 'filed', status: 'sent', reason: null },
+      { id: 'missing', status: 'failed', reason: 'stale' },
+    ]);
+  });
 });
 
-describe('retryDownloadImport (#281)', () => {
-  function failedRow(overrides: Partial<DownloadImportRow> = {}): DownloadImportRow {
-    return {
-      id: 'row-1',
-      clientId: 'c1',
-      torrentId: 't1',
-      name: 'torrent-t1',
-      moduleId: 'tv',
-      status: 'failed',
-      reason: 'target_conflict',
-      filesImported: 0,
-      filesSkipped: 0,
-      createdAt: new Date('2026-12-18T00:00:00Z'),
-      ...overrides,
-    };
-  }
+/** A recorded outcome for torrent t1. */
+function trackedRow(overrides: Partial<DownloadImportRow> = {}): DownloadImportRow {
+  return {
+    id: 'row-1',
+    clientId: 'c1',
+    torrentId: 't1',
+    name: 'torrent-t1',
+    moduleId: 'tv',
+    status: 'failed',
+    reason: 'target_conflict',
+    filesImported: 0,
+    filesSkipped: 0,
+    createdAt: new Date('2026-12-18T00:00:00Z'),
+    ...overrides,
+  };
+}
 
+describe('retryDownloadImport (#281)', () => {
   it('re-runs a failed torrent once its cause is fixed, even for a reason auto-retry never repeats', async () => {
     // target_conflict is not auto-retryable; the manual retry forces the
     // attempt, and the conflict is gone (nothing sits at the target).
@@ -1505,7 +1614,7 @@ describe('retryDownloadImport (#281)', () => {
       ],
     });
     harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
-    const row = failedRow();
+    const row = trackedRow();
     harness.rows.push(row);
 
     const result = await retryDownloadImport(harness.deps, row, harness.logger);
@@ -1522,7 +1631,7 @@ describe('retryDownloadImport (#281)', () => {
 
   it('answers torrent_gone when the torrent left the client', async () => {
     const harness = tvHarness();
-    const row = failedRow({ torrentId: 'vanished' });
+    const row = trackedRow({ torrentId: 'vanished' });
 
     const result = await retryDownloadImport(harness.deps, row, harness.logger);
 
@@ -1536,7 +1645,7 @@ describe('retryDownloadImport (#281)', () => {
       rootFolders: [rootFolder('tv', '/library')],
     });
 
-    const result = await retryDownloadImport(harness.deps, failedRow(), harness.logger);
+    const result = await retryDownloadImport(harness.deps, trackedRow(), harness.logger);
 
     expect(result).toEqual({ kind: 'client_error' });
   });
@@ -1544,12 +1653,100 @@ describe('retryDownloadImport (#281)', () => {
   it('answers client_error when the file listing fails — nothing is recorded', async () => {
     const harness = tvHarness({ fileListFails: true });
     harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
-    const row = failedRow();
+    const row = trackedRow();
     harness.rows.push(row);
 
     const result = await retryDownloadImport(harness.deps, row, harness.logger);
 
     expect(result).toEqual({ kind: 'client_error' });
     expect(harness.rows[0]?.status).toBe('failed');
+  });
+
+  it('leaves an unfinished torrent alone — nothing is placed or recorded', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({
+              id: 't1',
+              category: 'tv',
+              status: 'downloading',
+              progress: 0.4,
+              completedAt: null,
+              downloadPath: '/dl',
+            }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      tracked: [trackedRow()],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const result = await retryDownloadImport(harness.deps, trackedRow(), harness.logger);
+
+    expect(result).toEqual({ kind: 'not_completed' });
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeUndefined();
+    expect(harness.rows[0]).toMatchObject({ status: 'failed', reason: 'target_conflict' });
+  });
+
+  it('enqueues the module sync for files placed before a failure', async () => {
+    const harness = tvHarness({ tracked: [trackedRow()] });
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl/Show.S01E02.mkv', 2048);
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E02.mkv', 7);
+
+    const result = await retryDownloadImport(harness.deps, trackedRow(), harness.logger);
+
+    expect(result).toMatchObject({
+      kind: 'retried',
+      row: { status: 'failed', reason: 'target_conflict', filesImported: 1 },
+    });
+    expect(harness.syncCalls).toBe(1);
+  });
+
+  it('refuses to overlap another attempt, and frees the lock when done', async () => {
+    const harness = tvHarness({ tracked: [trackedRow()] });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const [first, second] = await Promise.all([
+      retryDownloadImport(harness.deps, trackedRow(), harness.logger),
+      retryDownloadImport(harness.deps, trackedRow(), harness.logger),
+    ]);
+
+    expect(first).toMatchObject({ kind: 'retried', row: { status: 'imported' } });
+    expect(second).toEqual({ kind: 'busy' });
+    expect(harness.deps.importLock.tryAcquire()).not.toBeNull();
+  });
+
+  it('is refused while the sweep is placing files', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    const link = harness.deps.fsOps.link;
+    const results: unknown[] = [];
+    harness.deps.fsOps.link = async (from, to) => {
+      // Back to the plain link first: a retry that did run must not recurse.
+      harness.deps.fsOps.link = link;
+      results.push(await retryDownloadImport(harness.deps, trackedRow(), harness.logger));
+      await link(from, to);
+    };
+
+    const summary = await harness.run();
+
+    expect(results).toEqual([{ kind: 'busy' }]);
+    expect(summary.imported).toBe(1);
+  });
+
+  it('makes the sweep pass over torrents while a retry holds the lock', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    const release = harness.deps.importLock.tryAcquire();
+
+    expect(await harness.run()).toMatchObject({ checked: 0, imported: 0 });
+    expect(harness.rows).toHaveLength(0);
+
+    release?.();
+    expect(await harness.run()).toMatchObject({ checked: 1, imported: 1 });
   });
 });

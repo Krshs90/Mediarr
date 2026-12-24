@@ -23,6 +23,16 @@ const REASON_FAULT: Readonly<Record<DownloadImportReason, 'release' | 'local'>> 
   stale: 'release',
 };
 
+/**
+ * The expiry verdicts (#281). A release that died once is dead for
+ * auto-search: re-adding it would only wait out the stale window again,
+ * or bring back a torrent somebody removed on purpose.
+ */
+export const EXPIRY_REASONS: readonly string[] = [
+  'torrent_gone',
+  'stale',
+] satisfies DownloadImportReason[];
+
 /** Failure reasons that must not send auto-search after another release. */
 export const LOCAL_FAILURE_REASONS: readonly string[] = Object.entries(REASON_FAULT)
   .filter(([, fault]) => fault === 'local')
@@ -79,6 +89,8 @@ export const STALE_GRAB_MS = 30 * 24 * 60 * 60 * 1000;
 /** A `sent` grab as far as the expiry rule needs it (#281). */
 export interface SentGrab {
   id: string;
+  /** The release title: what identifies a grab the client gave no id for. */
+  title: string;
   torrentId: string | null;
   /** When the grab was pushed to the client. */
   createdAt: Date;

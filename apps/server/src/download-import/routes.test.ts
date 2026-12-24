@@ -356,6 +356,23 @@ describe('download-import routes', () => {
     expect(await res.json()).toEqual({ error: 'torrent_gone' });
   });
 
+  it.each([
+    { kind: 'not_completed', error: 'not_completed' },
+    { kind: 'busy', error: 'import_running' },
+  ] as const)('answers 409 $error when the retry cannot run yet', async ({ kind, error }) => {
+    const base = await mount({
+      store: createFakeStore([seedRow({ id: ROW_ID, status: 'failed', reason: 'io_error' })]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport: async () => ({ kind }),
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error });
+  });
+
   it('answers 502 when the download client cannot serve the retry', async () => {
     const base = await mount({
       store: createFakeStore([seedRow({ id: ROW_ID, status: 'failed', reason: 'io_error' })]),

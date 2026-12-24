@@ -124,6 +124,15 @@ export function downloadImportRoutes(deps: DownloadImportRouteDeps): Router {
         res.status(409).json({ error: 'torrent_gone' });
         return;
       }
+      if (result.kind === 'not_completed') {
+        res.status(409).json({ error: 'not_completed' });
+        return;
+      }
+      if (result.kind === 'busy') {
+        // The sweep or another retry holds the import lock.
+        res.status(409).json({ error: 'import_running' });
+        return;
+      }
       if (result.row === null) {
         // The row vanished under the retry (its download client was
         // deleted, cascading the row away) — nothing to answer with.

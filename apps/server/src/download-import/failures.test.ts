@@ -22,6 +22,7 @@ describe('selectExpiredSentGrabs', () => {
   ) {
     return {
       id,
+      title: `title-${id}`,
       torrentId: `t-${id}`,
       createdAt: new Date('2026-12-23T00:00:00Z'),
       ...overrides,

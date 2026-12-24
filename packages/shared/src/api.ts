@@ -1456,6 +1456,12 @@ export type TorrentStatus = z.infer<typeof TORRENT_STATUS>;
 export const TORRENT_DTO = z.object({
   /** Client-stable torrent identifier: the info hash. */
   id: z.string(),
+  /**
+   * The v1 info hash, present only when `id` is a different one:
+   * qBittorrent lists a hybrid torrent by its truncated v2 hash, while the
+   * magnet that added it names the v1 hash.
+   */
+  infoHashV1: z.string().optional(),
   name: z.string(),
   status: TORRENT_STATUS,
   /** Fraction complete, 0..1. */

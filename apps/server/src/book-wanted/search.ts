@@ -3,6 +3,7 @@ import { BOOK_QUALITY, type BookQuality, type IndexerRelease } from '@mediarr/sh
 import { meetsProfile, parseBookReleaseQuality } from '@mediarr/module-books';
 import { isGrabbableLink, type GrabService } from '../grabs/service.js';
 import {
+  isGuidBlocked,
   pickBetterRelease,
   releaseCarriesNames,
   searchErrorCode,
@@ -151,18 +152,14 @@ async function searchAndGrab(
       continue;
     }
     // Guid dedupe: a sent or imported grab is never re-grabbed; a failed
-    // grab blocks its guid only inside the cooldown. Guid-less releases
-    // can't be deduped — the book's own state (files, in-flight grab) is
-    // the guard there.
-    if (release.guid !== null) {
-      const verdict = existing.get(release.guid);
-      if (
-        verdict !== undefined &&
-        (verdict.status !== 'failed' ||
-          now.getTime() - verdict.createdAt.getTime() < BOOK_FAILED_GRAB_COOLDOWN_MS)
-      ) {
-        continue;
-      }
+    // grab blocks its guid only inside the cooldown, an expired one for
+    // good. Guid-less releases can't be deduped — the book's own state
+    // (files, in-flight grab) is the guard there.
+    if (
+      release.guid !== null &&
+      isGuidBlocked(existing.get(release.guid), now, BOOK_FAILED_GRAB_COOLDOWN_MS)
+    ) {
+      continue;
     }
     best = pickBetterRelease(best, release);
   }

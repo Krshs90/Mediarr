@@ -35,6 +35,7 @@ import { createDownloadImportSettingsStore } from './download-import/settings.js
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
 import { retryDownloadImport } from './download-import/pipeline.js';
 import { createFsOps } from './download-import/fsops.js';
+import type { ImportLock } from './download-import/lock.js';
 import { createDownloadGrabStore } from './grabs/store.js';
 import { createGrabService } from './grabs/service.js';
 import { bookGrabRoutes, movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
@@ -116,6 +117,8 @@ export interface AppDeps {
   registry: ModuleRegistry;
   moduleCtx: ModuleContext;
   startedAt: number;
+  /** The worker's import lock: the manual retry (#281) must not overlap the sweep. */
+  importLock: ImportLock;
   /**
    * Enqueues a background job and returns the (possibly deduplicated) job
    * id. Distinct from moduleCtx.enqueueJob because sync triggers pass BullMQ
@@ -349,6 +352,7 @@ export function createApp(deps: AppDeps): Express {
             fsOps: createFsOps(),
             enqueueModuleSync: async () => deps.enqueueJob(JOB_NAMES.moduleSync, {}),
             grabStore: createDownloadGrabStore(deps.db),
+            importLock: deps.importLock,
           },
           row,
           deps.logger,

@@ -13,6 +13,7 @@ import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediarrDb } from '@mediarr/db';
 import type { ModuleContext } from '@mediarr/module-api';
+import { createImportLock } from './download-import/lock.js';
 import { createApp } from './app.js';
 import type { ServerConfig } from './config.js';
 import type { SessionStore } from './auth/sessions.js';
@@ -52,6 +53,7 @@ async function start(logger: Logger = createLogger(CONFIG)): Promise<string> {
     registry: createModuleRegistry(),
     moduleCtx: {} as unknown as ModuleContext,
     startedAt: 0,
+    importLock: createImportLock(),
     enqueueJob: vi.fn(),
   });
   const listening = app.listen(0, '127.0.0.1');
