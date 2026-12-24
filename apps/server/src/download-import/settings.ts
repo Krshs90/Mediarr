@@ -27,6 +27,9 @@ export const DEFAULT_DOWNLOAD_IMPORT_MODE: DownloadImportMode = 'hardlink';
  * only other readers).
  */
 export function parseStoredMode(value: string | null): DownloadImportMode {
+  if (value === null) {
+    return DEFAULT_DOWNLOAD_IMPORT_MODE;
+  }
   const parsed = DOWNLOAD_IMPORT_MODE.safeParse(value);
   if (!parsed.success) {
     throw new StoredDataError(
