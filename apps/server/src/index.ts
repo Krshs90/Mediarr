@@ -126,6 +126,10 @@ import {
 } from './jobs/tv-metadata-refresh.js';
 import { createLibraryStore } from './libraries/store.js';
 import type { LibrarySyncDeps } from './libraries/sync.js';
+import {
+  createPostImportSync,
+  POST_IMPORT_SYNC_RETRY_DELAY_MS,
+} from './libraries/post-import.js';
 import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
 import { createIndexerStore } from './indexers/store.js';
@@ -307,6 +311,26 @@ async function main(): Promise<void> {
       });
       return String(job.id);
     },
+    // Post-import catch-up (#294): request the media-server scans for the
+    // placed modules, then queue the delayed re-sync that runs after they
+    // have scanned — the walk chains the module imports (#289) and the
+    // library catches up without waiting for the daily sweep.
+    schedulePostImportSync: createPostImportSync(
+      {
+        libraryStore: librarySyncDeps.libraryStore,
+        mediaServerStore: librarySyncDeps.mediaServerStore,
+        credentialKey: librarySyncDeps.credentialKey,
+      },
+      async () => {
+        const job = await queue.add(JOB_NAMES.moduleSync, {}, {
+          delay: POST_IMPORT_SYNC_RETRY_DELAY_MS,
+          removeOnComplete: true,
+          removeOnFail: true,
+        });
+        return String(job.id);
+      },
+      logger,
+    ),
     grabStore: downloadGrabStore,
   };
   const downloadImportSweep = createDownloadImportSweep(downloadImportDeps, logger);

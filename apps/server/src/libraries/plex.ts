@@ -72,6 +72,41 @@ async function plexGetText(
   }
 }
 
+/**
+ * Asks Plex to rescan one library section (#294): POST
+ * /library/sections/{key}/refresh — the section-scoped scan the Plex API
+ * documents. The import pipeline calls this after placing files, so the
+ * section is current by the time the next sync walks it instead of waiting
+ * for the server's own scan schedule. The section key is the library row's
+ * externalId (the section's Plex key).
+ */
+export async function refreshPlexLibrary(
+  baseUrl: string,
+  sectionKey: string,
+  token: string,
+  fetchImpl: HttpFetch,
+): Promise<void> {
+  let res;
+  try {
+    res = await fetchImpl(
+      `${baseUrl}/library/sections/${encodeURIComponent(sectionKey)}/refresh`,
+      {
+        method: 'POST',
+        headers: { 'X-Plex-Token': token },
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    throw new LibraryFetchError(classifyFetchError(error).message ?? 'unreachable');
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new LibraryFetchError('unauthorized');
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new LibraryFetchError(`unexpected_status_${res.status}`);
+  }
+}
+
 function parsePlexXml(payload: string): Record<string, unknown> {
   let parsed: unknown;
   try {

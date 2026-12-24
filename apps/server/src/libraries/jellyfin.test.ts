@@ -6,6 +6,7 @@ import {
   jellyfinItemChangeKey,
   jellyfinTicksToMs,
   msToJellyfinTicks,
+  refreshJellyfinLibrary,
   walkJellyfinItems,
 } from './jellyfin.js';
 
@@ -27,10 +28,10 @@ interface FakeSpec {
 }
 
 function fakeFetch(specs: Array<FakeSpec | Error>) {
-  const calls: Array<{ url: string; headers?: Record<string, string> }> = [];
+  const calls: Array<{ url: string; method?: string; headers?: Record<string, string> }> = [];
   let index = 0;
   const fn: HttpFetch = async (url, init) => {
-    calls.push({ url, headers: init?.headers });
+    calls.push({ url, method: init?.method, headers: init?.headers });
     const spec = specs[index++];
     if (spec === undefined) throw new Error('fakeFetch: no response left');
     if (spec instanceof Error) throw spec;
@@ -346,5 +347,44 @@ describe('walkJellyfinItems', () => {
     expect(items[1]?.details).toBeNull();
     expect(items[1]?.addedAt).toBeNull();
     expect(items[1]?.contentType).toBe('unknown');
+  });
+});
+
+describe('refreshJellyfinLibrary (#294)', () => {
+  it('POSTs a recursive refresh with both auth headers', async () => {
+    // The section's virtual-folder item id is the walk's externalId; the
+    // recursive refresh is what a live 12.4 server honors to re-scan the
+    // section's files (#294). Jellyfin 12.x needs the Authorization header
+    // with device info; older servers use X-Emby-Token — both are sent.
+    const { fn, calls } = fakeFetch([{}]);
+    await refreshJellyfinLibrary('http://jf.local:8096', 'folder-1', 'api-key', fn);
+    expect(calls[0]?.url).toBe('http://jf.local:8096/Items/folder-1/Refresh?Recursive=true');
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.headers?.['X-Emby-Token']).toBe('api-key');
+    expect(calls[0]?.headers?.['Authorization']).toContain('Token="api-key"');
+  });
+
+  it('encodes the section id into the path', async () => {
+    const { fn, calls } = fakeFetch([{}]);
+    await refreshJellyfinLibrary('http://jf.local:8096', 'folder 1', 'api-key', fn);
+    expect(calls[0]?.url).toContain('/Items/folder%201/Refresh?Recursive=true');
+  });
+
+  it('maps transport and status failures to static codes', async () => {
+    const timeout = new Error('The operation was aborted');
+    timeout.name = 'TimeoutError';
+    const cases: Array<[FakeSpec | Error, string]> = [
+      [{ status: 401 }, 'unauthorized'],
+      [{ status: 403 }, 'unauthorized'],
+      [{ status: 502 }, 'unexpected_status_502'],
+      [timeout, 'timeout'],
+      [new TypeError('fetch failed'), 'unreachable'],
+    ];
+    for (const [spec, code] of cases) {
+      const { fn } = fakeFetch([spec]);
+      await expect(
+        refreshJellyfinLibrary('http://jf.local:8096', 'folder-1', 'api-key', fn),
+      ).rejects.toMatchObject({ code });
+    }
   });
 });

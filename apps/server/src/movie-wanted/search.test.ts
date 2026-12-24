@@ -145,6 +145,8 @@ interface HarnessOptions {
   /** Static result list, or a per-query function. */
   searchResults?: IndexerRelease[] | ((query: string) => IndexerRelease[]);
   inFlight?: Set<string>;
+  /** The #294 shield input: ids with an imported grab inside the window. */
+  recentlyImported?: Set<string>;
   grabsByGuids?: Map<string, GrabVerdict>;
   /** undefined → a working assigned profile; null → getById returns null. */
   profile?: QualityProfileRow | null;
@@ -182,6 +184,9 @@ function createHarness(options: HarnessOptions = {}) {
       },
       async inFlightMovieIds() {
         return options.inFlight ?? new Set<string>();
+      },
+      async recentlyImportedMovieIds() {
+        return options.recentlyImported ?? new Set<string>();
       },
     },
     grabService: {
@@ -275,6 +280,33 @@ describe('runMovieWantedSearch — gating and budget', () => {
     const summary = await runMovieWantedSearch(h.deps, logger);
     expect(summary.candidates).toBe(1);
     expect(h.searchRequests[0]!.query).toBe("Ocean's Eleven (2001)");
+  });
+
+  it('does not re-grab a movie whose import landed recently — the #294 shield', async () => {
+    // The #294 window: the import placed the files, the media server has
+    // not scanned them yet, so the movie still looks missing once the
+    // cooldown expires — the shield must keep the sweep off it.
+    const imported = movieRow({ movieId: 'movie-imported' });
+    const eligible = movieRow({
+      movieId: 'movie-ok',
+      title: 'Synecdoche, New York',
+      year: 2008,
+    });
+    const h = createHarness({
+      wanted: [imported, eligible],
+      recentlyImported: new Set(['movie-imported']),
+      searchResults: [release()],
+    });
+    const summary = await runMovieWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    // The release matches the imported movie (Ocean's Eleven 2001) — the
+    // shield keeps it out; only the other movie is searched, and the
+    // release does not match it, so nothing is grabbed.
+    expect(h.searchRequests).toHaveLength(1);
+    expect(h.searchRequests[0]!.query).toBe('Synecdoche, New York (2008)');
+    expect(summary.grabbed).toBe(0);
+    expect(h.grabCalls).toHaveLength(0);
+    expect(h.markSearchedCalls).toEqual([[eligible.movieId]]);
   });
 
   it('builds the "Title (Year)" query at mediaType movies', async () => {

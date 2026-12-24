@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HttpFetch } from '../media-servers/clients.js';
-import { fetchPlexLibraries, walkPlexItems } from './plex.js';
+import { fetchPlexLibraries, refreshPlexLibrary, walkPlexItems } from './plex.js';
 
 interface FakeSpec {
   status?: number;
@@ -8,10 +8,10 @@ interface FakeSpec {
 }
 
 function fakeFetch(specs: Array<FakeSpec | Error>) {
-  const calls: Array<{ url: string; headers?: Record<string, string> }> = [];
+  const calls: Array<{ url: string; method?: string; headers?: Record<string, string> }> = [];
   let index = 0;
   const fn: HttpFetch = async (url, init) => {
-    calls.push({ url, headers: init?.headers });
+    calls.push({ url, method: init?.method, headers: init?.headers });
     const spec = specs[index++];
     if (spec === undefined) throw new Error('fakeFetch: no response left');
     if (spec instanceof Error) throw spec;
@@ -207,5 +207,41 @@ describe('walkPlexItems', () => {
     await expect(
       walkPlexItems('http://plex.local:32400', '1', 'tok***', fn),
     ).rejects.toMatchObject({ code: 'malformed_payload' });
+  });
+});
+
+describe('refreshPlexLibrary (#294)', () => {
+  it('POSTs the section refresh with the Plex token header', async () => {
+    // The section-scoped scan the import pipeline triggers after placing
+    // files (#294); any 2xx is success — the response body is not read.
+    const { fn, calls } = fakeFetch([{}]);
+    await refreshPlexLibrary('http://plex.local:32400', '2', 'plex-token', fn);
+    expect(calls[0]?.url).toBe('http://plex.local:32400/library/sections/2/refresh');
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.headers?.['X-Plex-Token']).toBe('plex-token');
+  });
+
+  it('encodes the section key into the path', async () => {
+    const { fn, calls } = fakeFetch([{}]);
+    await refreshPlexLibrary('http://plex.local:32400', 'my section', 'tok***', fn);
+    expect(calls[0]?.url).toContain('/library/sections/my%20section/refresh');
+  });
+
+  it('maps transport and status failures to static codes', async () => {
+    const timeout = new Error('The operation was aborted');
+    timeout.name = 'TimeoutError';
+    const cases: Array<[FakeSpec | Error, string]> = [
+      [{ status: 401 }, 'unauthorized'],
+      [{ status: 403 }, 'unauthorized'],
+      [{ status: 502 }, 'unexpected_status_502'],
+      [timeout, 'timeout'],
+      [new TypeError('fetch failed'), 'unreachable'],
+    ];
+    for (const [spec, code] of cases) {
+      const { fn } = fakeFetch([spec]);
+      await expect(
+        refreshPlexLibrary('http://plex.local:32400', '2', 'plex-token', fn),
+      ).rejects.toMatchObject({ code });
+    }
   });
 });

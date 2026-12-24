@@ -187,6 +187,44 @@ async function jellyfinGet(
   }
 }
 
+/**
+ * Asks Jellyfin to rescan one library section (#294): POST
+ * /Items/{id}/Refresh?Recursive=true — the section's item id is the
+ * virtual-folder ItemId the walker stores as externalId. Verified against
+ * a live 12.4 server: the recursive refresh re-scans the section's files —
+ * a newly placed file was discovered within 10 s — while the server's own
+ * LibraryMonitor had not noticed it over a minute later, and the whole-
+ * server POST /Library/Refresh exists (204) but rescans every library.
+ * The import pipeline calls this after placing files, so the next sync
+ * walk finds them without waiting for the server's scan schedule.
+ */
+export async function refreshJellyfinLibrary(
+  baseUrl: string,
+  sectionId: string,
+  token: string,
+  fetchImpl: HttpFetch,
+): Promise<void> {
+  let res;
+  try {
+    res = await fetchImpl(
+      `${baseUrl}/Items/${encodeURIComponent(sectionId)}/Refresh?Recursive=true`,
+      {
+        method: 'POST',
+        headers: jellyfinAuthHeaders(token),
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    throw new LibraryFetchError(classifyFetchError(error).message ?? 'unreachable');
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new LibraryFetchError('unauthorized');
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new LibraryFetchError(`unexpected_status_${res.status}`);
+  }
+}
+
 function jellyfinGuid(providerIds: unknown): string | null {
   if (typeof providerIds !== 'object' || providerIds === null) {
     return null;

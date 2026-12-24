@@ -315,6 +315,18 @@ describe('rss release grabs end-to-end (#243)', () => {
       async inFlightBookIds() {
         return new Set<string>();
       },
+      async recentlyImportedEpisodeIds() {
+        return new Set<string>();
+      },
+      async recentlyImportedMovieIds() {
+        return new Set<string>();
+      },
+      async recentlyImportedAlbumIds() {
+        return new Set<string>();
+      },
+      async recentlyImportedBookIds() {
+        return new Set<string>();
+      },
     };
     const service = createGrabService({
       moduleId: 'tv',

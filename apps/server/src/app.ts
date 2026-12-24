@@ -19,6 +19,10 @@ import {
   mediaItemArtworkRoutes,
 } from './media-servers/artwork.js';
 import { createLibraryStore } from './libraries/store.js';
+import {
+  createPostImportSync,
+  POST_IMPORT_SYNC_RETRY_DELAY_MS,
+} from './libraries/post-import.js';
 import { createLibraryService } from './libraries/service.js';
 import { libraryRoutes } from './libraries/routes.js';
 import { createIndexerStore } from './indexers/store.js';
@@ -129,6 +133,8 @@ export interface AppDeps {
     data: unknown,
     opts?: {
       jobId?: string;
+      /** BullMQ delay — the post-import re-sync waits for the media-server scans (#294). */
+      delay?: number;
       deduplication?: { id: string; keepLastIfActive?: boolean };
       removeOnComplete?: boolean;
       removeOnFail?: boolean;
@@ -362,6 +368,23 @@ export function createApp(deps: AppDeps): Express {
                 removeOnComplete: true,
                 removeOnFail: true,
               }),
+            // Post-import catch-up (#294): the same wiring the worker uses —
+            // request the media-server scans, queue the delayed re-sync.
+            schedulePostImportSync: createPostImportSync(
+              {
+                libraryStore: createLibraryStore(deps.db),
+                mediaServerStore: createMediaServerStore(deps.db),
+                credentialKey: deps.config.credentialKey,
+              },
+              async () => {
+                await deps.enqueueJob(JOB_NAMES.moduleSync, {}, {
+                  delay: POST_IMPORT_SYNC_RETRY_DELAY_MS,
+                  removeOnComplete: true,
+                  removeOnFail: true,
+                });
+              },
+              deps.logger,
+            ),
             grabStore: createDownloadGrabStore(deps.db),
             importLock: deps.importLock,
           },

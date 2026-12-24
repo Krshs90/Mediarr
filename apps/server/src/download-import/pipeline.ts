@@ -83,6 +83,13 @@ export interface DownloadImportDeps {
   /** Enqueues a module.sync sweep after successful placements. */
   enqueueModuleSync: () => Promise<string>;
   /**
+   * Post-import catch-up (#294): asks the media servers to rescan the
+   * libraries of the modules that received files, and queues a delayed
+   * re-sync so the catch-up walk runs after the servers have scanned.
+   * Best-effort like the sync enqueue — a failure is logged, never fatal.
+   */
+  schedulePostImportSync: (moduleIds: readonly RootFolderModule[]) => Promise<void>;
+  /**
    * Grab records (#29): the sweep reads the root-folder override a grab
    * recorded for the torrent and stamps the grab with its verdict.
    */
@@ -112,6 +119,8 @@ export interface DownloadImportSweepSummary {
   /** Stale `sent` grabs failed by the expiry rule (#281). */
   grabsExpired: number;
   syncEnqueued: boolean;
+  /** The #294 catch-up (media-server scans + delayed re-sync) was scheduled. */
+  refreshScheduled: boolean;
 }
 
 interface TorrentImportContext {
@@ -535,7 +544,10 @@ export async function runDownloadImport(
     filesSkipped: 0,
     grabsExpired: 0,
     syncEnqueued: false,
+    refreshScheduled: false,
   };
+  // The #294 catch-up targets exactly the modules that received files.
+  const placedModules = new Set<RootFolderModule>();
 
   for (const client of clients) {
     // Read BEFORE the client's torrents (#281): a grab is recorded after
@@ -644,6 +656,10 @@ export async function runDownloadImport(
         });
         if (outcome.status === 'imported') {
           summary.imported += 1;
+          // An idempotent re-run places nothing new and needs no scan.
+          if (outcome.filesImported > 0 && outcome.moduleId !== null) {
+            placedModules.add(outcome.moduleId);
+          }
         } else {
           summary.failed += 1;
         }
@@ -717,6 +733,18 @@ export async function runDownloadImport(
       // The placements landed; a failed sync enqueue is logged, not fatal —
       // the daily sweep remains the backstop.
       logger.warn({ code: 'enqueue_failed' }, 'Module sync enqueue after download import failed');
+    }
+    try {
+      await deps.schedulePostImportSync([...placedModules]);
+      summary.refreshScheduled = true;
+    } catch {
+      // The placements landed and the verdicts are recorded; a failed
+      // catch-up schedule is logged, not fatal — the daily sweep remains
+      // the backstop (#294).
+      logger.warn(
+        { code: 'schedule_failed' },
+        'Post-import library refresh scheduling failed',
+      );
     }
   }
   return summary;
@@ -830,6 +858,17 @@ async function retryLocked(
       logger.warn(
         { code: 'enqueue_failed' },
         'Module sync enqueue after manual retry failed',
+      );
+    }
+    try {
+      if (outcome.moduleId !== null) {
+        await deps.schedulePostImportSync([outcome.moduleId]);
+      }
+    } catch {
+      // Like the sweep: the catch-up schedule is best-effort (#294).
+      logger.warn(
+        { code: 'schedule_failed' },
+        'Post-import library refresh scheduling failed',
       );
     }
   }

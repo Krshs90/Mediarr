@@ -148,6 +148,8 @@ interface HarnessOptions {
   /** Static result list, or a per-query function. */
   searchResults?: IndexerRelease[] | ((query: string) => IndexerRelease[]);
   inFlight?: Set<string>;
+  /** The #294 shield input: ids with an imported grab inside the window. */
+  recentlyImported?: Set<string>;
   grabsByGuids?: Map<string, GrabVerdict>;
   /** undefined → a working assigned profile; null → getById returns null. */
   profile?: QualityProfileRow | null;
@@ -185,6 +187,9 @@ function createHarness(options: HarnessOptions = {}) {
       },
       async inFlightBookIds() {
         return options.inFlight ?? new Set<string>();
+      },
+      async recentlyImportedBookIds() {
+        return options.recentlyImported ?? new Set<string>();
       },
     },
     grabService: {
@@ -278,6 +283,29 @@ describe('runBookWantedSearch — gating and budget', () => {
     const summary = await runBookWantedSearch(h.deps, logger);
     expect(summary.candidates).toBe(1);
     expect(h.searchRequests[0]!.query).toBe('Andy Weir The Martian');
+  });
+
+  it('does not re-grab a book whose import landed recently — the #294 shield', async () => {
+    // The #294 window: the import placed the files, the media server has
+    // not scanned them yet, so the book still looks missing once the
+    // cooldown expires — the shield must keep the sweep off it.
+    const imported = bookRow({ bookId: 'book-imported' });
+    const eligible = bookRow({ bookId: 'book-ok', bookTitle: 'Artemis' });
+    const h = createHarness({
+      wanted: [imported, eligible],
+      recentlyImported: new Set(['book-imported']),
+      searchResults: [release()],
+    });
+    const summary = await runBookWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    // The release matches the imported book (The Martian) — the shield
+    // keeps it out; only the other book is searched, and the release does
+    // not match it, so nothing is grabbed.
+    expect(h.searchRequests).toHaveLength(1);
+    expect(h.searchRequests[0]!.query).toBe('Andy Weir Artemis');
+    expect(summary.grabbed).toBe(0);
+    expect(h.grabCalls).toHaveLength(0);
+    expect(h.markSearchedCalls).toEqual([[eligible.bookId]]);
   });
 
   it('builds the "author title" query at mediaType books', async () => {

@@ -293,6 +293,8 @@ interface HarnessOptions {
   filedGrabs?: string[];
   insertFails?: boolean;
   syncFails?: boolean;
+  /** The #294 catch-up schedule throws (queue down). */
+  refreshFails?: boolean;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -450,6 +452,7 @@ function createHarness(options: HarnessOptions = {}) {
   };
 
   let syncCalls = 0;
+  const refreshCalls: RootFolderModule[][] = [];
   const deps: DownloadImportDeps = {
     clientService,
     importStore,
@@ -475,6 +478,12 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return `sync-job-${syncCalls}`;
     },
+    async schedulePostImportSync(moduleIds) {
+      refreshCalls.push([...moduleIds]);
+      if (options.refreshFails === true) {
+        throw new Error('queue down');
+      }
+    },
   };
 
   const logger = { warn: vi.fn(), error: vi.fn() };
@@ -485,6 +494,7 @@ function createHarness(options: HarnessOptions = {}) {
     logger,
     rows,
     grabs,
+    refreshCalls,
     get syncCalls(): number {
       return syncCalls;
     },
@@ -530,6 +540,7 @@ describe('runDownloadImport — placement', () => {
       filesSkipped: 0,
       grabsExpired: 0,
       syncEnqueued: true,
+      refreshScheduled: true,
     });
     const target = '/library/Show/Season 01/Show - S01E02.mkv';
     expect(harness.fs.get(target)?.size).toBe(2048);
@@ -986,6 +997,7 @@ describe('runDownloadImport — skipping and idempotency', () => {
       filesSkipped: 0,
       grabsExpired: 0,
       syncEnqueued: false,
+      refreshScheduled: false,
     });
     expect(harness.rows).toHaveLength(1);
     expect(harness.fs.knobs.links).toBe(1);
@@ -1103,6 +1115,10 @@ describe('runDownloadImport — clients, sync, infrastructure', () => {
     expect(summary.failed).toBe(1);
     expect(summary.syncEnqueued).toBe(false);
     expect(harness.syncCalls).toBe(0);
+    // The #294 catch-up rides on placements: nothing placed, nothing
+    // scheduled.
+    expect(summary.refreshScheduled).toBe(false);
+    expect(harness.refreshCalls).toEqual([]);
   });
 
   it('survives a failed sync enqueue — the placements still stand', async () => {
@@ -1122,6 +1138,54 @@ describe('runDownloadImport — clients, sync, infrastructure', () => {
     expect(harness.logger.warn).toHaveBeenCalledWith(
       { code: 'enqueue_failed' },
       'Module sync enqueue after download import failed',
+    );
+  });
+
+  it('schedules the post-import catch-up for the placed modules (#294)', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'tv', downloadPath: '/dl' }),
+            torrent({ id: 't2', category: 'radarr', downloadPath: '/dl2' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library/tv'), rootFolder('movies', '/library/movies')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.fs.addFile('/dl2/The.Matrix.1999.1080p.BluRay.x264.mkv', 4096);
+
+    const summary = await harness.run();
+
+    expect(summary.refreshScheduled).toBe(true);
+    // One schedule per sweep, carrying exactly the modules that got files.
+    expect(harness.refreshCalls).toEqual([['tv', 'movies']]);
+  });
+
+  it('survives a failed catch-up schedule — the placements still stand (#294)', async () => {
+    const harness = createHarness({
+      refreshFails: true,
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({
+      imported: 1,
+      filesImported: 1,
+      syncEnqueued: true,
+      refreshScheduled: false,
+    });
+    expect(harness.rows[0]?.status).toBe('imported');
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { code: 'schedule_failed' },
+      'Post-import library refresh scheduling failed',
     );
   });
 
@@ -1627,6 +1691,18 @@ describe('retryDownloadImport (#281)', () => {
     // The grab's verdict is stamped exactly like the sweep's.
     expect(harness.grabs[0]).toMatchObject({ status: 'imported', reason: null });
     expect(harness.syncCalls).toBe(1);
+  });
+
+  it('schedules the post-import catch-up for files the retry placed (#294)', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    const row = trackedRow();
+    harness.rows.push(row);
+
+    const result = await retryDownloadImport(harness.deps, row, harness.logger);
+
+    expect(result).toMatchObject({ kind: 'retried', row: { status: 'imported' } });
+    expect(harness.refreshCalls).toEqual([['tv']]);
   });
 
   it('answers torrent_gone when the torrent left the client', async () => {

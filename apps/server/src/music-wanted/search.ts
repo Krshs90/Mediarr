@@ -8,7 +8,7 @@ import {
   releaseCarriesNames,
   searchErrorCode,
 } from '../grabs/release-selection.js';
-import type { DownloadGrabStore } from '../grabs/store.js';
+import { RECENT_IMPORT_GRAB_WINDOW_MS, type DownloadGrabStore } from '../grabs/store.js';
 import type { IndexerSearchService } from '../indexers/search.js';
 import type { IndexerStore } from '../indexers/store.js';
 import type { Logger } from '../lib/logger.js';
@@ -53,7 +53,10 @@ const SEARCH_RESULT_LIMIT = 25;
 
 export interface MusicWantedSearchDeps {
   wantedStore: MusicWantedStore;
-  grabStore: Pick<DownloadGrabStore, 'grabsByGuids' | 'inFlightAlbumIds'>;
+  grabStore: Pick<
+    DownloadGrabStore,
+    'grabsByGuids' | 'inFlightAlbumIds' | 'recentlyImportedAlbumIds'
+  >;
   grabService: Pick<GrabService, 'grab'>;
   indexerSearch: Pick<IndexerSearchService, 'search'>;
   /** The early bail: no enabled indexer means nothing to search. */
@@ -205,8 +208,14 @@ export async function runMusicWantedSearch(
     MUSIC_WANTED_SEARCH_BUDGET * 4,
   );
   const inFlight = await deps.grabStore.inFlightAlbumIds();
+  // The #294 shield: an album whose import landed recently is skipped even
+  // while the library has not caught up — the sweep must not grab it a
+  // second time.
+  const recentlyImported = await deps.grabStore.recentlyImportedAlbumIds(
+    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
+  );
   const targets = rows
-    .filter((row) => !inFlight.has(row.albumId))
+    .filter((row) => !inFlight.has(row.albumId) && !recentlyImported.has(row.albumId))
     .slice(0, MUSIC_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 
