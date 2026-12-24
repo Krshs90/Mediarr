@@ -12,6 +12,11 @@ name: Release
 # dryrun-* tags, skipping the tag gate, `latest`, and the GitHub Release.
 # Use it to exercise the signing path without cutting a release; the
 # dryrun package versions can be deleted from the GHCR package pages.
+#
+# Actions are pinned to full commit SHAs (issue #307): this job publishes
+# packages and signs images, so a moved or rewritten tag must not be able
+# to change what it runs. The trailing `# <tag>` comments record the
+# version; Dependabot's weekly github-actions updates propose new pins.
 
 on:
   push:
@@ -153,11 +158,11 @@ jobs:
         image: [server, web]
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -169,7 +174,7 @@ jobs:
       # reason — GHCR rejected the runners' unknown/unknown attestation
       # manifests on CLI pushes; see the git history of this file.)
       - name: Build and push ${{ matrix.image }} (${{ matrix.arch }})
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: Dockerfile.${{ matrix.image }}
@@ -192,11 +197,11 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -205,7 +210,7 @@ jobs:
       - name: Install cosign
         # Exact version tag: cosign-installer publishes no v4 major tag
         # (first dry run: "unable to find version v4").
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install syft
         env:
