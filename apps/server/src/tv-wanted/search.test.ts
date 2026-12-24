@@ -7,7 +7,7 @@ import type {
   MusicGrabRequest,
   TvGrabRequest,
 } from '@mediarr/shared';
-import type { DownloadGrabRowWithClient } from '../grabs/store.js';
+import type { DownloadGrabRowWithClient, GrabVerdict } from '../grabs/store.js';
 import type { IndexerRow } from '../indexers/store.js';
 import type { QualityProfileRow } from '../quality-profiles/store.js';
 import {
@@ -144,7 +144,7 @@ interface HarnessOptions {
   /** Static result list, or a per-query function. */
   searchResults?: IndexerRelease[] | ((query: string) => IndexerRelease[]);
   inFlight?: Set<string>;
-  grabsByGuids?: Map<string, { status: 'sent' | 'imported' | 'failed'; createdAt: Date }>;
+  grabsByGuids?: Map<string, GrabVerdict>;
   /** undefined → a working assigned profile; null → getById returns null. */
   profile?: QualityProfileRow | null;
   defaultProfile?: QualityProfileRow | null;
@@ -432,8 +432,11 @@ describe('runTvWantedSearch — best-release selection', () => {
 });
 
 describe('runTvWantedSearch — guid dedupe', () => {
-  const existingGrab = (status: 'sent' | 'imported' | 'failed', ageMs: number) =>
-    new Map([['guid-1', { status, createdAt: new Date(Date.now() - ageMs) }]]);
+  const existingGrab = (
+    status: GrabVerdict['status'],
+    ageMs: number,
+    reason: string | null = null,
+  ) => new Map([['guid-1', { status, reason, createdAt: new Date(Date.now() - ageMs) }]]);
 
   it('never re-grabs a sent or imported release', async () => {
     for (const status of ['sent', 'imported'] as const) {
@@ -445,6 +448,18 @@ describe('runTvWantedSearch — guid dedupe', () => {
       const summary = await runTvWantedSearch(h.deps, logger);
       expect(summary.grabbed, status).toBe(0);
       expect(h.grabCalls, status).toHaveLength(0);
+    }
+  });
+
+  it('never re-grabs an expired release, however long ago it was grabbed (#281)', async () => {
+    for (const reason of ['torrent_gone', 'stale']) {
+      const blocked = createHarness({
+        wanted: [episodeRow()],
+        searchResults: [release()],
+        grabsByGuids: existingGrab('failed', TV_FAILED_GRAB_COOLDOWN_MS * 30, reason),
+      });
+      expect((await runTvWantedSearch(blocked.deps, logger)).grabbed, reason).toBe(0);
+      expect(blocked.grabCalls, reason).toHaveLength(0);
     }
   });
 

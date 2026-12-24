@@ -256,6 +256,26 @@ describe('qBittorrent add', () => {
 });
 
 describe('qBittorrent list', () => {
+  it('reports the v1 hash only when the torrent is listed under another id', async () => {
+    const entry = { state: 'downloading', progress: 0 };
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, {
+        json: [
+          { ...entry, hash: HASH, infohash_v1: OTHER_HASH, name: 'Hybrid' },
+          { ...entry, hash: HASH, infohash_v1: HASH, name: 'V1 only' },
+          { ...entry, hash: HASH, infohash_v1: '', name: 'V2 only' },
+        ],
+      }),
+    ]);
+    const torrents = await createQbittorrentClient(options(fetchImpl, AUTHED)).listTorrents();
+    expect(torrents.map((torrent) => torrent.infoHashV1)).toEqual([
+      OTHER_HASH,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('maps info entries onto the normalized torrent shape', async () => {
     const { fetchImpl, calls } = scriptedFetch([
       loginOk(),

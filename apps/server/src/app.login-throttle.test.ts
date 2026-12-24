@@ -9,6 +9,7 @@ import type { Redis } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediarrDb } from '@mediarr/db';
 import type { ModuleContext } from '@mediarr/module-api';
+import { createImportLock } from './download-import/lock.js';
 import { createApp } from './app.js';
 import type { ServerConfig } from './config.js';
 import type { SessionStore } from './auth/sessions.js';
@@ -122,6 +123,7 @@ async function start(overrides: Partial<ServerConfig> = {}) {
     registry: createModuleRegistry(),
     moduleCtx: {} as ModuleContext,
     startedAt: 0,
+    importLock: createImportLock(),
     enqueueJob: vi.fn(),
   });
   const listening = app.listen(0, '127.0.0.1');

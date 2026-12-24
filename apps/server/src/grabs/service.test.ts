@@ -10,7 +10,7 @@ import type {
   TvGrabRequest,
 } from '@mediarr/shared';
 import type { RootFolderRow } from '../root-folders/store.js';
-import type { DownloadGrabNewRow, DownloadGrabStore } from './store.js';
+import type { DownloadGrabNewRow, DownloadGrabStore, GrabVerdict } from './store.js';
 import type { GrabModule } from './service.js';
 import {
   createGrabService,
@@ -133,14 +133,18 @@ function createFakeGrabStore(): FakeGrabStore {
     async stampStatusByTorrent() {
       return 0;
     },
-    async stampTorrentIdByName() {
-      return 0;
+    async setTorrentId() {},
+    async grabsWithFiledItem() {
+      return new Set<string>();
     },
-    async listSentUnattributed() {
+    async listSent() {
       return [];
     },
+    async expireSentGrabs() {
+      return 0;
+    },
     async grabsByGuids() {
-      return new Map<string, { status: 'sent' | 'imported' | 'failed'; createdAt: Date }>();
+      return new Map<string, GrabVerdict>();
     },
     async inFlightEpisodeIds() {
       return new Set<string>();

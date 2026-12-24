@@ -2,7 +2,7 @@ import express, { type Express, type Request, type Response, type NextFunction }
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { API_PREFIX } from '@mediarr/shared';
-import type { JobName } from '@mediarr/queue';
+import { JOB_NAMES, type JobName } from '@mediarr/queue';
 import type { Logger } from './lib/logger.js';
 import { authRoutes } from './auth/routes.js';
 import { requireAdmin, requireAuth } from './auth/middleware.js';
@@ -33,6 +33,9 @@ import { downloadClientRoutes } from './download-clients/routes.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
 import { createDownloadImportTrigger, downloadImportRoutes } from './download-import/routes.js';
+import { retryDownloadImport } from './download-import/pipeline.js';
+import { createFsOps } from './download-import/fsops.js';
+import type { ImportLock } from './download-import/lock.js';
 import { createDownloadGrabStore } from './grabs/store.js';
 import { createGrabService } from './grabs/service.js';
 import { bookGrabRoutes, movieGrabRoutes, musicGrabRoutes, tvGrabRoutes } from './grabs/routes.js';
@@ -114,6 +117,8 @@ export interface AppDeps {
   registry: ModuleRegistry;
   moduleCtx: ModuleContext;
   startedAt: number;
+  /** The worker's import lock: the manual retry (#281) must not overlap the sweep. */
+  importLock: ImportLock;
   /**
    * Enqueues a background job and returns the (possibly deduplicated) job
    * id. Distinct from moduleCtx.enqueueJob because sync triggers pass BullMQ
@@ -314,14 +319,44 @@ export function createApp(deps: AppDeps): Express {
   // settings for the job that places completed torrents' files into module
   // root folders. Admin-only global infrastructure like the download
   // clients; the settings UI (#33) builds on the same surface.
+  const downloadImportStore = createDownloadImportStore(deps.db);
+  const downloadImportSettings = createDownloadImportSettingsStore(deps.db);
   app.use(
     `${API_PREFIX}/download-imports`,
     requireAuthMiddleware,
     requireAdmin,
     downloadImportRoutes({
-      store: createDownloadImportStore(deps.db),
-      settings: createDownloadImportSettingsStore(deps.db),
+      store: downloadImportStore,
+      settings: downloadImportSettings,
       triggerSweep: createDownloadImportTrigger(deps.enqueueJob),
+      // Manual retry (#281): re-runs one failed torrent's import on demand.
+      // The admin API builds its own pipeline deps — the same pattern as
+      // the grab services above.
+      retryImport: (row) =>
+        retryDownloadImport(
+          {
+            clientService: createDownloadClientService({
+              store: createDownloadClientStore(deps.db),
+              credentialKey: deps.config.credentialKey,
+              defaultsStore: createDownloadDefaultsStore(deps.db),
+            }),
+            importStore: downloadImportStore,
+            settingsStore: downloadImportSettings,
+            rootFolderStore: createRootFolderStore(deps.db),
+            namingFormats: {
+              tv: () => createEpisodeNamingStore(deps.db).getFormat(),
+              movies: () => createMovieNamingStore(deps.db).getFormat(),
+              music: () => createMusicNamingStore(deps.db).getFormat(),
+              books: () => createBookNamingStore(deps.db).getFormat(),
+            },
+            fsOps: createFsOps(),
+            enqueueModuleSync: async () => deps.enqueueJob(JOB_NAMES.moduleSync, {}),
+            grabStore: createDownloadGrabStore(deps.db),
+            importLock: deps.importLock,
+          },
+          row,
+          deps.logger,
+        ),
     }),
   );
   // TV library import (issue #88): a whole-library operation like sync, so

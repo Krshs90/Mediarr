@@ -16,7 +16,7 @@ import type {
   TvGrabRequest,
 } from '@mediarr/shared';
 import { createGrabService } from '../../grabs/service.js';
-import type { DownloadGrabNewRow, DownloadGrabStore } from '../../grabs/store.js';
+import type { DownloadGrabNewRow, DownloadGrabStore, GrabVerdict } from '../../grabs/store.js';
 import type { HttpFetch } from '../../media-servers/clients.js';
 import { IndexerClientError, type IndexerSearchRequest } from '../clients.js';
 import type { IndexerProbeConfig } from './contract.js';
@@ -290,14 +290,18 @@ describe('rss release grabs end-to-end (#243)', () => {
       async stampStatusByTorrent() {
         return 0;
       },
-      async stampTorrentIdByName() {
-        return 0;
+      async setTorrentId() {},
+      async grabsWithFiledItem() {
+        return new Set<string>();
       },
-      async listSentUnattributed() {
+      async listSent() {
         return [];
       },
+      async expireSentGrabs() {
+        return 0;
+      },
       async grabsByGuids() {
-        return new Map<string, { status: 'sent' | 'imported' | 'failed'; createdAt: Date }>();
+        return new Map<string, GrabVerdict>();
       },
       async inFlightEpisodeIds() {
         return new Set<string>();

@@ -1,7 +1,7 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
+import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
-import { LOCAL_FAILURE_REASONS } from '../download-import/failures.js';
+import { LOCAL_FAILURE_REASONS, type SentGrab } from '../download-import/failures.js';
 
 /**
  * Persistence surface for grab records (#29, movie scope #145, music
@@ -59,6 +59,9 @@ export interface DownloadGrabNewRow {
   rootFolderId: string | null;
 }
 
+/** A guid's latest grab, as far as the wanted sweeps' dedupe needs it. */
+export type GrabVerdict = Pick<DownloadGrabRow, 'status' | 'reason' | 'createdAt'>;
+
 export interface DownloadGrabStore {
   /**
    * Records a grab and its episode scope (the wanted sweep's in-flight
@@ -80,23 +83,28 @@ export interface DownloadGrabStore {
     status: 'imported' | 'failed',
     reason: string | null,
   ): Promise<number>;
+  /** Links a `sent` grab to the id its client lists the torrent under. */
+  setTorrentId(id: string, torrentId: string): Promise<void>;
+  /** `sent` grabs of a client — the stale-grab expiry's input (#281). */
+  listSent(clientId: string): Promise<SentGrab[]>;
   /**
-   * Backfills the torrent id onto `sent` grabs whose id is unknown (a
-   * qBittorrent .torrent add returns none), matching the release title
-   * against the torrent name. Returns how many rows changed.
+   * Fails the given `sent` grabs with a static expiry reason (#281) —
+   * their torrent left the client or never completed. Returns how many
+   * rows changed; a grab a racing sweep already stamped is left alone.
    */
-  stampTorrentIdByName(clientId: string, title: string, torrentId: string): Promise<number>;
-  /** `sent` grabs with an unknown torrent id — the sweep's name-match candidates. */
-  listSentUnattributed(clientId: string): Promise<Array<{ id: string; title: string }>>;
+  expireSentGrabs(ids: string[], reason: string): Promise<number>;
+  /**
+   * Which of the given grabs block no search: their item already has its
+   * files, by the same rules the wanted lists use, or (a manual TV grab)
+   * they name no episode. The expiry leaves these alone when it cannot
+   * tell what became of their torrent.
+   */
+  grabsWithFiledItem(ids: string[]): Promise<Set<string>>;
   /**
    * Existing grabs by guid (the wanted sweep's dedupe): maps each guid to
-   * its latest grab's status and creation time. Guids with no grab are
-   * absent from the map.
+   * its latest grab's verdict. Guids with no grab are absent from the map.
    */
-  grabsByGuids(
-    moduleId: RootFolderModule,
-    guids: string[],
-  ): Promise<Map<string, { status: GrabStatus; createdAt: Date }>>;
+  grabsByGuids(moduleId: RootFolderModule, guids: string[]): Promise<Map<string, GrabVerdict>>;
   /** Episode ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe. */
   inFlightEpisodeIds(): Promise<Set<string>>;
   /** Newest first — the per-movie history surface (#145). */
@@ -183,42 +191,129 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
       return updated.length;
     },
 
-    async stampTorrentIdByName(clientId, title, torrentId) {
-      const updated = await db
+    async setTorrentId(id, torrentId) {
+      await db
         .update(grabs)
         .set({ torrentId })
-        .where(
-          and(
-            eq(grabs.clientId, clientId),
-            eq(grabs.title, title),
-            eq(grabs.status, 'sent'),
-            isNull(grabs.torrentId),
-          ),
-        )
+        .where(and(eq(grabs.id, id), eq(grabs.status, 'sent')));
+    },
+
+    async listSent(clientId) {
+      return db
+        .select({
+          id: grabs.id,
+          title: grabs.title,
+          torrentId: grabs.torrentId,
+          createdAt: grabs.createdAt,
+        })
+        .from(grabs)
+        .where(and(eq(grabs.clientId, clientId), eq(grabs.status, 'sent')));
+    },
+
+    async expireSentGrabs(ids, reason) {
+      if (ids.length === 0) {
+        return 0;
+      }
+      const updated = await db
+        .update(grabs)
+        .set({ status: 'failed', reason })
+        .where(and(inArray(grabs.id, ids), eq(grabs.status, 'sent')))
         .returning({ id: grabs.id });
       return updated.length;
     },
 
-    async listSentUnattributed(clientId) {
-      return db
-        .select({ id: grabs.id, title: grabs.title })
+    async grabsWithFiledItem(ids) {
+      if (ids.length === 0) {
+        return new Set();
+      }
+      const { movies, tvEpisodes: episodes, musicAlbums, musicTracks, bookEditions } = schema;
+      const albumTracks = db
+        .select({ id: musicTracks.id })
+        .from(musicTracks)
+        .where(eq(musicTracks.albumId, grabs.albumId));
+      const rows = await db
+        .select({ id: grabs.id })
         .from(grabs)
         .where(
           and(
-            eq(grabs.clientId, clientId),
-            eq(grabs.status, 'sent'),
-            isNull(grabs.torrentId),
+            inArray(grabs.id, ids),
+            or(
+              exists(
+                db
+                  .select({ id: movies.id })
+                  .from(movies)
+                  .where(
+                    and(
+                      eq(movies.id, grabs.movieId),
+                      or(isNotNull(movies.filePath), isNotNull(movies.mediaItemId)),
+                    ),
+                  ),
+              ),
+              // No scoped episode still lacks its file — or none is scoped.
+              and(
+                eq(grabs.moduleId, 'tv'),
+                notExists(
+                  db
+                    .select({ id: grabEpisodes.id })
+                    .from(grabEpisodes)
+                    .innerJoin(episodes, eq(grabEpisodes.episodeId, episodes.id))
+                    .where(
+                      and(
+                        eq(grabEpisodes.grabId, grabs.id),
+                        isNull(episodes.filePath),
+                        isNull(episodes.mediaItemId),
+                      ),
+                    ),
+                ),
+              ),
+              exists(
+                db
+                  .select({ id: musicAlbums.id })
+                  .from(musicAlbums)
+                  .where(
+                    and(eq(musicAlbums.id, grabs.albumId), isNotNull(musicAlbums.mediaItemId)),
+                  ),
+              ),
+              and(
+                exists(albumTracks),
+                notExists(
+                  db
+                    .select({ id: musicTracks.id })
+                    .from(musicTracks)
+                    .where(
+                      and(eq(musicTracks.albumId, grabs.albumId), isNull(musicTracks.filePath)),
+                    ),
+                ),
+              ),
+              exists(
+                db
+                  .select({ id: bookEditions.id })
+                  .from(bookEditions)
+                  .where(
+                    and(
+                      eq(bookEditions.bookId, grabs.bookId),
+                      or(isNotNull(bookEditions.filePath), isNotNull(bookEditions.mediaItemId)),
+                    ),
+                  ),
+              ),
+            ),
           ),
         );
+      return new Set(rows.map((row) => row.id));
     },
 
     async grabsByGuids(moduleId, guids) {
-      const result = new Map<string, { status: GrabStatus; createdAt: Date }>();
+      const result = new Map<string, GrabVerdict>();
       if (guids.length === 0) {
         return result;
       }
       const rows = await db
-        .select({ guid: grabs.guid, status: grabs.status, createdAt: grabs.createdAt })
+        .select({
+          guid: grabs.guid,
+          status: grabs.status,
+          reason: grabs.reason,
+          createdAt: grabs.createdAt,
+        })
         .from(grabs)
         .where(and(eq(grabs.moduleId, moduleId), inArray(grabs.guid, guids)));
       for (const row of rows) {
@@ -229,7 +324,11 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         // verdict is the one that matters.
         const existing = result.get(row.guid);
         if (existing === undefined || row.createdAt > existing.createdAt) {
-          result.set(row.guid, { status: row.status, createdAt: row.createdAt });
+          result.set(row.guid, {
+            status: row.status,
+            reason: row.reason,
+            createdAt: row.createdAt,
+          });
         }
       }
       return result;

@@ -42,6 +42,8 @@ export interface DownloadImportStore {
   record(row: DownloadImportNewRow): Promise<DownloadImportRow | null>;
   /** Newest first — the report surface shows recent activity. */
   list(limit: number): Promise<DownloadImportRow[]>;
+  /** One row by id — the manual-retry surface's lookup (#281). */
+  get(id: string): Promise<DownloadImportRow | null>;
   /** A client's recorded outcomes by torrent id — the sweep's untracked and retry filters. */
   trackedTorrents(clientId: string): Promise<Map<string, TrackedImport>>;
 }
@@ -74,6 +76,13 @@ export function createDownloadImportStore(db: MediarrDb): DownloadImportStore {
         .from(schema.downloadImports)
         .orderBy(desc(schema.downloadImports.createdAt))
         .limit(limit);
+    },
+    async get(id) {
+      const [row] = await db
+        .select()
+        .from(schema.downloadImports)
+        .where(eq(schema.downloadImports.id, id));
+      return row ?? null;
     },
     async trackedTorrents(clientId) {
       const rows = await db

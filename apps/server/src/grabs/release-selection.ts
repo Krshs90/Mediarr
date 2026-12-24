@@ -1,4 +1,6 @@
 import type { IndexerRelease } from '@mediarr/shared';
+import { EXPIRY_REASONS } from '../download-import/failures.js';
+import type { GrabVerdict } from './store.js';
 
 /**
  * The wanted sweeps' shared release logic — extracted from the
@@ -41,6 +43,27 @@ export function releaseCarriesNames(releaseTitle: string, names: string[]): bool
     const needle = normalizeTitle(name);
     return needle !== '' && haystack.includes(` ${needle} `);
   });
+}
+
+/**
+ * Guid dedupe (#29): a sent or imported grab is never re-grabbed. A failed
+ * one blocks its guid inside the cooldown — transient failures deserve a
+ * retry — unless it expired (#281): that release is out for auto-search,
+ * and only a manual grab brings it back.
+ */
+export function isGuidBlocked(
+  verdict: GrabVerdict | undefined,
+  now: Date,
+  failedCooldownMs: number,
+): boolean {
+  if (verdict === undefined) {
+    return false;
+  }
+  return (
+    verdict.status !== 'failed' ||
+    (verdict.reason !== null && EXPIRY_REASONS.includes(verdict.reason)) ||
+    now.getTime() - verdict.createdAt.getTime() < failedCooldownMs
+  );
 }
 
 /**

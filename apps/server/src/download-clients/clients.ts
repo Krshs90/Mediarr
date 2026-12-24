@@ -39,6 +39,8 @@ export interface DownloadClientOptions {
 export interface DownloadClientTorrent {
   /** Client-stable torrent identifier: the info hash. */
   id: string;
+  /** The v1 info hash, set only when the client's id is a different one. */
+  infoHashV1?: string;
   name: string;
   status: TorrentStatus;
   /** Fraction complete, 0..1. */

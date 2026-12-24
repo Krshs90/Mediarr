@@ -94,8 +94,14 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
   }
   const progress = typeof torrent.progress === 'number' ? torrent.progress : 0;
   const category = torrent.category;
+  const hashV1 = torrent.infohash_v1;
   return {
     id,
+    // Hybrid torrents: `hash` is the truncated v2 hash. The field is empty
+    // for a v2-only torrent and absent on daemons that predate it.
+    ...(typeof hashV1 === 'string' && hashV1 !== '' && hashV1 !== id
+      ? { infoHashV1: hashV1 }
+      : {}),
     name,
     status: mapQbittorrentState(torrent.state),
     // qBittorrent already reports progress as a 0..1 fraction.
