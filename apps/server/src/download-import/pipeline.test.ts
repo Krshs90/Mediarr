@@ -8,10 +8,10 @@ import type {
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow } from '../root-folders/store.js';
-import { IO_ERROR_RETRY_MS } from './failures.js';
+import { IO_ERROR_RETRY_MS, STALE_GRAB_MS } from './failures.js';
 import type { FsOps } from './fsops.js';
 import type { DownloadImportDeps, DownloadImportSweepSummary } from './pipeline.js';
-import { runDownloadImport } from './pipeline.js';
+import { retryDownloadImport, runDownloadImport } from './pipeline.js';
 import type { DownloadImportSettingsStore } from './settings.js';
 import type { DownloadImportRow, DownloadImportStore } from './store.js';
 
@@ -328,6 +328,9 @@ function createHarness(options: HarnessOptions = {}) {
     async list(limit) {
       return [...rows].reverse().slice(0, limit);
     },
+    async get(id) {
+      return rows.find((row) => row.id === id) ?? null;
+    },
     async trackedTorrents(clientId) {
       return new Map(
         rows.filter((row) => row.clientId === clientId).map((row) => [row.torrentId, { ...row }]),
@@ -383,7 +386,12 @@ function createHarness(options: HarnessOptions = {}) {
   const grabs = [...(options.grabs ?? [])];
   const grabStore: Pick<
     DownloadGrabStore,
-    'listSentUnattributed' | 'stampTorrentIdByName' | 'findByTorrent' | 'stampStatusByTorrent'
+    | 'listSentUnattributed'
+    | 'stampTorrentIdByName'
+    | 'findByTorrent'
+    | 'stampStatusByTorrent'
+    | 'listSent'
+    | 'expireSentGrabs'
   > = {
     async listSentUnattributed(clientId) {
       return grabs
@@ -392,6 +400,22 @@ function createHarness(options: HarnessOptions = {}) {
             grab.clientId === clientId && grab.status === 'sent' && grab.torrentId === null,
         )
         .map(({ id, title }) => ({ id, title }));
+    },
+    async listSent(clientId) {
+      return grabs
+        .filter((grab) => grab.clientId === clientId && grab.status === 'sent')
+        .map(({ id, torrentId, createdAt }) => ({ id, torrentId, createdAt }));
+    },
+    async expireSentGrabs(ids, reason) {
+      let changed = 0;
+      for (const grab of grabs) {
+        if (ids.includes(grab.id) && grab.status === 'sent') {
+          grab.status = 'failed';
+          grab.reason = reason;
+          changed += 1;
+        }
+      }
+      return changed;
     },
     async stampTorrentIdByName(clientId, title, torrentId) {
       let changed = 0;
@@ -512,6 +536,7 @@ describe('runDownloadImport — placement', () => {
       failed: 0,
       filesImported: 1,
       filesSkipped: 0,
+      grabsExpired: 0,
       syncEnqueued: true,
     });
     const target = '/library/Show/Season 01/Show - S01E02.mkv';
@@ -967,6 +992,7 @@ describe('runDownloadImport — skipping and idempotency', () => {
       failed: 0,
       filesImported: 0,
       filesSkipped: 0,
+      grabsExpired: 0,
       syncEnqueued: false,
     });
     expect(harness.rows).toHaveLength(1);
@@ -1339,5 +1365,191 @@ describe('runDownloadImport — grab attribution (#29)', () => {
       { clientId: 'c1', torrentId: 't1' },
       'Grab status stamp failed',
     );
+  });
+});
+
+describe('runDownloadImport — stale grab expiry (#281)', () => {
+  it('fails a sent grab whose torrent left the client', async () => {
+    const harness = tvHarness({
+      grabs: [grabRow({ id: 'g1', torrentId: 'vanished', status: 'sent' })],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.grabsExpired).toBe(1);
+    expect(harness.grabs[0]).toMatchObject({ status: 'failed', reason: 'torrent_gone' });
+  });
+
+  it('fails a sent grab that never completed within the stale window', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          // Present but still downloading: the sweep skips it, and the
+          // grab's age is the only expiry left.
+          torrents: [
+            torrent({
+              id: 't1',
+              category: 'tv',
+              status: 'downloading',
+              progress: 0.4,
+              downloadPath: '/dl',
+            }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [
+        grabRow({
+          id: 'g1',
+          torrentId: 't1',
+          status: 'sent',
+          createdAt: new Date(Date.now() - STALE_GRAB_MS - 60_000),
+        }),
+      ],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.checked).toBe(0);
+    expect(summary.grabsExpired).toBe(1);
+    expect(harness.grabs[0]).toMatchObject({ status: 'failed', reason: 'stale' });
+  });
+
+  it('leaves a fresh sent grab whose torrent is still on the client alone', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({
+              id: 't1',
+              category: 'tv',
+              status: 'downloading',
+              progress: 0.4,
+              downloadPath: '/dl',
+            }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [grabRow({ id: 'g1', torrentId: 't1', status: 'sent' })],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.grabsExpired).toBe(0);
+    expect(harness.grabs[0]).toMatchObject({ status: 'sent', reason: null });
+  });
+
+  it('expires nothing for an unreachable client', async () => {
+    const harness = createHarness({
+      clients: [{ id: 'c1', torrents: [], listFails: true }],
+      rootFolders: [rootFolder('tv', '/library')],
+      grabs: [
+        grabRow({
+          id: 'g1',
+          torrentId: 't1',
+          status: 'sent',
+          createdAt: new Date(Date.now() - STALE_GRAB_MS * 2),
+        }),
+      ],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary.grabsExpired).toBe(0);
+    expect(harness.grabs[0]?.status).toBe('sent');
+  });
+
+  it('survives a failing expiry query — the import verdicts still land', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.deps.grabStore.listSent = async () => {
+      throw new Error('database down');
+    };
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', code: 'internal_error' },
+      'Stale grab expiry failed',
+    );
+  });
+});
+
+describe('retryDownloadImport (#281)', () => {
+  function failedRow(overrides: Partial<DownloadImportRow> = {}): DownloadImportRow {
+    return {
+      id: 'row-1',
+      clientId: 'c1',
+      torrentId: 't1',
+      name: 'torrent-t1',
+      moduleId: 'tv',
+      status: 'failed',
+      reason: 'target_conflict',
+      filesImported: 0,
+      filesSkipped: 0,
+      createdAt: new Date('2026-12-18T00:00:00Z'),
+      ...overrides,
+    };
+  }
+
+  it('re-runs a failed torrent once its cause is fixed, even for a reason auto-retry never repeats', async () => {
+    // target_conflict is not auto-retryable; the manual retry forces the
+    // attempt, and the conflict is gone (nothing sits at the target).
+    const harness = tvHarness({
+      grabs: [
+        grabRow({ id: 'g1', torrentId: 't1', status: 'failed', reason: 'target_conflict' }),
+      ],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    const row = failedRow();
+    harness.rows.push(row);
+
+    const result = await retryDownloadImport(harness.deps, row, harness.logger);
+
+    expect(result).toEqual({
+      kind: 'retried',
+      row: expect.objectContaining({ status: 'imported', reason: null, filesImported: 1 }),
+    });
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+    // The grab's verdict is stamped exactly like the sweep's.
+    expect(harness.grabs[0]).toMatchObject({ status: 'imported', reason: null });
+    expect(harness.syncCalls).toBe(1);
+  });
+
+  it('answers torrent_gone when the torrent left the client', async () => {
+    const harness = tvHarness();
+    const row = failedRow({ torrentId: 'vanished' });
+
+    const result = await retryDownloadImport(harness.deps, row, harness.logger);
+
+    expect(result).toEqual({ kind: 'torrent_gone' });
+    expect(harness.rows).toHaveLength(0);
+  });
+
+  it('answers client_error when the client cannot be listed', async () => {
+    const harness = createHarness({
+      clients: [{ id: 'c1', torrents: [torrent({ id: 't1' })], listFails: true }],
+      rootFolders: [rootFolder('tv', '/library')],
+    });
+
+    const result = await retryDownloadImport(harness.deps, failedRow(), harness.logger);
+
+    expect(result).toEqual({ kind: 'client_error' });
+  });
+
+  it('answers client_error when the file listing fails — nothing is recorded', async () => {
+    const harness = tvHarness({ fileListFails: true });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    const row = failedRow();
+    harness.rows.push(row);
+
+    const result = await retryDownloadImport(harness.deps, row, harness.logger);
+
+    expect(result).toEqual({ kind: 'client_error' });
+    expect(harness.rows[0]?.status).toBe('failed');
   });
 });

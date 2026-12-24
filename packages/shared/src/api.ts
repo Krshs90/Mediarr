@@ -1522,7 +1522,8 @@ export type DownloadImportStatus = z.infer<typeof DOWNLOAD_IMPORT_STATUS>;
 /**
  * Static failure reasons (#32) — the same never-derive-from-upstream-text
  * posture as every other reason code surface. Failed imports are reported,
- * never silently dropped; the row survives until a retry surface exists.
+ * never silently dropped: fixable ones retry on their own (#281), and any
+ * failed row can be retried by hand through its retry route.
  */
 export const DOWNLOAD_IMPORT_REASON = z.enum([
   'no_category',
@@ -1533,6 +1534,12 @@ export const DOWNLOAD_IMPORT_REASON = z.enum([
   'unparseable',
   'target_conflict',
   'io_error',
+  // Grab-expiry verdicts (#281): the torrent left the download client
+  // before it could be imported, or never completed within the stale
+  // window. Release faults — the item is still wanted, so the wanted
+  // sweeps look for another release.
+  'torrent_gone',
+  'stale',
 ]);
 export type DownloadImportReason = z.infer<typeof DOWNLOAD_IMPORT_REASON>;
 

@@ -296,6 +296,12 @@ describe('rss release grabs end-to-end (#243)', () => {
       async listSentUnattributed() {
         return [];
       },
+      async listSent() {
+        return [];
+      },
+      async expireSentGrabs() {
+        return 0;
+      },
       async grabsByGuids() {
         return new Map<string, { status: 'sent' | 'imported' | 'failed'; createdAt: Date }>();
       },

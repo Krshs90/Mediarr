@@ -17,6 +17,10 @@ const REASON_FAULT: Readonly<Record<DownloadImportReason, 'release' | 'local'>> 
   unparseable: 'release',
   target_conflict: 'local',
   io_error: 'local',
+  // #281 expiry verdicts: the download died or never finished — the
+  // release itself is gone, so another one is worth searching.
+  torrent_gone: 'release',
+  stale: 'release',
 };
 
 /** Failure reasons that must not send auto-search after another release. */
@@ -62,4 +66,45 @@ export function isRetryDue(
     default:
       return false;
   }
+}
+
+/**
+ * How long a grab may stay `sent` before the sweep treats it as dead
+ * (#281): past this window a download that has not completed is not
+ * coming back — and while it stays `sent` it blocks the item's
+ * auto-search forever.
+ */
+export const STALE_GRAB_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** A `sent` grab as far as the expiry rule needs it (#281). */
+export interface SentGrab {
+  id: string;
+  torrentId: string | null;
+  /** When the grab was pushed to the client. */
+  createdAt: Date;
+}
+
+/**
+ * Which `sent` grabs a sweep should expire (#281): a grab whose torrent
+ * is no longer on the client can never be imported (removed, or never
+ * added), and one older than the stale window never completed. Gone wins
+ * over stale — the removal is the sharper verdict. A grab without a
+ * torrent id cannot be checked against the client's list; the window is
+ * its only expiry.
+ */
+export function selectExpiredSentGrabs(
+  sent: readonly SentGrab[],
+  presentTorrentIds: ReadonlySet<string>,
+  now: Date,
+): { goneIds: string[]; staleIds: string[] } {
+  const goneIds: string[] = [];
+  const staleIds: string[] = [];
+  for (const grab of sent) {
+    if (grab.torrentId !== null && !presentTorrentIds.has(grab.torrentId)) {
+      goneIds.push(grab.id);
+    } else if (now.getTime() - grab.createdAt.getTime() >= STALE_GRAB_MS) {
+      staleIds.push(grab.id);
+    }
+  }
+  return { goneIds, staleIds };
 }

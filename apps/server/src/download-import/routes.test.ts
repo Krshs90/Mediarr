@@ -8,6 +8,7 @@ import {
   createDownloadImportTrigger,
   downloadImportRoutes,
 } from './routes.js';
+import type { DownloadImportRetryResult } from './pipeline.js';
 import type { DownloadImportSettingsStore } from './settings.js';
 import type { DownloadImportRow, DownloadImportStore } from './store.js';
 
@@ -19,6 +20,9 @@ import type { DownloadImportRow, DownloadImportStore } from './store.js';
  */
 
 const servers: Server[] = [];
+
+/** A valid row id — the retry route validates :id as a uuid (#281). */
+const ROW_ID = '11111111-1111-4111-8111-111111111111';
 
 function seedRow(overrides: Partial<DownloadImportRow> = {}): DownloadImportRow {
   return {
@@ -43,6 +47,9 @@ function createFakeStore(rows: DownloadImportRow[] = []): DownloadImportStore {
     },
     async list(limit) {
       return rows.slice(0, limit);
+    },
+    async get(id) {
+      return rows.find((row) => row.id === id) ?? null;
     },
     async trackedTorrents() {
       return new Map();
@@ -69,10 +76,17 @@ async function mount(deps: {
   store: DownloadImportStore;
   settings: DownloadImportSettingsStore;
   triggerSweep: () => Promise<string>;
+  retryImport?: (row: DownloadImportRow) => Promise<DownloadImportRetryResult>;
 }): Promise<string> {
   const app = express();
   app.use(express.json());
-  app.use('/download-imports', downloadImportRoutes(deps));
+  app.use(
+    '/download-imports',
+    downloadImportRoutes({
+      ...deps,
+      retryImport: deps.retryImport ?? (async () => ({ kind: 'retried', row: null })),
+    }),
+  );
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: 'internal_error' });
   });
@@ -240,6 +254,134 @@ describe('download-import routes', () => {
     });
     expect(badFileMode.status).toBe(400);
     expect(await badFileMode.json()).toEqual({ error: 'invalid_request' });
+  });
+
+  it('retries a failed import and answers with the updated row', async () => {
+    const retryImport = vi.fn(
+      async (): Promise<DownloadImportRetryResult> => ({
+        kind: 'retried',
+        row: seedRow({
+          id: ROW_ID,
+          torrentId: 'hash-1',
+          status: 'imported',
+          reason: null,
+          filesImported: 1,
+        }),
+      }),
+    );
+    const base = await mount({
+      store: createFakeStore([
+        seedRow({
+          id: ROW_ID,
+          torrentId: 'hash-1',
+          status: 'failed',
+          reason: 'target_conflict',
+          filesImported: 0,
+        }),
+      ]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport,
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      id: ROW_ID,
+      status: 'imported',
+      reason: null,
+      filesImported: 1,
+    });
+    expect(retryImport).toHaveBeenCalledWith(
+      expect.objectContaining({ id: ROW_ID, status: 'failed' }),
+    );
+  });
+
+  it('rejects a non-uuid retry id with 400', async () => {
+    const base = await mount({
+      store: createFakeStore(),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+    });
+
+    const res = await fetch(`${base}/download-imports/not-a-uuid/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid_request' });
+  });
+
+  it('answers 404 for an unknown retry row', async () => {
+    const base = await mount({
+      store: createFakeStore(),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_found' });
+  });
+
+  it('answers 409 for a row that is not failed', async () => {
+    const retryImport = vi.fn(
+      async (): Promise<DownloadImportRetryResult> => ({ kind: 'retried', row: null }),
+    );
+    const base = await mount({
+      store: createFakeStore([seedRow({ id: ROW_ID, status: 'imported' })]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport,
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_retryable' });
+    expect(retryImport).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 torrent_gone when the torrent left the client', async () => {
+    const base = await mount({
+      store: createFakeStore([seedRow({ id: ROW_ID, status: 'failed', reason: 'io_error' })]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport: async () => ({ kind: 'torrent_gone' }),
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'torrent_gone' });
+  });
+
+  it('answers 502 when the download client cannot serve the retry', async () => {
+    const base = await mount({
+      store: createFakeStore([seedRow({ id: ROW_ID, status: 'failed', reason: 'io_error' })]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport: async () => ({ kind: 'client_error' }),
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'download_client_unavailable' });
+  });
+
+  it('answers 404 when the row vanished under the retry', async () => {
+    const base = await mount({
+      store: createFakeStore([seedRow({ id: ROW_ID, status: 'failed', reason: 'io_error' })]),
+      settings: createFakeSettings({ mode: 'hardlink', fileMode: null }),
+      triggerSweep: async () => 'job-1',
+      retryImport: async () => ({ kind: 'retried', row: null }),
+    });
+
+    const res = await fetch(`${base}/download-imports/${ROW_ID}/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_found' });
   });
 });
 

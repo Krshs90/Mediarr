@@ -88,6 +88,16 @@ export interface DownloadGrabStore {
   stampTorrentIdByName(clientId: string, title: string, torrentId: string): Promise<number>;
   /** `sent` grabs with an unknown torrent id — the sweep's name-match candidates. */
   listSentUnattributed(clientId: string): Promise<Array<{ id: string; title: string }>>;
+  /** `sent` grabs of a client — the stale-grab expiry's input (#281). */
+  listSent(
+    clientId: string,
+  ): Promise<Array<{ id: string; torrentId: string | null; createdAt: Date }>>;
+  /**
+   * Fails the given `sent` grabs with a static expiry reason (#281) —
+   * their torrent left the client or never completed. Returns how many
+   * rows changed; a grab a racing sweep already stamped is left alone.
+   */
+  expireSentGrabs(ids: string[], reason: string): Promise<number>;
   /**
    * Existing grabs by guid (the wanted sweep's dedupe): maps each guid to
    * its latest grab's status and creation time. Guids with no grab are
@@ -210,6 +220,25 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
             isNull(grabs.torrentId),
           ),
         );
+    },
+
+    async listSent(clientId) {
+      return db
+        .select({ id: grabs.id, torrentId: grabs.torrentId, createdAt: grabs.createdAt })
+        .from(grabs)
+        .where(and(eq(grabs.clientId, clientId), eq(grabs.status, 'sent')));
+    },
+
+    async expireSentGrabs(ids, reason) {
+      if (ids.length === 0) {
+        return 0;
+      }
+      const updated = await db
+        .update(grabs)
+        .set({ status: 'failed', reason })
+        .where(and(inArray(grabs.id, ids), eq(grabs.status, 'sent')))
+        .returning({ id: grabs.id });
+      return updated.length;
     },
 
     async grabsByGuids(moduleId, guids) {

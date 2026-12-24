@@ -9,10 +9,10 @@ import type { RootFolderRow, RootFolderStore } from '../root-folders/store.js';
 import type { Logger } from '../lib/logger.js';
 import { classifyCategory } from './categories.js';
 import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js';
-import { isRetryDue } from './failures.js';
+import { isRetryDue, selectExpiredSentGrabs } from './failures.js';
 import { errnoCode, type FsOps } from './fsops.js';
 import type { DownloadImportSettingsStore } from './settings.js';
-import type { DownloadImportStore } from './store.js';
+import type { DownloadImportRow, DownloadImportStore } from './store.js';
 
 /**
  * The download→library import pipeline (#32): detects completed torrents
@@ -86,7 +86,12 @@ export interface DownloadImportDeps {
    */
   grabStore: Pick<
     DownloadGrabStore,
-    'listSentUnattributed' | 'stampTorrentIdByName' | 'findByTorrent' | 'stampStatusByTorrent'
+    | 'listSentUnattributed'
+    | 'stampTorrentIdByName'
+    | 'findByTorrent'
+    | 'stampStatusByTorrent'
+    | 'listSent'
+    | 'expireSentGrabs'
   >;
 }
 
@@ -100,6 +105,8 @@ export interface DownloadImportSweepSummary {
   failed: number;
   filesImported: number;
   filesSkipped: number;
+  /** Stale `sent` grabs failed by the expiry rule (#281). */
+  grabsExpired: number;
   syncEnqueued: boolean;
 }
 
@@ -413,12 +420,16 @@ async function importTorrent(
   return { status: 'imported', reason: null, moduleId, filesImported, filesSkipped };
 }
 
-export async function runDownloadImport(
+/**
+ * The per-sweep import context: settings, naming formats and root folders
+ * resolve ONCE (a settings change applies to the next sweep — the
+ * filename-attribution posture, #98). A manual retry (#281) builds the
+ * same context, so a retried torrent places exactly like a swept one.
+ */
+async function buildContext(
   deps: DownloadImportDeps,
   logger: DownloadImportLogger,
-): Promise<DownloadImportSweepSummary> {
-  // Settings and layouts resolve ONCE per sweep: a settings change applies
-  // to the next sweep (the filename-attribution posture, #98).
+): Promise<TorrentImportContext> {
   const settings = await deps.settingsStore.getSettings();
   const [storedTv, storedMovies, storedMusic, storedBooks] = await Promise.all([
     deps.namingFormats.tv(),
@@ -433,8 +444,7 @@ export async function runDownloadImport(
     books: effectiveFormat('books', storedBooks),
   };
   const rootFolders = await deps.rootFolderStore.list();
-  const modulesWithRootFolder = new Set(rootFolders.map((row) => row.moduleId));
-  const context: TorrentImportContext = {
+  return {
     clientService: deps.clientService,
     fsOps: deps.fsOps,
     settings,
@@ -442,6 +452,14 @@ export async function runDownloadImport(
     rootFolders,
     logger,
   };
+}
+
+export async function runDownloadImport(
+  deps: DownloadImportDeps,
+  logger: DownloadImportLogger,
+): Promise<DownloadImportSweepSummary> {
+  const context = await buildContext(deps, logger);
+  const modulesWithRootFolder = new Set(context.rootFolders.map((row) => row.moduleId));
 
   const clients = await deps.clientService.list();
   const summary: DownloadImportSweepSummary = {
@@ -451,6 +469,7 @@ export async function runDownloadImport(
     failed: 0,
     filesImported: 0,
     filesSkipped: 0,
+    grabsExpired: 0,
     syncEnqueued: false,
   };
 
@@ -570,6 +589,34 @@ export async function runDownloadImport(
         );
       }
     }
+    // Stale `sent` grabs (#281): a torrent that left the client (removed,
+    // or never added) can never be imported, and one that never completed
+    // within the stale window blocks the item's auto-search forever. Both
+    // fail the grab with a release-fault reason so the wanted sweeps take
+    // it up again. Best-effort: a failed expiry query is logged, never
+    // fatal — the import verdicts above are what matter.
+    try {
+      const sentGrabs = await deps.grabStore.listSent(client.id);
+      const expiry = selectExpiredSentGrabs(
+        sentGrabs,
+        new Set(torrents.map((entry) => entry.id)),
+        new Date(),
+      );
+      if (expiry.goneIds.length > 0) {
+        summary.grabsExpired += await deps.grabStore.expireSentGrabs(
+          expiry.goneIds,
+          'torrent_gone',
+        );
+      }
+      if (expiry.staleIds.length > 0) {
+        summary.grabsExpired += await deps.grabStore.expireSentGrabs(expiry.staleIds, 'stale');
+      }
+    } catch (error) {
+      logger.warn(
+        { clientId: client.id, code: rpcErrorCode(error) },
+        'Stale grab expiry failed',
+      );
+    }
   }
 
   if (summary.filesImported > 0) {
@@ -583,6 +630,98 @@ export async function runDownloadImport(
     }
   }
   return summary;
+}
+
+/** What a manual retry (#281) concluded: a verdict was recorded, or the retry could not run. */
+export type DownloadImportRetryResult =
+  | { kind: 'retried'; row: DownloadImportRow | null }
+  | { kind: 'torrent_gone' }
+  | { kind: 'client_error' };
+
+/**
+ * Manual retry (#281): re-runs one failed torrent's import on demand —
+ * forced, whatever the automatic retry rule says, because an admin who
+ * hits retry has usually just fixed the cause (added the root folder,
+ * removed the conflicting file). The verdict is recorded and the grab
+ * stamped exactly like the sweep's; a successful placement enqueues the
+ * module sync.
+ */
+export async function retryDownloadImport(
+  deps: DownloadImportDeps,
+  row: DownloadImportRow,
+  logger: DownloadImportLogger,
+): Promise<DownloadImportRetryResult> {
+  let torrents: TorrentDto[];
+  try {
+    torrents = await deps.clientService.listTorrents(row.clientId);
+  } catch (error) {
+    logger.warn(
+      { clientId: row.clientId, torrentId: row.torrentId, code: rpcErrorCode(error) },
+      'Retry listing failed',
+    );
+    return { kind: 'client_error' };
+  }
+  const torrent = torrents.find((entry) => entry.id === row.torrentId);
+  if (torrent === undefined) {
+    return { kind: 'torrent_gone' };
+  }
+  const context = await buildContext(deps, logger);
+  // Attribution override (#29) — best-effort, same as the sweep.
+  let grab: DownloadGrabRow | null = null;
+  try {
+    grab = await deps.grabStore.findByTorrent(row.clientId, row.torrentId);
+  } catch (error) {
+    logger.warn(
+      { clientId: row.clientId, torrentId: row.torrentId, code: rpcErrorCode(error) },
+      'Grab attribution lookup failed',
+    );
+  }
+  const outcome = await importTorrent(row.clientId, torrent, context, grab);
+  if (outcome === null) {
+    // The client couldn't name the torrent's files — no verdict, nothing
+    // recorded; the caller answers "try again later".
+    return { kind: 'client_error' };
+  }
+  // A write failure (database down) propagates: infrastructure failures
+  // are loud — the same posture as the sweep.
+  const recorded = await deps.importStore.record({
+    clientId: row.clientId,
+    torrentId: row.torrentId,
+    name: torrent.name,
+    moduleId: outcome.moduleId,
+    status: outcome.status,
+    reason: outcome.reason,
+    filesImported: outcome.filesImported,
+    filesSkipped: outcome.filesSkipped,
+  });
+  try {
+    await deps.grabStore.stampStatusByTorrent(
+      row.clientId,
+      row.torrentId,
+      outcome.status === 'imported' ? 'imported' : 'failed',
+      outcome.reason,
+    );
+  } catch {
+    logger.warn(
+      { clientId: row.clientId, torrentId: row.torrentId },
+      'Grab status stamp failed',
+    );
+  }
+  if (outcome.status === 'imported' && outcome.filesImported > 0) {
+    try {
+      await deps.enqueueModuleSync();
+    } catch {
+      // The placements landed; a failed sync enqueue is logged, not fatal
+      // — the daily sweep remains the backstop.
+      logger.warn(
+        { code: 'enqueue_failed' },
+        'Module sync enqueue after manual retry failed',
+      );
+    }
+  }
+  // record() answers null only when a racing sweep imported the torrent
+  // first — the row is then readable and its verdict is the final one.
+  return { kind: 'retried', row: recorded ?? (await deps.importStore.get(row.id)) };
 }
 
 /**
