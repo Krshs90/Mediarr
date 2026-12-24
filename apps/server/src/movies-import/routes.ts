@@ -1,14 +1,15 @@
 import { Router } from 'express';
 import { JOB_NAMES, type JobName } from '@mediarr/queue';
 import { SYNC_JOB_DTO } from '@mediarr/shared';
+import { MOVIE_IMPORT_JOB_ID } from '../import-jobs.js';
 
 /**
  * Movie import trigger (issue #144). Same shape as the TV import trigger:
  * admin-only mount, answers 202 with the job id that will run. The fixed
- * dedupe id collapses concurrent triggers into one job (BullMQ jobIds);
- * completed jobs are removed, freeing the id again.
+ * dedupe id (#289 — shared with the post-sync chain, so the two paths
+ * collapse into one job) collapses concurrent triggers into one job
+ * (BullMQ jobIds); completed jobs are removed, freeing the id again.
  */
-const MOVIE_IMPORT_JOB_ID = 'movie-import';
 
 export type MoviesImportEnqueue = (
   jobName: JobName,

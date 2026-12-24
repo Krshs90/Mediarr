@@ -350,7 +350,13 @@ export function createApp(deps: AppDeps): Express {
               books: () => createBookNamingStore(deps.db).getFormat(),
             },
             fsOps: createFsOps(),
-            enqueueModuleSync: async () => deps.enqueueJob(JOB_NAMES.moduleSync, {}),
+            // Ephemeral like every scheduled job (#289): finished post-retry
+            // syncs must not pile up in Redis.
+            enqueueModuleSync: async () =>
+              deps.enqueueJob(JOB_NAMES.moduleSync, {}, {
+                removeOnComplete: true,
+                removeOnFail: true,
+              }),
             grabStore: createDownloadGrabStore(deps.db),
             importLock: deps.importLock,
           },
