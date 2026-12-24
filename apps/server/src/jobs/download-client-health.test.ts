@@ -48,6 +48,7 @@ function fakeService(options: FakeServiceOptions): FakeDownloadClientService {
     updateDefaults: vi.fn(),
     testRequest: vi.fn(),
     listTorrents: vi.fn(),
+    listTorrentFiles: vi.fn(),
     addTorrent: vi.fn(),
     pauseTorrent: vi.fn(),
     resumeTorrent: vi.fn(),

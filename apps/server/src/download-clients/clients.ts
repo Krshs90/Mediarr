@@ -50,6 +50,15 @@ export interface DownloadClientTorrent {
   completedAt: string | null;
 }
 
+/** One file of a torrent, as its download client reports it. */
+export interface DownloadClientFile {
+  /** Path relative to the torrent's downloadPath, including any root folder. */
+  name: string;
+  size: number;
+  /** Selected for download and fully written — safe to import. */
+  complete: boolean;
+}
+
 export interface TorrentAddSpec {
   /** Magnet URI or http(s) URL of a .torrent file. */
   link: string;
@@ -81,6 +90,8 @@ export interface DownloadClient {
   probe(): Promise<ProbeOutcome>;
   addTorrent(spec: TorrentAddSpec): Promise<TorrentAddOutcome>;
   listTorrents(): Promise<DownloadClientTorrent[]>;
+  /** The files belonging to one torrent — never its neighbours in a shared folder. */
+  listFiles(id: string): Promise<DownloadClientFile[]>;
   pause(ids: string[]): Promise<void>;
   resume(ids: string[]): Promise<void>;
   remove(ids: string[]): Promise<void>;
@@ -114,6 +125,9 @@ const TORRENT_FIELDS = [
   'addedDate',
   'doneDate',
 ];
+
+/** Per-torrent file fields: fileStats runs parallel to files. */
+const TORRENT_FILE_FIELDS = ['hashString', 'files', 'fileStats'];
 
 export function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
@@ -186,6 +200,20 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
     category: category ?? null,
     addedAt: unixToIso(torrent.addedDate),
     completedAt: unixToIso(torrent.doneDate),
+  };
+}
+
+function toFile(value: unknown, stats: unknown): DownloadClientFile | null {
+  const file = asRecord(value);
+  const { name, length, bytesCompleted } = file;
+  if (typeof name !== 'string' || name.length === 0 || typeof length !== 'number') {
+    return null;
+  }
+  const wanted = asRecord(stats).wanted !== false;
+  return {
+    name,
+    size: length,
+    complete: wanted && typeof bytesCompleted === 'number' && bytesCompleted >= length,
   };
 }
 
@@ -343,6 +371,24 @@ export function createTransmissionClient(options: DownloadClientOptions): Downlo
         torrents.push(torrent);
       }
       return torrents;
+    },
+
+    async listFiles(id) {
+      const result = await rpc('torrent-get', { ids: [id], fields: TORRENT_FILE_FIELDS });
+      const torrent = asRecord(Array.isArray(result.torrents) ? result.torrents[0] : undefined);
+      // No torrent under this id (removed since the listing) carries no file
+      // list either: both are answers the caller must not read as "no files".
+      if (!Array.isArray(torrent.files)) {
+        throw new DownloadClientRpcError('unexpected_response');
+      }
+      const stats: unknown[] = Array.isArray(torrent.fileStats) ? torrent.fileStats : [];
+      return torrent.files.map((entry, index) => {
+        const file = toFile(entry, stats.at(index));
+        if (file === null) {
+          throw new DownloadClientRpcError('unexpected_response');
+        }
+        return file;
+      });
     },
 
     async pause(ids) {

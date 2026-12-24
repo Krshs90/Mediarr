@@ -33,6 +33,7 @@ import {
   DownloadClientRpcError,
   unixToIso,
   type DownloadClient,
+  type DownloadClientFile,
   type DownloadClientOptions,
   type DownloadClientTorrent,
   type TorrentAddOutcome,
@@ -103,6 +104,19 @@ function toTorrent(value: unknown): DownloadClientTorrent | null {
     category: typeof category === 'string' && category.length > 0 ? category : null,
     addedAt: unixToIso(torrent.added_on),
     completedAt: unixToIso(torrent.completion_on),
+  };
+}
+
+function toFile(value: unknown): DownloadClientFile | null {
+  const { name, size, progress, priority } = asRecord(value);
+  if (typeof name !== 'string' || name.length === 0 || typeof size !== 'number') {
+    return null;
+  }
+  return {
+    name,
+    size,
+    // Priority 0 is "do not download".
+    complete: priority !== 0 && typeof progress === 'number' && progress >= 1,
   };
 }
 
@@ -338,6 +352,28 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
         torrents.push(torrent);
       }
       return torrents;
+    },
+
+    async listFiles(id) {
+      // content_path would be cheaper, but for a multi-file torrent without
+      // a root folder it is the shared save path itself.
+      const res = await api(`torrents/files?${new URLSearchParams({ hash: id }).toString()}`);
+      let body: unknown;
+      try {
+        body = await res.json();
+      } catch {
+        throw new DownloadClientRpcError('unexpected_response');
+      }
+      if (!Array.isArray(body)) {
+        throw new DownloadClientRpcError('unexpected_response');
+      }
+      return body.map((entry) => {
+        const file = toFile(entry);
+        if (file === null) {
+          throw new DownloadClientRpcError('unexpected_response');
+        }
+        return file;
+      });
     },
 
     async pause(ids) {

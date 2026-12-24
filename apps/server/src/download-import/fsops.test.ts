@@ -37,13 +37,11 @@ describe('createFsOps against a real temp directory', () => {
     expect(dirStat?.isDirectory).toBe(true);
   });
 
-  it('mkdir creates missing parents; readdir lists entries', async () => {
+  it('mkdir creates missing parents', async () => {
     const fsOps = createFsOps();
     const dir = await tempDir();
     await fsOps.mkdir(join(dir, 'a/b/c'));
     expect((await fsOps.stat(join(dir, 'a/b/c')))?.isDirectory).toBe(true);
-    await writeFile(join(dir, 'a/b/c/file.txt'), 'x'); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
-    expect(await fsOps.readdir(join(dir, 'a/b/c'))).toEqual(['file.txt']);
   });
 
   it('link keeps both names; rename moves the entry', async () => {
@@ -57,6 +55,19 @@ describe('createFsOps against a real temp directory', () => {
     await fsOps.rename(join(dir, 'hard.txt'), join(dir, 'moved.txt'));
     expect(await fsOps.stat(join(dir, 'hard.txt'))).toBeNull();
     expect(await readFile(join(dir, 'moved.txt'), 'utf8')).toBe('content'); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
+  });
+
+  it('copy replaces the target and keeps the source; remove tolerates a missing path', async () => {
+    const fsOps = createFsOps();
+    const dir = await tempDir();
+    await writeFile(join(dir, 'src.txt'), 'content'); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
+    await writeFile(join(dir, 'copy.txt'), 'a longer stale partial'); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
+    await fsOps.copy(join(dir, 'src.txt'), join(dir, 'copy.txt'));
+    expect(await readFile(join(dir, 'copy.txt'), 'utf8')).toBe('content'); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
+    await fsOps.remove(join(dir, 'copy.txt'));
+    await fsOps.remove(join(dir, 'copy.txt'));
+    expect(await fsOps.stat(join(dir, 'copy.txt'))).toBeNull();
+    expect(await fsOps.stat(join(dir, 'src.txt'))).not.toBeNull();
   });
 
   it('chmod applies the mode', async () => {

@@ -1,4 +1,5 @@
-import { chmod, link, mkdir, readdir, rename, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, copyFile, link, mkdir, rename, rm, stat } from 'node:fs/promises';
 
 /**
  * The filesystem boundary of the download import pipeline (#32). Tests run
@@ -15,10 +16,12 @@ export interface FsOps {
   /** Creates the directory and any missing parents. */
   mkdir(path: string): Promise<void>;
   stat(path: string): Promise<FsStat | null>;
-  /** Directory entries (names, not paths); recursive walking is the caller's job. */
-  readdir(path: string): Promise<string[]>;
   link(from: string, to: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /** Copies one file, overwriting `to`; works across filesystems. */
+  copy(from: string, to: string): Promise<void>;
+  /** Deletes one file; a missing path is not an error. */
+  remove(path: string): Promise<void>;
   chmod(path: string, mode: number): Promise<void>;
 }
 
@@ -47,14 +50,19 @@ export function createFsOps(): FsOps {
         throw error;
       }
     },
-    async readdir(path) {
-      return readdir(path); // eslint-disable-line security/detect-non-literal-fs-filename -- the pipeline computes every path; dynamic by design
-    },
     async link(from, to) {
       await link(from, to); // eslint-disable-line security/detect-non-literal-fs-filename -- the pipeline computes every path; dynamic by design
     },
     async rename(from, to) {
       await rename(from, to); // eslint-disable-line security/detect-non-literal-fs-filename -- the pipeline computes every path; dynamic by design
+    },
+    async copy(from, to) {
+      // FICLONE: a copy-on-write clone where the filesystem offers one, a
+      // plain copy everywhere else.
+      await copyFile(from, to, constants.COPYFILE_FICLONE);
+    },
+    async remove(path) {
+      await rm(path, { force: true });
     },
     async chmod(path, mode) {
       await chmod(path, mode); // eslint-disable-line security/detect-non-literal-fs-filename -- the pipeline computes every path; dynamic by design

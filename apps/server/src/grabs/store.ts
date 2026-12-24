@@ -1,6 +1,7 @@
-import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
+import { LOCAL_FAILURE_REASONS } from '../download-import/failures.js';
 
 /**
  * Persistence surface for grab records (#29, movie scope #145, music
@@ -69,9 +70,9 @@ export interface DownloadGrabStore {
   /** The latest grab for a client+torrent — the import sweep's attribution and root-folder override lookup. */
   findByTorrent(clientId: string, torrentId: string): Promise<DownloadGrabRow | null>;
   /**
-   * Stamps the sweep's outcome onto every `sent` grab for the torrent;
-   * returns how many rows changed. Already-stamped rows are left alone, so
-   * re-runs are idempotent.
+   * Stamps the sweep's outcome onto the torrent's grabs; returns how many
+   * rows changed. A failed grab takes the verdict of a later retry; an
+   * imported one is final, so re-runs are idempotent.
    */
   stampStatusByTorrent(
     clientId: string,
@@ -96,25 +97,32 @@ export interface DownloadGrabStore {
     moduleId: RootFolderModule,
     guids: string[],
   ): Promise<Map<string, { status: GrabStatus; createdAt: Date }>>;
-  /** Episode ids with an in-flight (`sent`) grab — the wanted sweep's dedupe. */
+  /** Episode ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe. */
   inFlightEpisodeIds(): Promise<Set<string>>;
   /** Newest first — the per-movie history surface (#145). */
   listByMovie(movieId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
-  /** Movie ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#145). */
+  /** Movie ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe (#145). */
   inFlightMovieIds(): Promise<Set<string>>;
   /** Newest first — the per-album history surface (#161). */
   listByAlbum(albumId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
-  /** Album ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#161). */
+  /** Album ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe (#161). */
   inFlightAlbumIds(): Promise<Set<string>>;
   /** Newest first — the per-book history surface (#176). */
   listByBook(bookId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
-  /** Book ids with an in-flight (`sent`) grab — the wanted sweep's dedupe (#176). */
+  /** Book ids with an in-flight grab (`sent`, or failed locally) — the wanted sweep's dedupe (#176). */
   inFlightBookIds(): Promise<Set<string>>;
 }
 
 export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
   const grabs = schema.downloadGrabs;
   const grabEpisodes = schema.downloadGrabEpisodes;
+  // What keeps auto-search off an item: a grab still on its way, or one
+  // that arrived and failed on this side — another release would hit the
+  // same wall.
+  const inFlight = or(
+    eq(grabs.status, 'sent'),
+    and(eq(grabs.status, 'failed'), inArray(grabs.reason, [...LOCAL_FAILURE_REASONS])),
+  );
 
   return {
     async insert(row, episodeIds) {
@@ -168,7 +176,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
           and(
             eq(grabs.clientId, clientId),
             eq(grabs.torrentId, torrentId),
-            eq(grabs.status, 'sent'),
+            ne(grabs.status, 'imported'),
           ),
         )
         .returning({ id: grabs.id });
@@ -232,7 +240,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ episodeId: grabEpisodes.episodeId })
         .from(grabEpisodes)
         .innerJoin(grabs, eq(grabEpisodes.grabId, grabs.id))
-        .where(eq(grabs.status, 'sent'));
+        .where(inFlight);
       return new Set(rows.map((row) => row.episodeId));
     },
 
@@ -259,7 +267,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
       const rows = await db
         .select({ movieId: grabs.movieId })
         .from(grabs)
-        .where(and(eq(grabs.status, 'sent'), isNotNull(grabs.movieId)));
+        .where(and(inFlight, isNotNull(grabs.movieId)));
       return new Set(
         rows
           .map((row) => row.movieId)
@@ -290,7 +298,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
       const rows = await db
         .select({ albumId: grabs.albumId })
         .from(grabs)
-        .where(and(eq(grabs.status, 'sent'), isNotNull(grabs.albumId)));
+        .where(and(inFlight, isNotNull(grabs.albumId)));
       return new Set(
         rows
           .map((row) => row.albumId)
@@ -321,7 +329,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
       const rows = await db
         .select({ bookId: grabs.bookId })
         .from(grabs)
-        .where(and(eq(grabs.status, 'sent'), isNotNull(grabs.bookId)));
+        .where(and(inFlight, isNotNull(grabs.bookId)));
       return new Set(
         rows
           .map((row) => row.bookId)

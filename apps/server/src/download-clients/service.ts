@@ -18,6 +18,7 @@ import {
   createTransmissionClient,
   DownloadClientRpcError,
   type DownloadClient,
+  type DownloadClientFile,
   type DownloadClientOptions,
 } from './clients.js';
 import { createQbittorrentClient } from './qbittorrent.js';
@@ -56,6 +57,8 @@ export interface DownloadClientService {
   getDefaults(): Promise<DownloadAcquisitionDefaults>;
   updateDefaults(request: DownloadAcquisitionDefaultsRequest): Promise<DownloadAcquisitionDefaults>;
   listTorrents(clientId: string): Promise<TorrentDto[]>;
+  /** The files of one torrent, relative to its downloadPath (import pipeline). */
+  listTorrentFiles(clientId: string, torrentId: string): Promise<DownloadClientFile[]>;
   addTorrent(clientId: string, request: TorrentAddRequest): Promise<TorrentAddResult>;
   pauseTorrent(clientId: string, torrentId: string): Promise<void>;
   resumeTorrent(clientId: string, torrentId: string): Promise<void>;
@@ -399,6 +402,10 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
 
     async listTorrents(clientId) {
       return withClient(clientId, async (client) => client.listTorrents());
+    },
+
+    async listTorrentFiles(clientId, torrentId) {
+      return withClient(clientId, (client) => client.listFiles(torrentId));
     },
 
     async addTorrent(clientId, request) {
