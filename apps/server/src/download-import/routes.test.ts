@@ -38,14 +38,14 @@ function seedRow(overrides: Partial<DownloadImportRow> = {}): DownloadImportRow 
 
 function createFakeStore(rows: DownloadImportRow[] = []): DownloadImportStore {
   return {
-    async insert() {
+    async record() {
       return null;
     },
     async list(limit) {
       return rows.slice(0, limit);
     },
-    async existingTorrentIds() {
-      return new Set<string>();
+    async trackedTorrents() {
+      return new Map();
     },
   };
 }

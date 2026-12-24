@@ -405,3 +405,38 @@ describe('qBittorrent URL resolution', () => {
     expect(calls[0]!.headers.Origin).toBe('https://proxy.example.org');
   });
 });
+
+describe('qBittorrent file list', () => {
+  it('reports each file, finished only when selected and fully written', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200, {
+        json: [
+          { index: 0, name: 'Release/a.mkv', size: 100, progress: 1, priority: 1 },
+          { index: 1, name: 'Release/b.mkv', size: 200, progress: 0.99, priority: 1 },
+          { index: 2, name: 'Release/c.mkv', size: 300, progress: 1, priority: 0 },
+        ],
+      }),
+    ]);
+    const files = await createQbittorrentClient(options(fetchImpl, AUTHED)).listFiles(HASH);
+    expect(calls[1]!.url).toBe(`${BASE}/api/v2/torrents/files?hash=${HASH}`);
+    expect(files).toEqual([
+      { name: 'Release/a.mkv', size: 100, complete: true },
+      { name: 'Release/b.mkv', size: 200, complete: false },
+      { name: 'Release/c.mkv', size: 300, complete: false },
+    ]);
+  });
+
+  it('fails rather than reporting no files for a removed torrent or a malformed answer', async () => {
+    for (const [answer, code] of [
+      [response(404), 'unexpected_status_404'],
+      [response(200, { json: {} }), 'unexpected_response'],
+      [response(200, { json: [{ size: 1 }] }), 'unexpected_response'],
+    ] as const) {
+      const { fetchImpl } = scriptedFetch([loginOk(), answer]);
+      expect(
+        await rpcCode(createQbittorrentClient(options(fetchImpl, AUTHED)).listFiles(HASH)),
+      ).toBe(code);
+    }
+  });
+});

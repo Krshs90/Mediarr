@@ -73,7 +73,7 @@ import {
 import { LIBRARY_SYNC_INTERVAL_MS, runLibrarySync } from './jobs/library-sync.js';
 import {
   DOWNLOAD_IMPORT_INTERVAL_MS,
-  runDownloadImportSweep,
+  createDownloadImportSweep,
 } from './jobs/download-import.js';
 import type { DownloadImportDeps } from './download-import/pipeline.js';
 import { createDownloadImportStore } from './download-import/store.js';
@@ -295,6 +295,7 @@ async function main(): Promise<void> {
     },
     grabStore: downloadGrabStore,
   };
+  const downloadImportSweep = createDownloadImportSweep(downloadImportDeps, logger);
   const tvWantedSearchDeps: TvWantedSearchDeps = {
     wantedStore: createTvWantedStore(db),
     grabStore: downloadGrabStore,
@@ -361,7 +362,11 @@ async function main(): Promise<void> {
       logger.info(sweep, 'Download client health sweep completed');
     },
     [JOB_NAMES.downloadImport]: async () => {
-      const summary = await runDownloadImportSweep(downloadImportDeps, logger);
+      const summary = await downloadImportSweep();
+      if (summary === null) {
+        logger.info('Download import sweep skipped: the previous one is still running');
+        return;
+      }
       logger.info(summary, 'Download import sweep completed');
     },
     [JOB_NAMES.tvWantedSearch]: async () => {

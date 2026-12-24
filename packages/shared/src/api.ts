@@ -1509,8 +1509,8 @@ export type TorrentAddResult = z.infer<typeof TORRENT_ADD_RESULT>;
 /**
  * Import placement mode (#32). `hardlink` keeps the download in the client
  * so seeding continues — the default posture; `move` transfers ownership.
- * A cross-device hardlink (EXDEV) falls back to move: files always arrive,
- * the mode describes the intent, not a hard guarantee.
+ * Across filesystems both modes copy: files always arrive, and only `move`
+ * removes the download-side copy.
  */
 export const DOWNLOAD_IMPORT_MODE = z.enum(['hardlink', 'move']);
 export type DownloadImportMode = z.infer<typeof DOWNLOAD_IMPORT_MODE>;
