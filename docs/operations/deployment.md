@@ -31,8 +31,56 @@ web container — nginx :80          ← the ONLY published port
 | postgres | no | Postgres 18; the `pgdata` volume mounts `/var/lib/postgresql` so future major upgrades can use `pg_upgrade --link` |
 | redis | no | Redis 8 |
 
-The compose file never mounts your media library — the media files stay
-with Plex/Jellyfin, exactly where they are today.
+The compose file mounts no media or download paths by default — if you use
+download → import, wire a shared mount into the server container first
+(next section).
+
+## Media & download paths
+
+Since download & import landed (M10), the server reads finished downloads
+and writes library files into your root folders — so the server container
+has to see both trees. The stock `compose.yml` mounts neither. Wire one up
+before adding a download client, or imports fail late and far from the
+cause (`io_error` at import time).
+
+**One shared directory, the same path in every container.** Mount a single
+host directory into the server *and* your download client container:
+
+```yaml
+# compose.yml — server service
+    volumes:
+      - ${MEDIARR_DATA_DIR:?set MEDIARR_DATA_DIR in .env}:/data
+```
+
+Keep downloads and root folders inside it — e.g. a host directory
+`/srv/mediarr-data` holding `downloads/` and `media/`, mounted as `/data`
+in both containers. Root folders in Mediarr are then saved as the
+server-side paths the UI shows (`/data/media/tv`, …).
+
+**Why one shared mount:** the default import mode *hardlinks* each finished
+download into its root folder — instant, no extra disk use, and seeding
+continues from the original file. Hardlinks only work within a single
+filesystem: when the client and the server see the files at different
+mount points, the import falls back to copying (a cross-device `EXDEV`
+error), which is slow and briefly doubles the download's disk use. Sharing
+one directory avoids the fallback — and because both containers see
+identical paths, no path translation is involved. If your setup genuinely
+cannot share the directory (the client lives in someone else's stack, on a
+NAS, …), remote path mappings are planned (issue #336) but not shipped
+yet.
+
+**Ownership:** the server runs as the unprivileged `node` user (UID 1000).
+Create the host directory yourself and make it writable by that UID
+(`mkdir -p /srv/mediarr-data && chown -R 1000:1000 /srv/mediarr-data`) —
+Docker auto-creates a missing bind-mount source as a root-owned directory,
+which the server cannot write into. Run your download client with a
+matching UID, or make the directory group-writable by both.
+
+**To enable:** set `MEDIARR_DATA_DIR` in `.env`, then uncomment the
+`volumes` block marked *optional* in the `server` service of `compose.yml`.
+The container path (`/data` above) is a convention, not a requirement —
+whatever you choose must be identical in every container that touches
+these files.
 
 ## Reverse proxy and TLS
 
