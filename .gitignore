@@ -21,3 +21,6 @@ coverage/
 
 # Qwen Code local config (personal settings, worktrees)
 .qwen/
+
+# Claude Code local instructions (personal prompt file)
+CLAUDE.md
