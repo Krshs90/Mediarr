@@ -155,7 +155,7 @@ function runRouteSuite<Q, K extends QualityProfileEntityIdKey>(
     app.use((error: Error, _req: Request, res: ExpressResponse, _next: NextFunction) => {
       res.status(500).json({ error: 'internal_error' });
     });
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
     const { port } = server.address() as AddressInfo;
     servers.push(server);

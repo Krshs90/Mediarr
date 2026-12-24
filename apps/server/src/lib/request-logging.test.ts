@@ -21,7 +21,7 @@ async function startLoggingApp() {
   const app = express();
   app.use(createRequestLogging(pino({ level: 'info' }, sink)));
   app.get(`${API_PREFIX}/protected`, (_req, res) => res.json({ ok: true }));
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const { port } = server.address() as AddressInfo;
   return {

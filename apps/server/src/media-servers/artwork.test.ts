@@ -78,7 +78,7 @@ async function mount(
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: 'internal_error' });
   });
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const { port } = server.address() as AddressInfo;
   servers.push(server);
@@ -288,7 +288,7 @@ describe('GET /media-servers/items/:mediaItemId/artwork', () => {
     const service = createMediaItemArtworkService({ store, credentialKey: CREDENTIAL_KEY });
     const app = express();
     app.use('/api/v1/media-servers', mediaItemArtworkRoutes({ service }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
     const { port } = server.address() as AddressInfo;
     servers.push(server);
