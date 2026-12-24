@@ -21,6 +21,10 @@ const REASON_FAULT: Readonly<Record<DownloadImportReason, 'release' | 'local'>> 
   // release itself is gone, so another one is worth searching.
   torrent_gone: 'release',
   stale: 'release',
+  // The client refused the release at grab time (#284). Not an expiry
+  // verdict: a client that was just starting up refuses too, so the
+  // release gets another chance after the failed-grab cooldown.
+  add_rejected: 'release',
 };
 
 /**

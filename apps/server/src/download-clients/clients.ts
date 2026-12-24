@@ -83,8 +83,9 @@ export interface TorrentAddOutcome {
   id: string | null;
   /** Null until the client has fetched the torrent's metadata. */
   name: string | null;
-  /** True when the client already carried the torrent — best-effort: only
-   *  qBittorrent 5.2+ reports it, older clients silently no-op. */
+  /** True when the client already carried the torrent. qBittorrent 5.2+
+   *  reports it through a 409; pre-5.2 confirms a magnet add by listing
+   *  its torrents, and a refused URL add surfaces as an error (#284). */
   duplicate: boolean;
 }
 
@@ -101,8 +102,9 @@ export interface DownloadClient {
 
 /**
  * Download-client failure. `code` is a static reason code (unreachable,
- * timeout, unauthorized, invalid_torrent_file, unexpected_status_<n>,
- * unexpected_response, rpc_error) — never upstream text.
+ * timeout, unauthorized, invalid_torrent_file, add_rejected,
+ * unexpected_status_<n>, unexpected_response, rpc_error) — never
+ * upstream text.
  */
 export class DownloadClientRpcError extends Error {
   constructor(readonly code: string) {
