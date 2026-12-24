@@ -191,7 +191,9 @@ Scheduled work (idempotent schedulers, re-armed on every boot):
 | `tv.metadata-refresh` | every 24 hours — only when a TMDB key is configured |
 
 Everything else is on demand: admin triggers enqueue import/refresh/regrade
-jobs behind fixed dedupe ids (repeat clicks collapse into the running job),
+jobs behind fixed dedupe ids (repeat clicks collapse into the running job;
+for imports, which every `module.sync` also chains, a request that arrives
+mid-run queues one follow-up run instead),
 and editing, deleting, or reassigning a quality profile automatically
 enqueues the affected module's regrade job.
 

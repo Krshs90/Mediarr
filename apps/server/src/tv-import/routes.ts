@@ -1,28 +1,29 @@
 import { Router } from 'express';
 import { JOB_NAMES, type JobName } from '@mediarr/queue';
 import { SYNC_JOB_DTO } from '@mediarr/shared';
+import {
+  TV_IMPORT_DEDUPE_ID,
+  moduleImportJobOptions,
+  type ModuleImportJobOptions,
+} from '../import-jobs.js';
 
 /**
  * TV import trigger (issue #88). Same shape as the library-sync triggers:
  * admin-only mount, answers 202 with the job id that will run. The fixed
- * dedupe id collapses concurrent triggers into one job (BullMQ jobIds);
- * completed jobs are removed, freeing the id again.
+ * dedupe id (#289 — shared with the post-sync chain) collapses a trigger
+ * into an import that is still waiting; one that meets a running import
+ * queues a single follow-up run. Finished jobs are removed, freeing the id
+ * again.
  */
-const TV_IMPORT_JOB_ID = 'tv-import';
-
 export type TvImportEnqueue = (
   jobName: JobName,
   data: unknown,
-  opts?: { jobId?: string; removeOnComplete?: boolean; removeOnFail?: boolean },
+  opts: ModuleImportJobOptions,
 ) => Promise<string>;
 
 export function createTvImportTrigger(enqueueJob: TvImportEnqueue): () => Promise<string> {
   return () =>
-    enqueueJob(JOB_NAMES.tvImport, {}, {
-      jobId: TV_IMPORT_JOB_ID,
-      removeOnComplete: true,
-      removeOnFail: true,
-    });
+    enqueueJob(JOB_NAMES.tvImport, {}, moduleImportJobOptions(TV_IMPORT_DEDUPE_ID));
 }
 
 export interface TvImportRouteDeps {

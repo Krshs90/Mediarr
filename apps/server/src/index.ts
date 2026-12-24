@@ -77,6 +77,11 @@ import {
 } from './jobs/download-import.js';
 import type { DownloadImportDeps } from './download-import/pipeline.js';
 import { createImportLock } from './download-import/lock.js';
+import {
+  createModuleImportGuard,
+  enqueueModuleImports,
+  runModuleImport,
+} from './import-jobs.js';
 import { createDownloadImportStore } from './download-import/store.js';
 import { createDownloadImportSettingsStore } from './download-import/settings.js';
 import { createFsOps } from './download-import/fsops.js';
@@ -294,7 +299,12 @@ async function main(): Promise<void> {
     },
     fsOps: createFsOps(),
     enqueueModuleSync: async () => {
-      const job = await queue.add(JOB_NAMES.moduleSync, {});
+      // Ephemeral like every scheduled job (#289): finished post-place
+      // syncs must not pile up in Redis.
+      const job = await queue.add(JOB_NAMES.moduleSync, {}, {
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
       return String(job.id);
     },
     grabStore: downloadGrabStore,
@@ -332,6 +342,16 @@ async function main(): Promise<void> {
     indexerStore,
     profileStore: createQualityProfileStore(db, 'books'),
   };
+  // One attribution run per module at a time (#289). The queue's dedupe ids
+  // already keep a module's import jobs apart; these are the in-process
+  // guard — an overlapping run becomes one more pass of the running import
+  // instead of racing its find-then-create rows.
+  const moduleImportGuards = {
+    tv: createModuleImportGuard(),
+    movies: createModuleImportGuard(),
+    music: createModuleImportGuard(),
+    books: createModuleImportGuard(),
+  };
   const worker = createWorker(connection, {
     [JOB_NAMES.moduleSync]: async (job) => {
       const summary = await runLibrarySync(job.data, librarySyncDeps, logger);
@@ -339,19 +359,18 @@ async function main(): Promise<void> {
       // Library attribution chains after sync (#29): placed files reach the
       // module tables without a manual import trigger. The media server's
       // own scan cadence remains the pacing factor; a failed enqueue is
-      // logged, never fatal — the daily sweep is the backstop.
-      for (const jobName of [
-        JOB_NAMES.tvImport,
-        JOB_NAMES.movieImport,
-        JOB_NAMES.musicImport,
-        JOB_NAMES.booksImport,
-      ]) {
-        try {
-          await queue.add(jobName, {});
-        } catch {
-          logger.warn({ jobName }, 'Module import enqueue after sync failed');
-        }
-      }
+      // logged, never fatal — the daily sweep is the backstop. The
+      // module's dedupe id (#289 — the same one the manual trigger uses)
+      // collapses a chained import into a waiting one; if one is already
+      // running, which listed its items before this sync's rows existed, a
+      // single follow-up run is queued behind it.
+      await enqueueModuleImports(
+        async (jobName, data, opts) => {
+          const job = await queue.add(jobName, data, opts);
+          return String(job.id);
+        },
+        logger,
+      );
     },
     [JOB_NAMES.mediaServerHealth]: async () => {
       const sweep = await runMediaServerHealthCheck(mediaServerHealthService, logger);
@@ -378,13 +397,15 @@ async function main(): Promise<void> {
       logger.info(summary, 'TV wanted-episode search completed');
     },
     [JOB_NAMES.tvImport]: async () => {
-      // The opt-in is read per run (issue #98): a settings change applies
-      // to the next import without a restart.
-      const filenameSeriesAttribution = await filenameAttributionStore.getEnabled();
-      const summary = await runTvImport(createTvImportStore(db), {
-        filenameSeriesAttribution,
+      await runModuleImport(moduleImportGuards.tv, logger, 'TV', async () => {
+        // The opt-in is read per run (issue #98): a settings change applies
+        // to the next import without a restart.
+        const filenameSeriesAttribution = await filenameAttributionStore.getEnabled();
+        const summary = await runTvImport(createTvImportStore(db), {
+          filenameSeriesAttribution,
+        });
+        logger.info(summary, 'TV import completed');
       });
-      logger.info(summary, 'TV import completed');
     },
     [JOB_NAMES.movieWantedSearch]: async () => {
       const summary = await runMovieWantedSearch(movieWantedSearchDeps, logger);
@@ -399,16 +420,22 @@ async function main(): Promise<void> {
       logger.info(summary, 'Books wanted search completed');
     },
     [JOB_NAMES.movieImport]: async () => {
-      const summary = await runMovieImport(createMovieImportStore(db));
-      logger.info(summary, 'Movie import completed');
+      await runModuleImport(moduleImportGuards.movies, logger, 'Movie', async () => {
+        const summary = await runMovieImport(createMovieImportStore(db));
+        logger.info(summary, 'Movie import completed');
+      });
     },
     [JOB_NAMES.musicImport]: async () => {
-      const summary = await runMusicImport(createMusicImportStore(db));
-      logger.info(summary, 'Music import completed');
+      await runModuleImport(moduleImportGuards.music, logger, 'Music', async () => {
+        const summary = await runMusicImport(createMusicImportStore(db));
+        logger.info(summary, 'Music import completed');
+      });
     },
     [JOB_NAMES.booksImport]: async () => {
-      const summary = await runBooksImport(createBooksImportStore(db));
-      logger.info(summary, 'Books import completed');
+      await runModuleImport(moduleImportGuards.books, logger, 'Books', async () => {
+        const summary = await runBooksImport(createBooksImportStore(db));
+        logger.info(summary, 'Books import completed');
+      });
     },
     [JOB_NAMES.movieMetadataRefresh]: async () => {
       const result = await runMovieMetadataRefreshJob(createMovieRefreshStore(db), movieTmdbProvider);
@@ -584,7 +611,12 @@ async function main(): Promise<void> {
       error: (msg) => logger.error(msg),
     },
     enqueueJob: async (jobName, data) => {
-      const job = await queue.add(jobName, data);
+      // Ephemeral like every scheduled job (#289): no module reads job
+      // state back, and finished jobs must not pile up in Redis.
+      const job = await queue.add(jobName, data, {
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
       return String(job.id);
     },
     // Indexer search fan-out for modules (issue #78): the in-process

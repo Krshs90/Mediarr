@@ -34,7 +34,11 @@ describe('createMoviesImportTrigger', () => {
     expect(enqueueJob).toHaveBeenCalledWith(
       JOB_NAMES.movieImport,
       {},
-      { jobId: 'movie-import', removeOnComplete: true, removeOnFail: true },
+      {
+        deduplication: { id: 'movie-import', keepLastIfActive: true },
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
   });
 });

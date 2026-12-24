@@ -34,7 +34,11 @@ describe('createTvImportTrigger', () => {
     expect(enqueueJob).toHaveBeenCalledWith(
       JOB_NAMES.tvImport,
       {},
-      { jobId: 'tv-import', removeOnComplete: true, removeOnFail: true },
+      {
+        deduplication: { id: 'tv-import', keepLastIfActive: true },
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
   });
 });

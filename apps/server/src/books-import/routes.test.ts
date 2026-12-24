@@ -34,7 +34,11 @@ describe('createBooksImportTrigger', () => {
     expect(enqueueJob).toHaveBeenCalledWith(
       JOB_NAMES.booksImport,
       {},
-      { jobId: 'books-import', removeOnComplete: true, removeOnFail: true },
+      {
+        deduplication: { id: 'books-import', keepLastIfActive: true },
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
   });
 });
