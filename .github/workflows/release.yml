@@ -18,12 +18,7 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write
-  packages: write
-  # check-runs API read for the publish gate; OIDC token for keyless cosign.
-  actions: read
-  id-token: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -32,6 +27,7 @@ concurrency:
 jobs:
   context:
     runs-on: ubuntu-latest
+    permissions: {}
     outputs:
       repo_lc: ${{ steps.vars.outputs.repo_lc }}
       version: ${{ steps.vars.outputs.version }}
@@ -66,6 +62,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   gate:
+    permissions:
+      contents: read
+      actions: read
     # Issue #52: "publishing only ever runs after CI passes, on the exact
     # tested commit". ci.yml runs on every push to main, so the merge commit
     # a release tag points at carries its own check runs — verify they are
@@ -139,6 +138,9 @@ jobs:
           printf '%s\n' "$runs"
 
   build:
+    permissions:
+      contents: read
+      packages: write
     # One job per image × arch on native runners (issue #52): the arm64
     # jobs use GitHub's free arm64 runners for public repositories, so no
     # QEMU emulation is involved. Each job pushes an internal per-arch tag;
@@ -184,6 +186,10 @@ jobs:
 
   publish:
     needs: [context, gate, build]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -216,10 +222,6 @@ jobs:
           set -euo pipefail
           for image in server web; do
             args=(-t "ghcr.io/$REPO_LC-$image:$SUFFIX")
-            if [ "$PUBLISH" = "true" ]; then
-              # `latest` tracks the newest release; dry runs must not touch it.
-              args+=(-t "ghcr.io/$REPO_LC-$image:latest")
-            fi
             docker buildx imagetools create "${args[@]}" \
               "ghcr.io/$REPO_LC-$image:$SUFFIX-amd64" \
               "ghcr.io/$REPO_LC-$image:$SUFFIX-arm64"
@@ -266,6 +268,23 @@ jobs:
               --certificate-oidc-issuer "$issuer" \
               --certificate-identity-regexp "$identity"
             echo "::endgroup::"
+          done
+
+      - name: Move latest tag after signing stable releases
+        if: needs.context.outputs.publish == 'true'
+        env:
+          REPO_LC: ${{ needs.context.outputs.repo_lc }}
+          SUFFIX: ${{ needs.context.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          case "$SUFFIX" in
+            *-*)
+              echo "Skipping :latest for pre-release tag $SUFFIX"
+              exit 0
+              ;;
+          esac
+          for image in server web; do
+            docker buildx imagetools create               -t "ghcr.io/$REPO_LC-$image:latest"               "ghcr.io/$REPO_LC-$image:$SUFFIX"
           done
 
       - name: Create GitHub Release
