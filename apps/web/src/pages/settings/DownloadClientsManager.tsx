@@ -3,7 +3,7 @@
 // Mirrors the IndexersManager/MediaServersManager pattern: list with health,
 // per-row Test/Edit/Delete, and a form with an unsaved-config probe.
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import {
   ROOT_FOLDER_MODULE,
@@ -43,6 +43,10 @@ export function DownloadClientsManager() {
   const unhealthy = (clients.data ?? []).filter(
     (client) => client.health !== null && !client.health.ok,
   );
+
+  // Switching rows remounts the form, which would drop the pending save's
+  // error and list refetch — so Edit waits for the save to settle.
+  const savePending = useIsMutating({ mutationKey: ['save-download-client'] }) > 0;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteDownloadClient(id),
@@ -152,6 +156,7 @@ export function DownloadClientsManager() {
                 <button
                   type="button"
                   className={secondaryButtonClass}
+                  disabled={savePending}
                   onClick={() => {
                     setActionError(null);
                     setShowForm(false);
@@ -189,7 +194,14 @@ export function DownloadClientsManager() {
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
-        <ClientForm initial={editing} onSaved={closeForm} onCancel={closeForm} />
+        // Keyed by the edited row: the form seeds its state from `initial`
+        // once, so switching Edit targets must remount it (#279).
+        <ClientForm
+          key={editing?.id ?? 'new'}
+          initial={editing}
+          onSaved={closeForm}
+          onCancel={closeForm}
+        />
       ) : (
         <button
           type="button"
@@ -243,6 +255,7 @@ function ClientForm({
   const [testResult, setTestResult] = useState<DownloadClientTestResult | null>(null);
 
   const saveMutation = useMutation({
+    mutationKey: ['save-download-client'],
     mutationFn: (body: DownloadClientRequest) =>
       initial ? api.updateDownloadClient(initial.id, body) : api.createDownloadClient(body),
   });
