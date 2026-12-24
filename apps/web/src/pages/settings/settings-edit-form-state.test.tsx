@@ -266,7 +266,9 @@ describe('settings manager edit forms (#279)', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
     // Beta's limits replace Alpha's: empty ratio field, 300 minutes.
     expect(screen.getByLabelText('Seed ratio limit')).toHaveValue(null);
-    expect(screen.getByLabelText('Seeding-time limit (minutes)')).toHaveValue(300);
+    // Named for what it limits: idle time, not total seeding time (#284).
+    expect(screen.getByLabelText('Idle-seeding limit (minutes)')).toHaveValue(300);
+    expect(screen.getByText('Seed limits: 300 min idle')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(

@@ -9,6 +9,7 @@ import type {
   TorrentAddRequest,
   TvGrabRequest,
 } from '@mediarr/shared';
+import { DownloadClientError } from '../download-clients/service.js';
 import type { RootFolderRow } from '../root-folders/store.js';
 import type { DownloadGrabNewRow, DownloadGrabStore, GrabVerdict } from './store.js';
 import type { GrabModule } from './service.js';
@@ -178,6 +179,7 @@ interface ServiceHarnessOptions {
   moduleId?: GrabModule;
   clients?: DownloadClientDto[];
   addResult?: { id: string | null; name: string | null; duplicate: boolean };
+  addError?: Error;
   defaults?: Partial<DownloadAcquisitionDefaults>;
   rootFolders?: RootFolderRow[];
   scopeExists?: boolean;
@@ -203,6 +205,9 @@ function createHarness(options: ServiceHarnessOptions = {}) {
       },
       async addTorrent(clientId, request) {
         addCalls.push({ clientId, request });
+        if (options.addError) {
+          throw options.addError;
+        }
         return (
           options.addResult ?? { id: `added-${HASH}`, name: 'Release', duplicate: false }
         );
@@ -405,6 +410,34 @@ describe('createGrabService — grab', () => {
     const result = await service.grab(grabRequest());
     expect(grabStore.inserts).toHaveLength(1);
     expect(result.torrentId).toBe(`added-${HASH}`);
+  });
+
+  it('records a refused release as a failed grab, and still reports the refusal (#284)', async () => {
+    const refusal = new DownloadClientError(502, 'add_rejected');
+    const { service, grabStore } = createHarness({ addError: refusal });
+    await expect(
+      service.grab(grabRequest({ guid: 'guid-1' }), { episodeIds: ['ep-1'] }),
+    ).rejects.toBe(refusal);
+    expect(grabStore.inserts).toHaveLength(1);
+    expect(grabStore.inserts[0]).toMatchObject({
+      row: {
+        seriesId: SERIES_ID,
+        guid: 'guid-1',
+        clientId: 'c1',
+        torrentId: null,
+        status: 'failed',
+        reason: 'add_rejected',
+      },
+      episodeIds: ['ep-1'],
+    });
+  });
+
+  it('records nothing when the client itself failed', async () => {
+    // Not the release's fault: the next sweep should try it again.
+    const outage = new DownloadClientError(502, 'unreachable');
+    const { service, grabStore } = createHarness({ addError: outage });
+    await expect(service.grab(grabRequest())).rejects.toBe(outage);
+    expect(grabStore.inserts).toHaveLength(0);
   });
 });
 

@@ -29,6 +29,9 @@
  *   invalid file) and a JSON body. The client parses no torrent identity
  *   from any of them, so the add outcome's id comes from a magnet's info
  *   hash when there is one.
+ * - The add-time idle-seeding limit exists from 4.6. Older daemons only
+ *   know the total seeding time, so the limit goes out as that instead —
+ *   dropping it would leave their torrents seeding without any limit.
  *
  * The service builds one client per operation, so an authenticated
  * operation costs a login round trip on top of the operation itself —
@@ -54,8 +57,10 @@ import {
 const API_PREFIX = 'api/v2';
 const ADD_BOUNDARY = 'mediarr-qbittorrent-add';
 
-/** A well-formed magnet's info hash — the id qBittorrent files it under. */
-const BTIH_HEX = /xt=urn:btih:([0-9a-fA-F]{40})/;
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+
+/** The Web API version of 4.6.0 — the first to read `inactiveSeedingTimeLimit`. */
+const IDLE_LIMIT_API_VERSION = [2, 9, 2] as const;
 
 /**
  * qBittorrent's string states onto the normalized set. Active transfer
@@ -142,17 +147,64 @@ function toFile(value: unknown): DownloadClientFile | null {
   };
 }
 
+/** A base32 v1 info hash (32 characters, 160 bits) as 40 hex digits. */
+function base32ToHex(value: string): string {
+  let bits = '';
+  for (const char of value) {
+    bits += BASE32_ALPHABET.indexOf(char).toString(2).padStart(5, '0');
+  }
+  return (bits.match(/.{4}/g) ?? []).map((nibble) => parseInt(nibble, 2).toString(16)).join('');
+}
+
 /**
- * Parses the info hash out of a magnet URI. The add endpoint returns no
- * identity, but a well-formed magnet's hash is already known to us;
- * base32 btih links and .torrent URLs yield null.
+ * The info hashes a magnet URI names, as the ids qBittorrent lists
+ * torrents under: v1 (hex or base32) first, then v2, which it truncates
+ * to 40 digits. The add endpoint returns no identity, but a well-formed
+ * magnet's hash is already known to us. Empty for .torrent URLs and for
+ * magnets no daemon could parse either.
  */
-function magnetInfoHash(link: string): string | null {
-  const match = BTIH_HEX.exec(link);
-  if (!match || !match[1]) {
+function magnetInfoHashes(link: string): string[] {
+  if (!/^magnet:/i.test(link)) {
+    return [];
+  }
+  const v1: string[] = [];
+  const v2: string[] = [];
+  for (const [key, value] of new URLSearchParams(link.slice(link.indexOf('?') + 1))) {
+    // A magnet naming several hashes may number them: xt.1, xt.2.
+    const name = key.toLowerCase();
+    if (name !== 'xt' && !name.startsWith('xt.')) {
+      continue;
+    }
+    const topic = value.toLowerCase();
+    const hex = /^urn:btih:([0-9a-f]{40})$/.exec(topic)?.[1];
+    const base32 = /^urn:btih:([a-z2-7]{32})$/.exec(topic)?.[1];
+    // 1220 is the multihash prefix: SHA-256, 32 bytes.
+    const sha256 = /^urn:btmh:1220([0-9a-f]{64})$/.exec(topic)?.[1];
+    if (hex !== undefined) {
+      v1.push(hex);
+    } else if (base32 !== undefined) {
+      v1.push(base32ToHex(base32));
+    } else if (sha256 !== undefined) {
+      v2.push(sha256.slice(0, 40));
+    }
+  }
+  return [...v1, ...v2];
+}
+
+/** Whether a dotted version is at least `minimum`; null when it is not a version. */
+function isVersionAtLeast(version: string, minimum: readonly number[]): boolean | null {
+  const segments = version.split('.');
+  if (!segments.every((segment) => /^\d+$/.test(segment))) {
     return null;
   }
-  return match[1].toLowerCase();
+  const parts = segments.map(Number);
+  for (const [index, wanted] of minimum.entries()) {
+    const part = parts.at(index) ?? 0;
+    if (part !== wanted) {
+      return part > wanted;
+    }
+  }
+  return true;
 }
 
 /**
@@ -339,6 +391,24 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
     return torrents;
   }
 
+  /**
+   * The add field that carries the seed-time limit. The version is asked
+   * for only when there is a limit to send, and a daemon that won't name
+   * one is taken for a current one: the limit is best-effort and never
+   * fails the add.
+   */
+  async function seedTimeLimitField(): Promise<string> {
+    let version = '';
+    try {
+      version = (await (await api('app/webapiVersion')).text()).trim();
+    } catch {
+      // Whatever is wrong with the daemon, the add itself reports it.
+    }
+    return isVersionAtLeast(version, IDLE_LIMIT_API_VERSION) === false
+      ? 'seedingTimeLimit'
+      : 'inactiveSeedingTimeLimit';
+  }
+
   return {
     async probe() {
       try {
@@ -373,9 +443,8 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
       if (spec.seedLimitMinutes !== undefined) {
         // The idle-seeding limit is `inactiveSeedingTimeLimit`, in
         // minutes — `seedingTimeLimit` caps the TOTAL seeding time
-        // (#284). Older daemons ignore unknown multipart fields, the
-        // best-effort posture covering them.
-        fields.push(['inactiveSeedingTimeLimit', String(spec.seedLimitMinutes)]);
+        // (#284), and is all a daemon before 4.6 has to offer.
+        fields.push([await seedTimeLimitField(), String(spec.seedLimitMinutes)]);
       }
       const headers: Record<string, string> = {
         Origin: origin,
@@ -391,8 +460,10 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
       });
       // 5.2+ reports the outcome through the status code and a JSON
       // body; older versions answer 200 with an "Ok."/"Fails." body.
+      const hashes = magnetInfoHashes(spec.link);
+      const id = hashes[0] ?? null;
       if (res.status === 409) {
-        return { id: magnetInfoHash(spec.link), name: null, duplicate: true };
+        return { id, name: null, duplicate: true };
       }
       if (res.status === 415) {
         throw new DownloadClientRpcError('invalid_torrent_file');
@@ -403,19 +474,27 @@ export function createQbittorrentClient(options: DownloadClientOptions): Downloa
       if (res.status !== 200 && res.status !== 202) {
         throw new DownloadClientRpcError(`unexpected_status_${res.status}`);
       }
-      const id = magnetInfoHash(spec.link);
       if (res.status === 200) {
         // A pre-5.2 daemon answers a refused add — or one it already
         // carried — with 200 and "Fails." (#284); the 5.2+ JSON body
-        // never reads as a verdict.
-        const verdict = (await res.text()).trim().toLowerCase();
+        // never reads as a verdict. Nor does a body that breaks off: the
+        // daemon answered 200, and failing the add here would leave a
+        // downloading torrent without its grab record.
+        let verdict = '';
+        try {
+          verdict = (await res.text()).trim().toLowerCase();
+        } catch {
+          // Taken as accepted.
+        }
         if (verdict === 'fails.' || verdict === 'fails') {
           if (id !== null) {
             // A magnet's hash is known: the listing says whether the
             // daemon carried it already or refused the add. Hybrid
             // torrents list under the v2 hash, so v1 matches too.
             const carried = (await listAll()).some(
-              (torrent) => torrent.id === id || torrent.infoHashV1 === id,
+              (torrent) =>
+                hashes.includes(torrent.id) ||
+                (torrent.infoHashV1 !== undefined && hashes.includes(torrent.infoHashV1)),
             );
             if (carried) {
               return { id, name: null, duplicate: true };

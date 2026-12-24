@@ -203,7 +203,11 @@ describe('qBittorrent add', () => {
   });
 
   it('carries the seed limits as ratioLimit and inactiveSeedingTimeLimit fields (#29)', async () => {
-    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200)]);
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200, { text: '2.9.2' }),
+      response(200),
+    ]);
     await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
       link: MAGNET,
       seedRatioLimit: 2.5,
@@ -213,10 +217,43 @@ describe('qBittorrent add', () => {
     // Mediarr's stored unit. The idle-seeding limit is
     // `inactiveSeedingTimeLimit`; `seedingTimeLimit` would cap the
     // TOTAL seeding time (#284).
-    const body = calls[1]!.body ?? '';
+    expect(calls[1]!.url).toBe(`${BASE}/api/v2/app/webapiVersion`);
+    const body = calls[2]!.body ?? '';
     expect(body).toContain('name="ratioLimit"\r\n\r\n2.5\r\n');
     expect(body).toContain('name="inactiveSeedingTimeLimit"\r\n\r\n300\r\n');
     expect(body).not.toContain('name="seedingTimeLimit"');
+  });
+
+  it('caps the total seeding time before 4.6, which has no idle limit (#284)', async () => {
+    // 4.5.5 speaks 2.8.19 and ignores the idle field it doesn't know.
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200, { text: '2.8.19' }),
+      response(200, { text: 'Ok.' }),
+    ]);
+    await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+      seedLimitMinutes: 300,
+    });
+    const body = calls[2]!.body ?? '';
+    expect(body).toContain('name="seedingTimeLimit"\r\n\r\n300\r\n');
+    expect(body).not.toContain('name="inactiveSeedingTimeLimit"');
+  });
+
+  it('sends the idle limit to newer daemons and to ones that name no version (#284)', async () => {
+    for (const version of [
+      response(200, { text: '2.11.2' }),
+      response(200, { text: '3.0' }),
+      response(200, { text: '<html>' }),
+      response(404),
+    ]) {
+      const { fetchImpl, calls } = scriptedFetch([loginOk(), version, response(200)]);
+      await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+        link: MAGNET,
+        seedLimitMinutes: 300,
+      });
+      expect(calls[2]!.body).toContain('name="inactiveSeedingTimeLimit"\r\n\r\n300\r\n');
+    }
   });
 
   it('omits the seed-limit fields when no limits are set', async () => {
@@ -295,6 +332,60 @@ describe('qBittorrent add', () => {
         createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({ link: MAGNET }),
       ),
     ).toBe('add_rejected');
+  });
+
+  it('recognizes a carried torrent by a base32 or v2-only magnet (#284)', async () => {
+    // The base32 form of HASH.
+    const base32 = 'AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH';
+    const v2 = 'ab'.repeat(32);
+    for (const [xt, id] of [
+      [`urn:btih:${base32}`, HASH],
+      [`urn:btih:${base32.toLowerCase()}`, HASH],
+      // qBittorrent files a v2 torrent under the truncated hash.
+      [`urn:btmh:1220${v2}`, v2.slice(0, 40)],
+    ] as const) {
+      const { fetchImpl } = scriptedFetch([
+        loginOk(),
+        response(200, { text: 'Fails.' }),
+        response(200, {
+          json: [{ hash: id, name: 'Release', state: 'stalledUP', progress: 1 }],
+        }),
+      ]);
+      const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+        link: `magnet:?dn=Release&xt=${xt}`,
+      });
+      expect(outcome, xt).toEqual({ id, name: null, duplicate: true });
+    }
+  });
+
+  it('matches a hybrid magnet by either of its hashes (#284)', async () => {
+    const v2 = 'cd'.repeat(32);
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, { text: 'Fails.' }),
+      // A daemon that lists no infohash_v1: only the v2 hash can match.
+      response(200, {
+        json: [{ hash: v2.slice(0, 40), name: 'Hybrid', state: 'stalledUP', progress: 1 }],
+      }),
+    ]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: `magnet:?xt.1=urn:btmh:1220${v2}&xt.2=urn:btih:${HASH}`,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: true });
+  });
+
+  it('takes a 200 whose body breaks off as accepted (#284)', async () => {
+    const broken: FetchResponse = {
+      ...response(200),
+      text: async () => {
+        throw new TypeError('terminated');
+      },
+    };
+    const { fetchImpl } = scriptedFetch([loginOk(), broken]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: false });
   });
 
   it('throws add_rejected for a refused URL add, which carries no hash to verify (#284)', async () => {

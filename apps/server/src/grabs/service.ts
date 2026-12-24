@@ -4,13 +4,15 @@ import type {
   MusicGrabRequest,
   RootFolderModule,
   TorrentAddRequest,
+  TorrentAddResult,
   TvGrabRequest,
 } from '@mediarr/shared';
-import type { DownloadClientService } from '../download-clients/service.js';
+import { DownloadClientError, type DownloadClientService } from '../download-clients/service.js';
 import type { DownloadDefaultsStore } from '../download-clients/settings.js';
 import type { RootFolderStore } from '../root-folders/store.js';
 import type {
   DownloadGrabNewRow,
+  DownloadGrabRow,
   DownloadGrabRowWithClient,
   DownloadGrabStore,
 } from './store.js';
@@ -231,30 +233,47 @@ export function createGrabService(deps: GrabServiceDeps): GrabService {
         addRequest.seedLimitMinutes = client.seedLimitMinutes;
       }
 
+      const record = (
+        verdict: Pick<DownloadGrabNewRow, 'torrentId' | 'status' | 'reason'>,
+      ): Promise<DownloadGrabRow> =>
+        deps.grabStore.insert(
+          {
+            moduleId: deps.moduleId,
+            ...insertScopeFields(deps.moduleId, scopeId),
+            title: request.title,
+            downloadUrl: request.downloadUrl,
+            guid: request.guid ?? null,
+            size: request.size ?? null,
+            seeders: request.seeders ?? null,
+            category: request.category ?? null,
+            clientId: client.id,
+            ...verdict,
+            rootFolderId,
+          },
+          options?.episodeIds ?? [],
+        );
+
       // A duplicate add means the content is already in the client under
       // our category — the grab still records, and the import sweep stamps
       // it like any other torrent.
-      const added = await deps.clientService.addTorrent(client.id, addRequest);
-      const torrentId = added.id ?? torrentIdFromMagnet(request.downloadUrl);
-
-      const row = await deps.grabStore.insert(
-        {
-          moduleId: deps.moduleId,
-          ...insertScopeFields(deps.moduleId, scopeId),
-          title: request.title,
-          downloadUrl: request.downloadUrl,
-          guid: request.guid ?? null,
-          size: request.size ?? null,
-          seeders: request.seeders ?? null,
-          category: request.category ?? null,
-          clientId: client.id,
-          torrentId,
-          status: 'sent',
-          reason: null,
-          rootFolderId,
-        },
-        options?.episodeIds ?? [],
-      );
+      let added: TorrentAddResult;
+      try {
+        added = await deps.clientService.addTorrent(client.id, addRequest);
+      } catch (error) {
+        if (error instanceof DownloadClientError && error.code === 'add_rejected') {
+          // The client is fine, the release is not (#284). On record, its
+          // guid stays out of auto-search for the failed-grab cooldown, so
+          // the next sweep tries another release instead of this one
+          // again. No torrent id: the client never carried it.
+          await record({ torrentId: null, status: 'failed', reason: 'add_rejected' });
+        }
+        throw error;
+      }
+      const row = await record({
+        torrentId: added.id ?? torrentIdFromMagnet(request.downloadUrl),
+        status: 'sent',
+        reason: null,
+      });
       return { ...row, clientName: client.name };
     },
 

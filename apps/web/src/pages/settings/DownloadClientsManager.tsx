@@ -106,7 +106,7 @@ export function DownloadClientsManager() {
                     {[
                       client.seedRatioLimit !== null ? `ratio ${client.seedRatioLimit}` : null,
                       client.seedLimitMinutes !== null
-                        ? `${client.seedLimitMinutes} min`
+                        ? `${client.seedLimitMinutes} min idle`
                         : null,
                     ]
                       .filter((part) => part !== null)
@@ -291,7 +291,7 @@ function ClientForm({
     if (minutes !== '') {
       const parsed = Number(minutes);
       if (!Number.isInteger(parsed) || parsed <= 0) {
-        return { ok: false, error: 'The seeding-time limit must be a whole number of minutes greater than 0.' };
+        return { ok: false, error: 'The idle-seeding limit must be a whole number of minutes greater than 0.' };
       }
       request.seedLimitMinutes = parsed;
     } else if (initial !== null) {
@@ -436,7 +436,7 @@ function ClientForm({
         </div>
         <div>
           <label htmlFor="download-client-seed-minutes" className={labelClass}>
-            Seeding-time limit (minutes)
+            Idle-seeding limit (minutes)
           </label>
           <input
             id="download-client-seed-minutes"
@@ -452,6 +452,8 @@ function ClientForm({
       </div>
       <p className="text-xs text-zinc-500">
         Optional seeding limits for torrents grabbed to this client — leave empty for no limit.
+        The idle limit stops a torrent once nobody has downloaded from it for that long; qBittorrent
+        before 4.6 counts its total seeding time instead.
       </p>
 
       {testResult && (

@@ -9,7 +9,13 @@ describe('LOCAL_FAILURE_REASONS', () => {
     );
     // #281's expiry verdicts search again: the download died or never
     // finished — the item is still wanted.
-    expect(searchesAgain).toEqual(['no_files', 'unparseable', 'torrent_gone', 'stale']);
+    expect(searchesAgain).toEqual([
+      'no_files',
+      'unparseable',
+      'torrent_gone',
+      'stale',
+      'add_rejected',
+    ]);
   });
 });
 

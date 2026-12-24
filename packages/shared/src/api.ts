@@ -1355,7 +1355,11 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
    * follow-up, qBittorrent through add-endpoint fields).
    */
   seedRatioLimit: z.number().nullable(),
-  /** Maximum idle-seeding time in minutes (#33); null = no limit. */
+  /**
+   * Maximum idle-seeding time in minutes (#33); null = no limit.
+   * qBittorrent before 4.6 has no idle limit and applies it to the total
+   * seeding time.
+   */
   seedLimitMinutes: z.number().nullable(),
 });
 export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
@@ -1547,6 +1551,9 @@ export const DOWNLOAD_IMPORT_REASON = z.enum([
   // sweeps look for another release.
   'torrent_gone',
   'stale',
+  // Grab-time verdict (#284): the download client refused the release, so
+  // there was never a torrent to import. A release fault as well.
+  'add_rejected',
 ]);
 export type DownloadImportReason = z.infer<typeof DOWNLOAD_IMPORT_REASON>;
 
