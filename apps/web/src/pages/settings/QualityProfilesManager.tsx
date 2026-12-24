@@ -5,7 +5,7 @@
 // including the seeded default's delete protection — is unchanged from the
 // originals.
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ProfileFields, QualityProfilesConfig } from './module-config';
 import { inputClass, labelClass, secondaryButtonClass } from './helpers';
 
@@ -19,6 +19,10 @@ export function QualityProfilesManager<
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<TProfile | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Switching rows remounts the form, which would drop the pending save's
+  // error and list refetch — so Edit waits for the save to settle.
+  const savePending = useIsMutating({ mutationKey: ['save', ...config.queryKey] }) > 0;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => config.remove(id),
@@ -60,6 +64,7 @@ export function QualityProfilesManager<
                 <button
                   type="button"
                   className={secondaryButtonClass}
+                  disabled={savePending}
                   onClick={() => {
                     setActionError(null);
                     setShowForm(false);
@@ -151,6 +156,7 @@ function QualityProfileForm<
   const [error, setError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
+    mutationKey: ['save', ...config.queryKey],
     mutationFn: (body: TRequest) =>
       initial ? config.update(initial.id, body) : config.create(body),
   });

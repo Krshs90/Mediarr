@@ -2,7 +2,7 @@
 // verbatim from the old monolithic Settings.tsx into the Infrastructure
 // tab (issue #206).
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type {
   IndexerDefinitionDto,
@@ -47,6 +47,10 @@ export function IndexersManager() {
   const unhealthy = (indexers.data ?? []).filter(
     (indexer) => indexer.enabled && indexer.health !== null && !indexer.health.ok,
   );
+
+  // Switching rows remounts the form, which would drop the pending save's
+  // error and list refetch — so Edit waits for the save to settle.
+  const savePending = useIsMutating({ mutationKey: ['save-indexer'] }) > 0;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteIndexer(id),
@@ -162,6 +166,7 @@ export function IndexersManager() {
                 <button
                   type="button"
                   className={secondaryButtonClass}
+                  disabled={savePending}
                   onClick={() => {
                     setActionError(null);
                     setShowForm(false);
@@ -259,6 +264,7 @@ function IndexerForm({
       : 'https://indexers.example.org/api';
 
   const saveMutation = useMutation({
+    mutationKey: ['save-indexer'],
     mutationFn: (body: IndexerRequest) =>
       initial ? api.updateIndexer(initial.id, body) : api.createIndexer(body),
   });

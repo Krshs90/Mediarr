@@ -6,7 +6,7 @@
 // managers the audit flagged: media servers, indexers, download clients, root
 // folders and quality profiles.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -330,5 +330,75 @@ describe('settings manager edit forms (#279)', () => {
       qualities: [{ resolution: '2160p', source: 'web' }],
       upgradeAllowed: false,
     });
+  });
+
+  // A remount drops the callbacks passed to mutate(), so switching rows while
+  // a save is in flight would lose its error and its list refetch.
+  it.each([
+    {
+      name: 'media servers',
+      manager: <MediaServersManager />,
+      arrange: (save: Promise<never>) => {
+        vi.mocked(api.mediaServers).mockResolvedValue([SERVER_A, SERVER_B]);
+        vi.mocked(api.updateMediaServer).mockReturnValue(save);
+      },
+    },
+    {
+      name: 'indexers',
+      manager: <IndexersManager />,
+      arrange: (save: Promise<never>) => {
+        vi.mocked(api.indexers).mockResolvedValue([INDEXER_A, INDEXER_B]);
+        vi.mocked(api.indexerDefinitions).mockResolvedValue([]);
+        vi.mocked(api.updateIndexer).mockReturnValue(save);
+      },
+    },
+    {
+      name: 'download clients',
+      manager: <DownloadClientsManager />,
+      arrange: (save: Promise<never>) => {
+        vi.mocked(api.downloadClients).mockResolvedValue([CLIENT_A, CLIENT_B]);
+        vi.mocked(api.downloadClientDefaults).mockResolvedValue(DEFAULTS);
+        vi.mocked(api.updateDownloadClient).mockReturnValue(save);
+      },
+    },
+    {
+      name: 'root folders',
+      manager: <RootFoldersManager />,
+      arrange: (save: Promise<never>) => {
+        vi.mocked(api.rootFolders).mockResolvedValue([FOLDER_A, FOLDER_B]);
+        vi.mocked(api.libraries).mockResolvedValue([]);
+        vi.mocked(api.updateRootFolder).mockReturnValue(save);
+      },
+    },
+    {
+      name: 'quality profiles',
+      manager: <QualityProfilesManager config={TV_QUALITY_PROFILES} />,
+      arrange: (save: Promise<never>) => {
+        vi.mocked(api.qualityProfiles).mockResolvedValue([PROFILE_A, PROFILE_B]);
+        vi.mocked(api.updateQualityProfile).mockReturnValue(save);
+      },
+    },
+  ])('keeps a failed in-flight save visible for $name', async ({ manager, arrange }) => {
+    const user = userEvent.setup();
+    let failSave: (error: Error) => void = () => {};
+    arrange(
+      new Promise<never>((_resolve, reject) => {
+        failSave = reject;
+      }),
+    );
+    renderManager(manager);
+
+    await clickRowEdit(user, 0);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());
+    // The attempted switch must not unmount the form that owns the save.
+    await clickRowEdit(user, 1);
+
+    failSave(new Error('save failed'));
+    expect(await screen.findByText('Something went wrong.')).toBeInTheDocument();
+    // Settled: switching rows works again.
+    for (const button of screen.getAllByRole('button', { name: 'Edit' })) {
+      expect(button).toBeEnabled();
+    }
   });
 });

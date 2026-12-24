@@ -1,7 +1,7 @@
 // Root-folder mapping (M2 issue #22) — moved verbatim from the old
 // monolithic Settings.tsx into the Infrastructure tab (issue #206).
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { ROOT_FOLDER_MODULE } from '@mediarr/shared';
 import type { RootFolderDto, RootFolderModule, RootFolderRequest } from '@mediarr/shared';
@@ -22,6 +22,10 @@ export function RootFoldersManager() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<RootFolderDto | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Switching rows remounts the form, which would drop the pending save's
+  // error and list refetch — so Edit waits for the save to settle.
+  const savePending = useIsMutating({ mutationKey: ['save-root-folder'] }) > 0;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteRootFolder(id),
@@ -110,6 +114,7 @@ export function RootFoldersManager() {
                         <button
                           type="button"
                           className={secondaryButtonClass}
+                          disabled={savePending}
                           onClick={() => {
                             setActionError(null);
                             setShowForm(false);
@@ -185,6 +190,7 @@ function RootFolderForm({
   const [error, setError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
+    mutationKey: ['save-root-folder'],
     mutationFn: (body: RootFolderRequest) =>
       initial ? api.updateRootFolder(initial.id, body) : api.createRootFolder(body),
   });
