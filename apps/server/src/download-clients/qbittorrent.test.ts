@@ -196,22 +196,27 @@ describe('qBittorrent add', () => {
     expect(body).toContain(`name="urls"\r\n\r\n${MAGNET}\r\n`);
     expect(body).toContain('name="savepath"\r\n\r\n/downloads/tv\r\n');
     expect(body).toContain('name="category"\r\n\r\ntv\r\n');
+    // 4.x reads `paused`, 5.x `stopped` — both go out (#284).
+    expect(body).toContain('name="paused"\r\n\r\ntrue\r\n');
     expect(body).toContain('name="stopped"\r\n\r\ntrue\r\n');
     expect(body.endsWith(`--${boundary}--\r\n`)).toBe(true);
   });
 
-  it('carries the seed limits as ratioLimit and seedingTimeLimit fields (#29)', async () => {
+  it('carries the seed limits as ratioLimit and inactiveSeedingTimeLimit fields (#29)', async () => {
     const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200)]);
     await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
       link: MAGNET,
       seedRatioLimit: 2.5,
       seedLimitMinutes: 300,
     });
-    // The add endpoint takes both fields directly (API 2.8.1+); the
-    // idle-seeding limit is in minutes — Mediarr's stored unit.
+    // The add endpoint takes both fields directly, in minutes —
+    // Mediarr's stored unit. The idle-seeding limit is
+    // `inactiveSeedingTimeLimit`; `seedingTimeLimit` would cap the
+    // TOTAL seeding time (#284).
     const body = calls[1]!.body ?? '';
     expect(body).toContain('name="ratioLimit"\r\n\r\n2.5\r\n');
-    expect(body).toContain('name="seedingTimeLimit"\r\n\r\n300\r\n');
+    expect(body).toContain('name="inactiveSeedingTimeLimit"\r\n\r\n300\r\n');
+    expect(body).not.toContain('name="seedingTimeLimit"');
   });
 
   it('omits the seed-limit fields when no limits are set', async () => {
@@ -219,7 +224,7 @@ describe('qBittorrent add', () => {
     await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({ link: MAGNET });
     const body = calls[1]!.body ?? '';
     expect(body).not.toContain('name="ratioLimit"');
-    expect(body).not.toContain('name="seedingTimeLimit"');
+    expect(body).not.toContain('name="inactiveSeedingTimeLimit"');
   });
 
   it('omits optional fields and reports duplicates on 409', async () => {
@@ -232,6 +237,7 @@ describe('qBittorrent add', () => {
     expect(body).toContain('name="urls"');
     expect(body).not.toContain('name="savepath"');
     expect(body).not.toContain('name="category"');
+    expect(body).not.toContain('name="paused"');
     expect(body).not.toContain('name="stopped"');
   });
 
@@ -252,6 +258,68 @@ describe('qBittorrent add', () => {
         }),
       ),
     ).toBe('invalid_torrent_file');
+  });
+
+  it('reads a pre-5.2 "Fails." add as a duplicate when the magnet is carried (#284)', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(200, { text: 'Fails.' }),
+      response(200, {
+        json: [
+          // Hybrid torrents list under the v2 hash; the magnet names v1.
+          {
+            hash: OTHER_HASH,
+            infohash_v1: HASH,
+            name: 'Hybrid.Release',
+            state: 'downloading',
+            progress: 0.4,
+          },
+        ],
+      }),
+    ]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: true });
+    expect(calls[2]!.url).toBe(`${BASE}/api/v2/torrents/info`);
+  });
+
+  it('throws add_rejected when a pre-5.2 "Fails." add carried nothing (#284)', async () => {
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, { text: 'Fails.' }),
+      response(200, { json: [] }),
+    ]);
+    expect(
+      await rpcCode(
+        createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({ link: MAGNET }),
+      ),
+    ).toBe('add_rejected');
+  });
+
+  it('throws add_rejected for a refused URL add, which carries no hash to verify (#284)', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(200, { text: 'Fails.' })]);
+    expect(
+      await rpcCode(
+        createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+          link: 'http://indexer.example.org/file.torrent',
+        }),
+      ),
+    ).toBe('add_rejected');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('treats the 5.2+ JSON add body as success, not a verdict (#284)', async () => {
+    const { fetchImpl } = scriptedFetch([
+      loginOk(),
+      response(200, {
+        text: `{"success_count":1,"pending_count":0,"failure_count":0,"added_torrent_ids":["${HASH}"]}`,
+      }),
+    ]);
+    const outcome = await createQbittorrentClient(options(fetchImpl, AUTHED)).addTorrent({
+      link: MAGNET,
+    });
+    expect(outcome).toEqual({ id: HASH, name: null, duplicate: false });
   });
 });
 
@@ -359,6 +427,7 @@ describe('mapQbittorrentState', () => {
   it('maps every documented state onto the normalized set', () => {
     expect(mapQbittorrentState('downloading')).toBe('downloading');
     expect(mapQbittorrentState('metaDL')).toBe('downloading');
+    expect(mapQbittorrentState('forcedMetaDL')).toBe('downloading');
     expect(mapQbittorrentState('forcedDL')).toBe('downloading');
     expect(mapQbittorrentState('stalledDL')).toBe('downloading');
     expect(mapQbittorrentState('allocating')).toBe('downloading');
@@ -367,6 +436,9 @@ describe('mapQbittorrentState', () => {
     expect(mapQbittorrentState('stalledUP')).toBe('seeding');
     expect(mapQbittorrentState('pausedUP')).toBe('paused');
     expect(mapQbittorrentState('pausedDL')).toBe('paused');
+    // 5.0 renamed the paused states to the stopped ones (#284).
+    expect(mapQbittorrentState('stoppedUP')).toBe('paused');
+    expect(mapQbittorrentState('stoppedDL')).toBe('paused');
     expect(mapQbittorrentState('queuedUP')).toBe('queued');
     expect(mapQbittorrentState('queuedDL')).toBe('queued');
     expect(mapQbittorrentState('moving')).toBe('queued');
@@ -406,6 +478,35 @@ describe('qBittorrent pause/resume/remove', () => {
     for (const call of calls.slice(1)) {
       expect(call.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
     }
+  });
+
+  it('falls back to pause/resume when the daemon 404s stop/start (4.x) (#284)', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      loginOk(),
+      response(404),
+      response(200),
+      response(404),
+      response(200),
+    ]);
+    const client = createQbittorrentClient(options(fetchImpl, AUTHED));
+    await client.pause([HASH]);
+    await client.resume([HASH]);
+    expect(calls.slice(1).map((call) => call.url)).toEqual([
+      `${BASE}/api/v2/torrents/stop`,
+      `${BASE}/api/v2/torrents/pause`,
+      `${BASE}/api/v2/torrents/start`,
+      `${BASE}/api/v2/torrents/resume`,
+    ]);
+    expect(new URLSearchParams(calls[2]!.body ?? '').get('hashes')).toBe(HASH);
+    expect(new URLSearchParams(calls[4]!.body ?? '').get('hashes')).toBe(HASH);
+  });
+
+  it('does not fall back on a non-404 failure (#284)', async () => {
+    const { fetchImpl, calls } = scriptedFetch([loginOk(), response(500)]);
+    expect(
+      await rpcCode(createQbittorrentClient(options(fetchImpl, AUTHED)).pause([HASH])),
+    ).toBe('unexpected_status_500');
+    expect(calls).toHaveLength(2);
   });
 });
 

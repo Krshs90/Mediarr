@@ -1350,12 +1350,12 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
   health: DOWNLOAD_CLIENT_HEALTH.nullable(),
   /**
    * Seed limits stored for this client (#33): null = no limit. Enforcement
-   * ships with the grab slices that add torrents — the clients differ in
-   * what they can apply per torrent (qBittorrent's Web API has no
-   * per-torrent limit at all).
+   * ships with the grab slices that add torrents — both implemented
+   * clients apply them per torrent (Transmission through a torrent-set
+   * follow-up, qBittorrent through add-endpoint fields).
    */
   seedRatioLimit: z.number().nullable(),
-  /** Maximum seeding time in minutes (#33); null = no limit. */
+  /** Maximum idle-seeding time in minutes (#33); null = no limit. */
   seedLimitMinutes: z.number().nullable(),
 });
 export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
@@ -1502,8 +1502,9 @@ export type TorrentAddRequest = z.infer<typeof TORRENT_ADD_REQUEST>;
  * identity immediately; qBittorrent's add endpoint returns no body, so
  * `id` is parsed from a magnet's info hash when present and `name` stays
  * null until the client fetches metadata. `duplicate` is best-effort —
- * only qBittorrent 5.2+ reports it (a 409 add response); older versions
- * silently no-op on duplicates.
+ * qBittorrent 5.2+ reports it through a 409; pre-5.2 confirms a magnet
+ * add by listing its torrents, and a refused URL add surfaces as an
+ * error (#284).
  */
 export const TORRENT_ADD_RESULT = z.object({
   id: z.string().nullable(),
