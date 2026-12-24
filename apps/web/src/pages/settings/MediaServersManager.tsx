@@ -1,7 +1,7 @@
 // Media-server management + connection testing — moved verbatim from the
 // old monolithic Settings.tsx into the Infrastructure tab (issue #206).
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type {
   MediaServerDto,
@@ -29,6 +29,10 @@ export function MediaServersManager() {
   const unhealthy = (servers.data ?? []).filter(
     (server) => server.health !== null && !server.health.ok,
   );
+
+  // Switching rows remounts the form, which would drop the pending save's
+  // error and list refetch — so Edit waits for the save to settle.
+  const savePending = useIsMutating({ mutationKey: ['save-media-server'] }) > 0;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteMediaServer(id),
@@ -131,6 +135,7 @@ export function MediaServersManager() {
                 <button
                   type="button"
                   className={secondaryButtonClass}
+                  disabled={savePending}
                   onClick={() => {
                     setActionError(null);
                     setShowForm(false);
@@ -163,7 +168,10 @@ export function MediaServersManager() {
       {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
       {showForm || editing ? (
+        // Keyed by the edited row: the form seeds its state from `initial`
+        // once, so switching Edit targets must remount it (#279).
         <ServerForm
+          key={editing?.id ?? 'new'}
           initial={editing}
           onSaved={closeForm}
           onCancel={closeForm}
@@ -204,6 +212,7 @@ function ServerForm({
   const [testResult, setTestResult] = useState<MediaServerTestResult | null>(null);
 
   const saveMutation = useMutation({
+    mutationKey: ['save-media-server'],
     mutationFn: (body: MediaServerRequest) =>
       initial
         ? api.updateMediaServer(initial.id, body)
