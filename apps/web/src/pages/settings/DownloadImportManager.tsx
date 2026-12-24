@@ -84,8 +84,8 @@ export function DownloadImportManager() {
           <option value="move">Move — transfer the files out of the client</option>
         </select>
         <p className="mt-1 text-xs text-zinc-500">
-          Hardlinking keeps seeding going; a hardlink across devices falls back to moving the
-          files, so they always arrive.
+          Hardlinking keeps seeding going. If downloads and library are on different
+          filesystems, files are copied instead and take up space in both places.
         </p>
       </div>
 

@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import type { DownloadImportMode, DownloadImportSettings, RootFolderModule, TorrentDto } from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
 import { parseMusicQuality } from '@mediarr/module-music';
+import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow, RootFolderStore } from '../root-folders/store.js';
 import type { Logger } from '../lib/logger.js';
 import { classifyCategory } from './categories.js';
 import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js';
+import { isRetryDue } from './failures.js';
 import { errnoCode, type FsOps } from './fsops.js';
 import type { DownloadImportSettingsStore } from './settings.js';
 import type { DownloadImportStore } from './store.js';
@@ -16,9 +19,10 @@ import type { DownloadImportStore } from './store.js';
  * across the configured download clients, attributes their media files
  * with the modules' filename parsers, and places them into the module's
  * root folder under the entity-folder layout — hardlinking by default so
- * seeding continues (the mode is a setting), with a cross-device fallback
- * to move. Every processed torrent gets a tracking row; failures carry
- * static reasons and are reported, never silently dropped. On ≥1 placed
+ * seeding continues (the mode is a setting), copying where the library is
+ * on another filesystem. Every processed torrent gets a tracking row;
+ * failures carry static reasons and are reported, never silently dropped,
+ * and the fixable ones are attempted again (see failures.ts). On ≥1 placed
  * file the sweep enqueues a module.sync job so the library catches up as
  * soon as the media server has scanned.
  *
@@ -52,16 +56,17 @@ const VIDEO_EXTENSIONS = new Set([
 ]);
 
 /**
- * Link failures that mean "this filesystem can't hardlink" — move is the
- * fallback, so files always arrive and the mode describes the intent, not
- * a hard guarantee. EEXIST is deliberately absent: that's a race the
- * conflict check already covers, and it surfaces as io_error.
+ * Link failures that mean "no hardlink possible here" — a copy is the
+ * fallback, so files always arrive and the download stays in place to
+ * seed, at the cost of the disk space the link would have saved. EEXIST
+ * is deliberately absent: that's a race the conflict check already covers,
+ * and it surfaces as io_error.
  */
 const LINK_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS']);
 
 export interface DownloadImportDeps {
   /** The download-client service: lists configured clients and their torrents. */
-  clientService: Pick<DownloadClientService, 'list' | 'listTorrents'>;
+  clientService: Pick<DownloadClientService, 'list' | 'listTorrents' | 'listTorrentFiles'>;
   importStore: DownloadImportStore;
   settingsStore: DownloadImportSettingsStore;
   rootFolderStore: Pick<RootFolderStore, 'list'>;
@@ -89,7 +94,7 @@ export type DownloadImportLogger = Pick<Logger, 'warn' | 'error'>;
 
 export interface DownloadImportSweepSummary {
   clients: number;
-  /** Completed, untracked torrents attempted. */
+  /** Completed torrents attempted: untracked ones, plus failures due a retry. */
   checked: number;
   imported: number;
   failed: number;
@@ -99,6 +104,7 @@ export interface DownloadImportSweepSummary {
 }
 
 interface TorrentImportContext {
+  clientService: Pick<DownloadClientService, 'listTorrentFiles'>;
   fsOps: FsOps;
   settings: DownloadImportSettings;
   /** Resolved once per sweep — a settings change applies to the next sweep. */
@@ -142,29 +148,33 @@ function isMediaFile(moduleId: RootFolderModule, filePath: string): boolean {
   }
 }
 
-async function walkMediaFiles(
-  fsOps: FsOps,
+/**
+ * Resolves a client-reported file name under the torrent's save path. null
+ * for a name that would climb out of it — clients sanitize these, but the
+ * name originates in a torrent somebody else made.
+ */
+function torrentFilePath(savePath: string, name: string): string | null {
+  const segments = name.split('/');
+  return name.startsWith('/') || segments.includes('..') ? null : joinPath(savePath, name);
+}
+
+/**
+ * The torrent's own finished media files. The client names them, because
+ * the save path is normally shared: walking it would pick up every other
+ * torrent in the folder, unfinished ones included.
+ */
+function selectMediaFiles(
+  files: DownloadClientFile[],
   savePath: string,
   moduleId: RootFolderModule,
-): Promise<MediaFile[]> {
+): MediaFile[] {
   const found: MediaFile[] = [];
-  async function walk(directory: string): Promise<void> {
-    const names = await fsOps.readdir(directory);
-    for (const name of names) {
-      const full = joinPath(directory, name);
-      const stats = await fsOps.stat(full);
-      // Vanished between readdir and stat: nothing to place.
-      if (stats === null) {
-        continue;
-      }
-      if (stats.isDirectory) {
-        await walk(full);
-      } else if (isMediaFile(moduleId, full)) {
-        found.push({ path: full, size: stats.size });
-      }
+  for (const file of files) {
+    const path = torrentFilePath(savePath, file.name);
+    if (path !== null && file.complete && isMediaFile(moduleId, path)) {
+      found.push({ path, size: file.size });
     }
   }
-  await walk(savePath);
   // Deterministic processing order: sorted by path.
   found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return found;
@@ -215,34 +225,69 @@ function resolveRootFolder(
   return pickRootFolder(rows, moduleId);
 }
 
+/**
+ * Copies a file into the library where neither a link nor a rename can
+ * reach it. The bytes land under a temporary name first, so the media
+ * server never sees half a file; that name is stable per target and not a
+ * media extension, so a crashed copy is replaced by the next attempt.
+ */
+async function copyFile(fsOps: FsOps, source: string, target: string): Promise<void> {
+  const slash = target.lastIndexOf('/');
+  const digest = createHash('sha256').update(target.slice(slash + 1)).digest('hex').slice(0, 16);
+  const partial = joinPath(target.slice(0, slash), `.mediarr-${digest}.partial`);
+  await fsOps.remove(partial);
+  try {
+    await fsOps.copy(source, partial);
+    // A copy can take minutes, and rename replaces silently.
+    if ((await fsOps.stat(target)) !== null) {
+      throw new Error('Target appeared while copying');
+    }
+    await fsOps.rename(partial, target);
+  } catch (error) {
+    try {
+      await fsOps.remove(partial);
+    } catch {
+      // The copy's own failure is the one worth reporting.
+    }
+    throw error;
+  }
+}
+
 async function placeFile(
   fsOps: FsOps,
   source: string,
   target: string,
   mode: DownloadImportMode,
 ): Promise<void> {
-  if (mode === 'move') {
-    await fsOps.rename(source, target);
-    return;
-  }
   try {
-    await fsOps.link(source, target);
+    await (mode === 'move' ? fsOps.rename(source, target) : fsOps.link(source, target));
+    return;
   } catch (error) {
     const code = errnoCode(error);
-    if (code !== null && LINK_FALLBACK_CODES.has(code)) {
-      await fsOps.rename(source, target);
-      return;
+    const canCopy =
+      code !== null && (mode === 'move' ? code === 'EXDEV' : LINK_FALLBACK_CODES.has(code));
+    if (!canCopy) {
+      throw error;
     }
-    throw error;
+  }
+  await copyFile(fsOps, source, target);
+  if (mode === 'move') {
+    try {
+      await fsOps.remove(source);
+    } catch {
+      // The file has landed; a download-side copy that can't be deleted
+      // costs disk space, not the import.
+    }
   }
 }
 
+/** null: the client couldn't name the torrent's files — no verdict, ask again next sweep. */
 async function importTorrent(
   clientId: string,
   torrent: TorrentDto,
   context: TorrentImportContext,
   grab: DownloadGrabRow | null,
-): Promise<TorrentOutcome> {
+): Promise<TorrentOutcome | null> {
   const classification = classifyCategory(torrent.category);
   if (classification.kind === 'unclassified') {
     return {
@@ -273,7 +318,17 @@ async function importTorrent(
       filesSkipped: 0,
     };
   }
-  const files = await walkMediaFiles(context.fsOps, torrent.downloadPath, moduleId);
+  let torrentFiles: DownloadClientFile[];
+  try {
+    torrentFiles = await context.clientService.listTorrentFiles(clientId, torrent.id);
+  } catch (error) {
+    context.logger.warn(
+      { clientId, torrentId: torrent.id, code: rpcErrorCode(error) },
+      'Torrent file listing failed',
+    );
+    return null;
+  }
+  const files = selectMediaFiles(torrentFiles, torrent.downloadPath, moduleId);
   if (files.length === 0) {
     return { status: 'failed', reason: 'no_files', moduleId, filesImported: 0, filesSkipped: 0 };
   }
@@ -314,6 +369,11 @@ async function importTorrent(
         duplicateSkips += 1;
         continue;
       }
+      // Checked before mkdir: a download folder this server can't see must
+      // not leave a trail of empty library folders behind.
+      if ((await context.fsOps.stat(file.path)) === null) {
+        throw new Error('Source file is missing');
+      }
       await context.fsOps.mkdir(target.directory);
       await placeFile(context.fsOps, file.path, targetPath, context.settings.mode);
       if (context.settings.fileMode !== null) {
@@ -329,7 +389,7 @@ async function importTorrent(
       filesImported += 1;
     }
   } catch {
-    // Placement IO failed (a save path that vanished mid-walk, a disk
+    // Placement IO failed (a save path this server can't see, a disk
     // fault): reported as io_error with whatever landed before the
     // failure — never silently dropped.
     context.logger.error(
@@ -373,7 +433,9 @@ export async function runDownloadImport(
     books: effectiveFormat('books', storedBooks),
   };
   const rootFolders = await deps.rootFolderStore.list();
+  const modulesWithRootFolder = new Set(rootFolders.map((row) => row.moduleId));
   const context: TorrentImportContext = {
+    clientService: deps.clientService,
     fsOps: deps.fsOps,
     settings,
     namingFormats,
@@ -416,9 +478,13 @@ export async function runDownloadImport(
     } catch {
       logger.warn({ clientId: client.id }, 'Grab attribution list failed');
     }
-    const tracked = await deps.importStore.existingTorrentIds(client.id);
+    const tracked = await deps.importStore.trackedTorrents(client.id);
     for (const torrent of torrents) {
-      if (tracked.has(torrent.id) || !isCompleted(torrent)) {
+      if (!isCompleted(torrent)) {
+        continue;
+      }
+      const previous = tracked.get(torrent.id);
+      if (previous !== undefined && !isRetryDue(previous, modulesWithRootFolder, new Date())) {
         continue;
       }
       summary.checked += 1;
@@ -439,19 +505,19 @@ export async function runDownloadImport(
           'Grab attribution lookup failed',
         );
       }
-      let outcome: TorrentOutcome;
+      let outcome: TorrentOutcome | null;
       try {
         outcome = await importTorrent(client.id, torrent, context, grab);
       } catch (error) {
         // A safety net: importTorrent reports its own IO failures, so
         // reaching here means an unexpected fault. Record it (never
-        // silently dropped) and log for diagnosis. An insert failure here
+        // silently dropped) and log for diagnosis. A write failure here
         // (database down) propagates: infrastructure failures are loud.
         logger.error(
           { clientId: client.id, torrentId: torrent.id, code: errnoCode(error) ?? 'internal_error' },
           'Download import failed',
         );
-        await deps.importStore.insert({
+        await deps.importStore.record({
           clientId: client.id,
           torrentId: torrent.id,
           name: torrent.name,
@@ -464,9 +530,12 @@ export async function runDownloadImport(
         summary.failed += 1;
         continue;
       }
-      // An insert failure (database down) propagates: infrastructure
+      if (outcome === null) {
+        continue;
+      }
+      // A write failure (database down) propagates: infrastructure
       // failures are loud, and the retry re-runs the sweep idempotently.
-      await deps.importStore.insert({
+      await deps.importStore.record({
         clientId: client.id,
         torrentId: torrent.id,
         name: torrent.name,
@@ -484,7 +553,7 @@ export async function runDownloadImport(
       summary.filesImported += outcome.filesImported;
       summary.filesSkipped += outcome.filesSkipped;
       // The sweep's verdict stamps the grab record (#29): idempotent
-      // (already-stamped rows are left alone) and a no-op when the
+      // (an imported grab is never reopened) and a no-op when the
       // torrent wasn't grabbed. A failed stamp is logged, never fatal —
       // the import outcome is durably recorded above.
       try {

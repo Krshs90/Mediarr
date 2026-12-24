@@ -407,3 +407,42 @@ describe('Transmission URL resolution', () => {
     expect(proxied.calls[0]!.url).toBe('https://proxy.example.org/transmission/transmission/rpc');
   });
 });
+
+describe('Transmission file list', () => {
+  function answer(torrents: unknown[]) {
+    return scriptedFetch([{ status: 200, body: { result: 'success', arguments: { torrents } } }]);
+  }
+
+  it('reports each file, finished only when wanted and fully written', async () => {
+    const { fetchImpl, calls } = answer([
+      {
+        hashString: HASH,
+        files: [
+          { name: 'Release/a.mkv', length: 100, bytesCompleted: 100 },
+          { name: 'Release/b.mkv', length: 200, bytesCompleted: 199 },
+          { name: 'Release/c.mkv', length: 300, bytesCompleted: 300 },
+        ],
+        fileStats: [{ wanted: true }, { wanted: true }, { wanted: false }],
+      },
+    ]);
+    const files = await createTransmissionClient(options(fetchImpl)).listFiles(HASH);
+    expect(calls[0]!.body.arguments).toEqual({
+      ids: [HASH],
+      fields: ['hashString', 'files', 'fileStats'],
+    });
+    expect(files).toEqual([
+      { name: 'Release/a.mkv', size: 100, complete: true },
+      { name: 'Release/b.mkv', size: 200, complete: false },
+      { name: 'Release/c.mkv', size: 300, complete: false },
+    ]);
+  });
+
+  it('fails rather than reporting no files for a removed torrent or a malformed answer', async () => {
+    for (const torrents of [[], [{ hashString: HASH }], [{ files: [{ length: 1 }] }]]) {
+      const { fetchImpl } = answer(torrents);
+      expect(await rpcCode(createTransmissionClient(options(fetchImpl)).listFiles(HASH))).toBe(
+        'unexpected_response',
+      );
+    }
+  });
+});

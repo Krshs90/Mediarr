@@ -1,6 +1,7 @@
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, ne } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { RootFolderModule } from '@mediarr/shared';
+import type { TrackedImport } from './failures.js';
 
 /**
  * Persistence surface for download-import tracking (#32) — one row per
@@ -17,6 +18,7 @@ export interface DownloadImportRow {
   reason: string | null;
   filesImported: number;
   filesSkipped: number;
+  /** When this outcome was recorded — a retried failure moves it forward. */
   createdAt: Date;
 }
 
@@ -33,28 +35,38 @@ export interface DownloadImportNewRow {
 
 export interface DownloadImportStore {
   /**
-   * Records one torrent's outcome. null means the (clientId, torrentId)
-   * pair was already tracked — two sweeps racing on the same torrent
-   * converge instead of violating the unique constraint.
+   * Records one torrent's outcome, replacing an earlier failure. null
+   * means the (clientId, torrentId) pair is already imported — that
+   * verdict is final, whatever a racing sweep concluded.
    */
-  insert(row: DownloadImportNewRow): Promise<DownloadImportRow | null>;
+  record(row: DownloadImportNewRow): Promise<DownloadImportRow | null>;
   /** Newest first — the report surface shows recent activity. */
   list(limit: number): Promise<DownloadImportRow[]>;
-  /** The torrent ids already tracked for a client — the sweep's untracked filter. */
-  existingTorrentIds(clientId: string): Promise<Set<string>>;
+  /** A client's recorded outcomes by torrent id — the sweep's untracked and retry filters. */
+  trackedTorrents(clientId: string): Promise<Map<string, TrackedImport>>;
 }
 
 export function createDownloadImportStore(db: MediarrDb): DownloadImportStore {
   return {
-    async insert(row) {
-      const [created] = await db
+    async record(row) {
+      const [recorded] = await db
         .insert(schema.downloadImports)
         .values(row)
-        .onConflictDoNothing({
+        .onConflictDoUpdate({
           target: [schema.downloadImports.clientId, schema.downloadImports.torrentId],
+          set: {
+            name: row.name,
+            moduleId: row.moduleId,
+            status: row.status,
+            reason: row.reason,
+            filesImported: row.filesImported,
+            filesSkipped: row.filesSkipped,
+            createdAt: new Date(),
+          },
+          setWhere: ne(schema.downloadImports.status, 'imported'),
         })
         .returning();
-      return created ?? null;
+      return recorded ?? null;
     },
     async list(limit) {
       return db
@@ -63,12 +75,18 @@ export function createDownloadImportStore(db: MediarrDb): DownloadImportStore {
         .orderBy(desc(schema.downloadImports.createdAt))
         .limit(limit);
     },
-    async existingTorrentIds(clientId) {
+    async trackedTorrents(clientId) {
       const rows = await db
-        .select({ torrentId: schema.downloadImports.torrentId })
+        .select({
+          torrentId: schema.downloadImports.torrentId,
+          status: schema.downloadImports.status,
+          reason: schema.downloadImports.reason,
+          moduleId: schema.downloadImports.moduleId,
+          createdAt: schema.downloadImports.createdAt,
+        })
         .from(schema.downloadImports)
         .where(eq(schema.downloadImports.clientId, clientId));
-      return new Set(rows.map((row) => row.torrentId));
+      return new Map(rows.map(({ torrentId, ...outcome }) => [torrentId, outcome]));
     },
   };
 }
