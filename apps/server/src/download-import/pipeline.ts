@@ -83,12 +83,12 @@ export interface DownloadImportDeps {
   /** Enqueues a module.sync sweep after successful placements. */
   enqueueModuleSync: () => Promise<string>;
   /**
-   * Post-import catch-up (#294): asks the media servers to rescan the
-   * libraries of the modules that received files, and queues a delayed
-   * re-sync so the catch-up walk runs after the servers have scanned.
-   * Best-effort like the sync enqueue — a failure is logged, never fatal.
+   * Post-import catch-up (#294): queues the library.scan job, which asks
+   * the media servers to rescan the libraries of the modules that received
+   * files. Only the hand-off to the queue — the requests themselves can
+   * take a timeout per library.
    */
-  schedulePostImportSync: (moduleIds: readonly RootFolderModule[]) => Promise<void>;
+  enqueueLibraryScan: (moduleIds: RootFolderModule[]) => Promise<unknown>;
   /**
    * Grab records (#29): the sweep reads the root-folder override a grab
    * recorded for the torrent and stamps the grab with its verdict.
@@ -119,7 +119,7 @@ export interface DownloadImportSweepSummary {
   /** Stale `sent` grabs failed by the expiry rule (#281). */
   grabsExpired: number;
   syncEnqueued: boolean;
-  /** The #294 catch-up (media-server scans + delayed re-sync) was scheduled. */
+  /** The #294 catch-up (media-server scans + delayed re-sync) was queued. */
   refreshScheduled: boolean;
 }
 
@@ -527,7 +527,57 @@ async function reconcileSentGrabs(
   return pending;
 }
 
+/**
+ * Whether the media servers must scan for this torrent (#294): its files
+ * are in the library. That includes an import whose files were all in
+ * place already — a torrent only gets here again when the attempt that
+ * placed them ended before recording it — and one that failed half way.
+ */
+function owesScan(outcome: TorrentOutcome): boolean {
+  return outcome.moduleId !== null && (outcome.status === 'imported' || outcome.filesImported > 0);
+}
+
+/**
+ * Hands every scan still owed to the queue (#294), including those of an
+ * earlier sweep that stopped before it got here. Cleared only once the job
+ * is queued, so a failure leaves them to the next sweep. Never throws: the
+ * placements landed, and it also runs while an error is on its way out.
+ */
+async function handOffPendingScans(
+  deps: Pick<DownloadImportDeps, 'importStore' | 'enqueueLibraryScan'>,
+  logger: DownloadImportLogger,
+): Promise<boolean> {
+  try {
+    const pending = await deps.importStore.pendingScans();
+    const moduleIds = new Set(pending.flatMap((row) => (row.moduleId === null ? [] : [row.moduleId])));
+    if (moduleIds.size === 0) {
+      return false;
+    }
+    await deps.enqueueLibraryScan([...moduleIds]);
+    await deps.importStore.clearPendingScans(pending.map((row) => row.id));
+    return true;
+  } catch {
+    logger.warn({ code: 'schedule_failed' }, 'Post-import library scan scheduling failed');
+    return false;
+  }
+}
+
 export async function runDownloadImport(
+  deps: DownloadImportDeps,
+  logger: DownloadImportLogger,
+): Promise<DownloadImportSweepSummary> {
+  let summary: DownloadImportSweepSummary;
+  let refreshScheduled: boolean;
+  try {
+    summary = await sweepClients(deps, logger);
+  } finally {
+    // Also when the sweep aborts: the files it placed are in the library.
+    refreshScheduled = await handOffPendingScans(deps, logger);
+  }
+  return { ...summary, refreshScheduled };
+}
+
+async function sweepClients(
   deps: DownloadImportDeps,
   logger: DownloadImportLogger,
 ): Promise<DownloadImportSweepSummary> {
@@ -546,8 +596,6 @@ export async function runDownloadImport(
     syncEnqueued: false,
     refreshScheduled: false,
   };
-  // The #294 catch-up targets exactly the modules that received files.
-  const placedModules = new Set<RootFolderModule>();
 
   for (const client of clients) {
     // Read BEFORE the client's torrents (#281): a grab is recorded after
@@ -635,6 +683,7 @@ export async function runDownloadImport(
             reason: 'io_error',
             filesImported: 0,
             filesSkipped: 0,
+            scanPending: false,
           });
           summary.failed += 1;
           continue;
@@ -653,13 +702,10 @@ export async function runDownloadImport(
           reason: outcome.reason,
           filesImported: outcome.filesImported,
           filesSkipped: outcome.filesSkipped,
+          scanPending: owesScan(outcome),
         });
         if (outcome.status === 'imported') {
           summary.imported += 1;
-          // An idempotent re-run places nothing new and needs no scan.
-          if (outcome.filesImported > 0 && outcome.moduleId !== null) {
-            placedModules.add(outcome.moduleId);
-          }
         } else {
           summary.failed += 1;
         }
@@ -734,18 +780,6 @@ export async function runDownloadImport(
       // the daily sweep remains the backstop.
       logger.warn({ code: 'enqueue_failed' }, 'Module sync enqueue after download import failed');
     }
-    try {
-      await deps.schedulePostImportSync([...placedModules]);
-      summary.refreshScheduled = true;
-    } catch {
-      // The placements landed and the verdicts are recorded; a failed
-      // catch-up schedule is logged, not fatal — the daily sweep remains
-      // the backstop (#294).
-      logger.warn(
-        { code: 'schedule_failed' },
-        'Post-import library refresh scheduling failed',
-      );
-    }
   }
   return summary;
 }
@@ -781,6 +815,8 @@ export async function retryDownloadImport(
     return await retryLocked(deps, row, logger);
   } finally {
     release();
+    // After the lock: the next import need not wait for the queue.
+    await handOffPendingScans(deps, logger);
   }
 }
 
@@ -834,6 +870,7 @@ async function retryLocked(
     reason: outcome.reason,
     filesImported: outcome.filesImported,
     filesSkipped: outcome.filesSkipped,
+    scanPending: owesScan(outcome),
   });
   try {
     await deps.grabStore.stampStatusByTorrent(
@@ -858,17 +895,6 @@ async function retryLocked(
       logger.warn(
         { code: 'enqueue_failed' },
         'Module sync enqueue after manual retry failed',
-      );
-    }
-    try {
-      if (outcome.moduleId !== null) {
-        await deps.schedulePostImportSync([outcome.moduleId]);
-      }
-    } catch {
-      // Like the sweep: the catch-up schedule is best-effort (#294).
-      logger.warn(
-        { code: 'schedule_failed' },
-        'Post-import library refresh scheduling failed',
       );
     }
   }

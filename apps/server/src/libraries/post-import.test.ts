@@ -1,18 +1,18 @@
 /**
- * Post-import catch-up tests (#294): refreshLibrariesForModules requests
- * scans only for the placed modules' libraries — one token resolution per
- * media server, per-library failure isolation — and createPostImportSync
- * makes both legs best-effort, so the catch-up can never fail an import.
+ * Post-import catch-up tests (#294): requestLibraryScans asks only for the
+ * targeted libraries — one token resolution per media server, per-library
+ * failure isolation — and runLibraryScan queues the re-sync and fails the
+ * job for whatever a server did not take, so the queue retries it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RootFolderModule } from '@mediarr/shared';
 import { encryptSecret } from '../lib/crypto.js';
 import type { HttpFetch } from '../media-servers/clients.js';
 import type { MediaServerRow } from '../media-servers/store.js';
 import {
-  createPostImportSync,
-  refreshLibrariesForModules,
-  type PostImportSyncDeps,
+  requestLibraryScans,
+  runLibraryScan,
+  type LibraryScanDeps,
+  type LibraryScanJobData,
 } from './post-import.js';
 import type { LibraryRow } from './store.js';
 
@@ -109,7 +109,7 @@ interface DepsInput {
   libraryStore?: { listLibraries(): Promise<LibraryRow[]> };
 }
 
-function deps(input: DepsInput): PostImportSyncDeps {
+function deps(input: DepsInput): LibraryScanDeps {
   const servers = input.servers ?? [];
   const byId = new Map(servers.map((server) => [server.id, server]));
   return {
@@ -126,10 +126,10 @@ function deps(input: DepsInput): PostImportSyncDeps {
   };
 }
 
-describe('refreshLibrariesForModules (#294)', () => {
+describe('requestLibraryScans (#294)', () => {
   it('requests scans only for the placed modules\' libraries, per server type', async () => {
     const { fn, calls } = fakeFetch([{}, {}]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow(), jellyfinServerRow()],
         libraries: [
@@ -150,10 +150,10 @@ describe('refreshLibrariesForModules (#294)', () => {
         ],
         fetchImpl: fn,
       }),
-      ['movies', 'music'],
+      { moduleIds: ['movies', 'music'] },
       logger,
     );
-    expect(refreshed).toBe(2);
+    expect(result.requested).toBe(2);
     expect(calls).toEqual([
       {
         url: 'http://plex.local:32400/library/sections/px-movies/refresh',
@@ -161,7 +161,7 @@ describe('refreshLibrariesForModules (#294)', () => {
         headers: { 'X-Plex-Token': 'plex-token' },
       },
       {
-        url: 'http://jellyfin.local:8096/Items/jf-music/Refresh?Recursive=true',
+        url: 'http://jellyfin.local:8096/Items/jf-music/Refresh?Recursive=true&metadataRefreshMode=Default&imageRefreshMode=Default',
         method: 'POST',
         headers: {
           'X-Emby-Token': 'jellyfin-key',
@@ -176,7 +176,7 @@ describe('refreshLibrariesForModules (#294)', () => {
     const { fn, calls } = fakeFetch([{}, {}]);
     const lookups: string[] = [];
     const plex = plexServerRow();
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         libraries: [
           libraryRow({ id: 'lib-movies', externalId: 'px-movies', moduleId: 'movies' }),
@@ -190,10 +190,10 @@ describe('refreshLibrariesForModules (#294)', () => {
           },
         },
       }),
-      ['movies', 'tv'],
+      { moduleIds: ['movies', 'tv'] },
       logger,
     );
-    expect(refreshed).toBe(2);
+    expect(result.requested).toBe(2);
     expect(lookups).toEqual(['server-plex']);
     expect(calls.map((call) => call.url)).toEqual([
       'http://plex.local:32400/library/sections/px-movies/refresh',
@@ -203,7 +203,7 @@ describe('refreshLibrariesForModules (#294)', () => {
 
   it('keeps scanning after one library fails — the failure is logged, not fatal', async () => {
     const { fn, calls } = fakeFetch([{ error: new TypeError('fetch failed') }, {}]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow()],
         libraries: [
@@ -212,10 +212,10 @@ describe('refreshLibrariesForModules (#294)', () => {
         ],
         fetchImpl: fn,
       }),
-      ['movies', 'tv'],
+      { moduleIds: ['movies', 'tv'] },
       logger,
     );
-    expect(refreshed).toBe(1);
+    expect(result).toEqual({ requested: 1, failedLibraryIds: ['lib-movies'] });
     expect(calls).toHaveLength(2);
     expect(logger.warn).toHaveBeenCalledWith(
       { libraryId: 'lib-movies', code: 'unreachable' },
@@ -225,17 +225,17 @@ describe('refreshLibrariesForModules (#294)', () => {
 
   it('skips libraries whose media server is gone from the store', async () => {
     const { fn, calls } = fakeFetch([]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         libraries: [
           libraryRow({ id: 'lib-movies', mediaServerId: 'server-gone', moduleId: 'movies' }),
         ],
         fetchImpl: fn,
       }),
-      ['movies'],
+      { moduleIds: ['movies'] },
       logger,
     );
-    expect(refreshed).toBe(0);
+    expect(result.requested).toBe(0);
     expect(calls).toHaveLength(0);
     expect(logger.warn).toHaveBeenCalledWith(
       { serverId: 'server-gone' },
@@ -245,7 +245,7 @@ describe('refreshLibrariesForModules (#294)', () => {
 
   it('a server with a missing credential skips only its own libraries', async () => {
     const { fn, calls } = fakeFetch([{}]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow({ credential: null }), jellyfinServerRow()],
         libraries: [
@@ -259,12 +259,13 @@ describe('refreshLibrariesForModules (#294)', () => {
         ],
         fetchImpl: fn,
       }),
-      ['movies', 'music'],
+      { moduleIds: ['movies', 'music'] },
       logger,
     );
-    expect(refreshed).toBe(1);
+    // Not a failure to retry: only an admin can supply the credential.
+    expect(result).toEqual({ requested: 1, failedLibraryIds: [] });
     expect(calls).toEqual([
-      expect.objectContaining({ url: 'http://jellyfin.local:8096/Items/jf-music/Refresh?Recursive=true' }),
+      expect.objectContaining({ url: 'http://jellyfin.local:8096/Items/jf-music/Refresh?Recursive=true&metadataRefreshMode=Default&imageRefreshMode=Default' }),
     ]);
     expect(logger.warn).toHaveBeenCalledWith(
       { serverId: 'server-plex', code: 'credential_required' },
@@ -274,17 +275,17 @@ describe('refreshLibrariesForModules (#294)', () => {
 
   it('a missing credential key refuses every scan', async () => {
     const { fn, calls } = fakeFetch([]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow()],
         libraries: [libraryRow({ id: 'lib-movies', externalId: 'px-movies', moduleId: 'movies' })],
         fetchImpl: fn,
         credentialKey: undefined,
       }),
-      ['movies'],
+      { moduleIds: ['movies'] },
       logger,
     );
-    expect(refreshed).toBe(0);
+    expect(result.requested).toBe(0);
     expect(calls).toHaveLength(0);
     expect(logger.warn).toHaveBeenCalledWith(
       { serverId: 'server-plex', code: 'credential_key_required' },
@@ -294,23 +295,23 @@ describe('refreshLibrariesForModules (#294)', () => {
 
   it('requests nothing when no library belongs to the modules', async () => {
     const { fn, calls } = fakeFetch([]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow()],
         libraries: [libraryRow({ id: 'lib-movies', moduleId: 'movies' })],
         fetchImpl: fn,
       }),
-      ['books'],
+      { moduleIds: ['books'] },
       logger,
     );
-    expect(refreshed).toBe(0);
+    expect(result.requested).toBe(0);
     expect(calls).toHaveLength(0);
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('ignores libraries without a module mapping', async () => {
     const { fn, calls } = fakeFetch([]);
-    const refreshed = await refreshLibrariesForModules(
+    const result = await requestLibraryScans(
       deps({
         servers: [plexServerRow()],
         libraries: [
@@ -318,78 +319,122 @@ describe('refreshLibrariesForModules (#294)', () => {
         ],
         fetchImpl: fn,
       }),
-      ['movies', 'tv', 'music', 'books'],
+      { moduleIds: ['movies', 'tv', 'music', 'books'] },
       logger,
     );
-    expect(refreshed).toBe(0);
+    expect(result.requested).toBe(0);
     expect(calls).toHaveLength(0);
   });
 });
 
-describe('createPostImportSync (#294)', () => {
-  const modules: RootFolderModule[] = ['movies'];
+describe('runLibraryScan (#294)', () => {
+  const LIB_MOVIES = '11111111-1111-4111-8111-111111111111';
+  const LIB_MUSIC = '22222222-2222-4222-8222-222222222222';
 
-  it('requests the scans, then enqueues the delayed re-sync', async () => {
-    const { fn, calls } = fakeFetch([{}]);
+  /** A job as BullMQ hands it over: updateData is what the next attempt reads. */
+  function fakeJob(data: unknown) {
+    const job = {
+      data,
+      async updateData(next: LibraryScanJobData) {
+        job.data = next;
+      },
+    };
+    return job;
+  }
+
+  function twoServers(fetchImpl: HttpFetch): LibraryScanDeps {
+    return deps({
+      servers: [plexServerRow(), jellyfinServerRow()],
+      libraries: [
+        libraryRow({ id: LIB_MOVIES, externalId: 'px-movies', moduleId: 'movies' }),
+        libraryRow({
+          id: LIB_MUSIC,
+          mediaServerId: 'server-jellyfin',
+          externalId: 'jf-music',
+          moduleId: 'music',
+        }),
+      ],
+      fetchImpl,
+    });
+  }
+
+  it('requests the scans, then queues the delayed re-sync', async () => {
+    const { fn, calls } = fakeFetch([{}, {}]);
     const enqueue = vi.fn(async () => ({}));
-    await createPostImportSync(
-      deps({
-        servers: [plexServerRow()],
-        libraries: [libraryRow({ id: 'lib-movies', externalId: 'px-movies', moduleId: 'movies' })],
-        fetchImpl: fn,
-      }),
+    const result = await runLibraryScan(
+      fakeJob({ moduleIds: ['movies', 'music'] }),
+      twoServers(fn),
       enqueue,
       logger,
-    )(modules);
-    expect(calls).toHaveLength(1);
-    expect(enqueue).toHaveBeenCalledOnce();
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('an enqueue failure degrades to the daily sweep without throwing', async () => {
-    const { fn, calls } = fakeFetch([{}]);
-    const enqueue = vi.fn(async () => {
-      throw new Error('redis down');
-    });
-    await expect(
-      createPostImportSync(
-        deps({
-          servers: [plexServerRow()],
-          libraries: [
-            libraryRow({ id: 'lib-movies', externalId: 'px-movies', moduleId: 'movies' }),
-          ],
-          fetchImpl: fn,
-        }),
-        enqueue,
-        logger,
-      )(modules),
-    ).resolves.toBeUndefined();
-    expect(calls).toHaveLength(1);
-    expect(logger.warn).toHaveBeenCalledWith(
-      { code: 'enqueue_failed' },
-      'Post-import sync re-schedule failed',
     );
+    expect(result).toEqual({ requested: 2, failedLibraryIds: [] });
+    expect(calls).toHaveLength(2);
+    expect(enqueue).toHaveBeenCalledOnce();
   });
 
-  it('a failing scan leg still enqueues the re-sync', async () => {
+  it('asks again only the server that was down, and syncs after it answered', async () => {
+    const { fn, calls } = fakeFetch([{}, { error: new TypeError('fetch failed') }, {}]);
+    const enqueue = vi.fn(async () => ({}));
+    const job = fakeJob({ moduleIds: ['movies', 'music'] });
+
+    await expect(runLibraryScan(job, twoServers(fn), enqueue, logger)).rejects.toMatchObject({
+      code: 'library_scan_incomplete',
+    });
+    // The server that did answer gets its sync without waiting for the other.
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(job.data).toEqual({ libraryIds: [LIB_MUSIC] });
+
+    const retried = await runLibraryScan(job, twoServers(fn), enqueue, logger);
+    expect(retried).toEqual({ requested: 1, failedLibraryIds: [] });
+    expect(calls.map((call) => call.url.split('?')[0])).toEqual([
+      'http://plex.local:32400/library/sections/px-movies/refresh',
+      'http://jellyfin.local:8096/Items/jf-music/Refresh',
+      'http://jellyfin.local:8096/Items/jf-music/Refresh',
+    ]);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('queues no re-sync while no server has taken a request', async () => {
+    const { fn } = fakeFetch([{ status: 503 }]);
     const enqueue = vi.fn(async () => ({}));
     await expect(
-      createPostImportSync(
-        deps({
-          libraryStore: {
-            listLibraries: async () => {
-              throw new Error('db down');
-            },
-          },
-        }),
-        enqueue,
+      runLibraryScan(fakeJob({ moduleIds: ['movies'] }), twoServers(fn), enqueue, logger),
+    ).rejects.toMatchObject({ code: 'library_scan_incomplete' });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('fails the job when the store or the queue is down, so it is retried', async () => {
+    const broken = deps({
+      libraryStore: {
+        listLibraries: async () => {
+          throw new Error('db down');
+        },
+      },
+    });
+    await expect(
+      runLibraryScan(fakeJob({ moduleIds: ['movies'] }), broken, vi.fn(), logger),
+    ).rejects.toThrow('db down');
+
+    const { fn } = fakeFetch([{}]);
+    const job = fakeJob({ moduleIds: ['movies'] });
+    await expect(
+      runLibraryScan(
+        job,
+        twoServers(fn),
+        async () => {
+          throw new Error('redis down');
+        },
         logger,
-      )(modules),
-    ).resolves.toBeUndefined();
-    expect(enqueue).toHaveBeenCalledOnce();
-    expect(logger.warn).toHaveBeenCalledWith(
-      { code: 'internal_error' },
-      'Post-import library scan requests failed',
-    );
+      ),
+    ).rejects.toThrow('redis down');
+    expect(job.data).toEqual({ moduleIds: ['movies'] });
+  });
+
+  it('refuses a payload it does not know', async () => {
+    for (const data of [{}, { moduleIds: [] }, { moduleIds: ['games'] }, { libraryIds: ['x'] }]) {
+      await expect(
+        runLibraryScan(fakeJob(data), deps({}), vi.fn(), logger),
+      ).rejects.toMatchObject({ code: 'invalid_library_scan_job_payload' });
+    }
   });
 });

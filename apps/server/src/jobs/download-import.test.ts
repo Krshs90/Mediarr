@@ -23,6 +23,7 @@ function blockingDeps() {
     },
     rootFolderStore: { list: async () => [] },
     clientService: { list: async () => [] },
+    importStore: { pendingScans: async () => [] },
   } as unknown as DownloadImportDeps;
   return { deps, release };
 }

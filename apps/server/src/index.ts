@@ -127,8 +127,9 @@ import {
 import { createLibraryStore } from './libraries/store.js';
 import type { LibrarySyncDeps } from './libraries/sync.js';
 import {
-  createPostImportSync,
+  LIBRARY_SCAN_JOB_OPTS,
   POST_IMPORT_SYNC_RETRY_DELAY_MS,
+  runLibraryScan,
 } from './libraries/post-import.js';
 import { createMediaServerStore } from './media-servers/store.js';
 import { createMediaServerService } from './media-servers/service.js';
@@ -311,26 +312,9 @@ async function main(): Promise<void> {
       });
       return String(job.id);
     },
-    // Post-import catch-up (#294): request the media-server scans for the
-    // placed modules, then queue the delayed re-sync that runs after they
-    // have scanned — the walk chains the module imports (#289) and the
-    // library catches up without waiting for the daily sweep.
-    schedulePostImportSync: createPostImportSync(
-      {
-        libraryStore: librarySyncDeps.libraryStore,
-        mediaServerStore: librarySyncDeps.mediaServerStore,
-        credentialKey: librarySyncDeps.credentialKey,
-      },
-      async () => {
-        const job = await queue.add(JOB_NAMES.moduleSync, {}, {
-          delay: POST_IMPORT_SYNC_RETRY_DELAY_MS,
-          removeOnComplete: true,
-          removeOnFail: true,
-        });
-        return String(job.id);
-      },
-      logger,
-    ),
+    // Post-import catch-up (#294): the library.scan job below.
+    enqueueLibraryScan: (moduleIds) =>
+      queue.add(JOB_NAMES.libraryScan, { moduleIds }, LIBRARY_SCAN_JOB_OPTS),
     grabStore: downloadGrabStore,
   };
   const downloadImportSweep = createDownloadImportSweep(downloadImportDeps, logger);
@@ -395,6 +379,24 @@ async function main(): Promise<void> {
         },
         logger,
       );
+    },
+    [JOB_NAMES.libraryScan]: async (job) => {
+      // Post-import catch-up (#294): request the media-server scans, then
+      // queue the delayed re-sync that runs after they have scanned — the
+      // walk chains the module imports (#289) and the library catches up
+      // without waiting for the daily sweep.
+      const result = await runLibraryScan(
+        job,
+        librarySyncDeps,
+        () =>
+          queue.add(JOB_NAMES.moduleSync, {}, {
+            delay: POST_IMPORT_SYNC_RETRY_DELAY_MS,
+            removeOnComplete: true,
+            removeOnFail: true,
+          }),
+        logger,
+      );
+      logger.info(result, 'Library scan job completed');
     },
     [JOB_NAMES.mediaServerHealth]: async () => {
       const sweep = await runMediaServerHealthCheck(mediaServerHealthService, logger);

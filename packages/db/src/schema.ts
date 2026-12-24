@@ -615,6 +615,10 @@ export const downloadImports = pgTable(
     reason: text('reason'),
     filesImported: integer('files_imported').notNull().default(0),
     filesSkipped: integer('files_skipped').notNull().default(0),
+    // Set when this torrent put files in the library, cleared once the
+    // media-server scan for them is queued (#294). On the row so that a
+    // sweep that stops half way still leaves its scans to the next one.
+    scanPending: boolean('scan_pending').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   // One row per torrent per client: the unique pair is what makes the
@@ -688,6 +692,10 @@ export const downloadGrabs = pgTable(
       onDelete: 'set null',
     }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    // When the import sweep stamped the grab `imported` (#294): the wanted
+    // sweeps' shield counts from here, not from createdAt — a download can
+    // take days. Null until then.
+    importedAt: timestamp('imported_at', { withTimezone: true }),
   },
   (table) => [
     index().on(table.seriesId),

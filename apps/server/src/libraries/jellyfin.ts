@@ -187,16 +187,21 @@ async function jellyfinGet(
   }
 }
 
+const JELLYFIN_SCAN_QUERY =
+  '?Recursive=true&metadataRefreshMode=Default&imageRefreshMode=Default';
+
 /**
  * Asks Jellyfin to rescan one library section (#294): POST
- * /Items/{id}/Refresh?Recursive=true — the section's item id is the
- * virtual-folder ItemId the walker stores as externalId. Verified against
- * a live 12.4 server: the recursive refresh re-scans the section's files —
- * a newly placed file was discovered within 10 s — while the server's own
- * LibraryMonitor had not noticed it over a minute later, and the whole-
- * server POST /Library/Refresh exists (204) but rescans every library.
- * The import pipeline calls this after placing files, so the next sync
- * walk finds them without waiting for the server's scan schedule.
+ * /Items/{id}/Refresh — the section's item id is the virtual-folder ItemId
+ * the walker stores as externalId. Both refresh modes must be sent: they
+ * default to None, which adds a new file to the library but skips the
+ * metadata providers, so the item would arrive without the provider ids
+ * the module imports match on. Default only fills in what is missing.
+ *
+ * Verified against a live 12.4 server (the scan, not the modes): a newly
+ * placed file was discovered within 10 s, while the server's own
+ * LibraryMonitor had not noticed it over a minute later. The whole-server
+ * POST /Library/Refresh exists (204) but rescans every library.
  */
 export async function refreshJellyfinLibrary(
   baseUrl: string,
@@ -207,7 +212,7 @@ export async function refreshJellyfinLibrary(
   let res;
   try {
     res = await fetchImpl(
-      `${baseUrl}/Items/${encodeURIComponent(sectionId)}/Refresh?Recursive=true`,
+      `${baseUrl}/Items/${encodeURIComponent(sectionId)}/Refresh${JELLYFIN_SCAN_QUERY}`,
       {
         method: 'POST',
         headers: jellyfinAuthHeaders(token),

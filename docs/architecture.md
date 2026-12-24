@@ -177,8 +177,8 @@ contract is inventoried in the
 ## Background work
 
 One BullMQ queue (`mediarr`) with a single worker (concurrency 2) handles
-thirteen job types: platform jobs (`module.sync`, `media-server.health`,
-`indexer.health`) and per-module jobs (`*.import`, `*.metadata-refresh`,
+fourteen job types: platform jobs (`module.sync`, `library.scan`,
+`media-server.health`, `indexer.health`) and per-module jobs (`*.import`, `*.metadata-refresh`,
 `*.regrade`).
 
 Scheduled work (idempotent schedulers, re-armed on every boot):
@@ -229,7 +229,9 @@ files directly — attribution works from provider ids, paths, and filenames.
    `media_items`. Sync uses incremental change detection — the server's
    modification time when present, otherwise a listing fingerprint (Jellyfin
    12.x omits modification dates). A daily sweep covers everything; single
-   libraries or whole servers can also be synced manually.
+   libraries or whole servers can also be synced manually. After a download
+   import places files, a `library.scan` job asks the media servers to scan
+   the affected libraries — retrying while one is down — and a sync follows.
 4. **Map content types to modules:** Jellyfin `movies`, `tvshows`,
    `music*`, and `books` libraries and Plex `movie`, `show`, and `artist`
    libraries map to the movies, TV, and music modules; everything else

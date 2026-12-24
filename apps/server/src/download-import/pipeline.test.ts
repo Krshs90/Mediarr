@@ -293,8 +293,10 @@ interface HarnessOptions {
   filedGrabs?: string[];
   insertFails?: boolean;
   syncFails?: boolean;
-  /** The #294 catch-up schedule throws (queue down). */
-  refreshFails?: boolean;
+  /** Recording this torrent's outcome throws (database down mid-sweep). */
+  recordFailsFor?: string;
+  /** Rows an earlier sweep left with a scan still owed (#294). */
+  pendingScanIds?: string[];
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -308,10 +310,13 @@ function createHarness(options: HarnessOptions = {}) {
   const rootFolders = options.rootFolders ?? [];
   const storedFormats = options.namingFormats ?? {};
   const rows = [...(options.tracked ?? [])];
+  const scansOwed = new Set(options.pendingScanIds);
+  /** Flipped by tests: the queue refuses the scan job, then recovers. */
+  const queue = { down: false };
 
   const importStore: DownloadImportStore = {
-    async record(row) {
-      if (options.insertFails === true) {
+    async record({ scanPending, ...row }) {
+      if (options.insertFails === true || options.recordFailsFor === row.torrentId) {
         throw new Error('database down');
       }
       const existing = rows.find(
@@ -322,6 +327,9 @@ function createHarness(options: HarnessOptions = {}) {
         if (existing.status === 'imported') {
           return null;
         }
+        if (scanPending) {
+          scansOwed.add(existing.id);
+        }
         return Object.assign(existing, row, { createdAt: new Date() });
       }
       const created: DownloadImportRow = {
@@ -330,6 +338,9 @@ function createHarness(options: HarnessOptions = {}) {
         createdAt: new Date(),
       };
       rows.push(created);
+      if (scanPending) {
+        scansOwed.add(created.id);
+      }
       return created;
     },
     async list(limit) {
@@ -342,6 +353,14 @@ function createHarness(options: HarnessOptions = {}) {
       return new Map(
         rows.filter((row) => row.clientId === clientId).map((row) => [row.torrentId, { ...row }]),
       );
+    },
+    async pendingScans() {
+      return rows
+        .filter((row) => scansOwed.has(row.id))
+        .map(({ id, moduleId }) => ({ id, moduleId }));
+    },
+    async clearPendingScans(ids) {
+      ids.forEach((id) => scansOwed.delete(id));
     },
   };
 
@@ -452,7 +471,7 @@ function createHarness(options: HarnessOptions = {}) {
   };
 
   let syncCalls = 0;
-  const refreshCalls: RootFolderModule[][] = [];
+  const scanCalls: RootFolderModule[][] = [];
   const deps: DownloadImportDeps = {
     clientService,
     importStore,
@@ -478,11 +497,11 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return `sync-job-${syncCalls}`;
     },
-    async schedulePostImportSync(moduleIds) {
-      refreshCalls.push([...moduleIds]);
-      if (options.refreshFails === true) {
+    async enqueueLibraryScan(moduleIds) {
+      if (queue.down) {
         throw new Error('queue down');
       }
+      scanCalls.push(moduleIds);
     },
   };
 
@@ -494,7 +513,9 @@ function createHarness(options: HarnessOptions = {}) {
     logger,
     rows,
     grabs,
-    refreshCalls,
+    scanCalls,
+    scansOwed,
+    queue,
     get syncCalls(): number {
       return syncCalls;
     },
@@ -1118,7 +1139,7 @@ describe('runDownloadImport — clients, sync, infrastructure', () => {
     // The #294 catch-up rides on placements: nothing placed, nothing
     // scheduled.
     expect(summary.refreshScheduled).toBe(false);
-    expect(harness.refreshCalls).toEqual([]);
+    expect(harness.scanCalls).toEqual([]);
   });
 
   it('survives a failed sync enqueue — the placements still stand', async () => {
@@ -1161,32 +1182,88 @@ describe('runDownloadImport — clients, sync, infrastructure', () => {
 
     expect(summary.refreshScheduled).toBe(true);
     // One schedule per sweep, carrying exactly the modules that got files.
-    expect(harness.refreshCalls).toEqual([['tv', 'movies']]);
+    expect(harness.scanCalls).toEqual([['tv', 'movies']]);
+    expect(harness.scansOwed.size).toBe(0);
   });
 
-  it('survives a failed catch-up schedule — the placements still stand (#294)', async () => {
-    const harness = createHarness({
-      refreshFails: true,
-      clients: [
-        { id: 'c1', torrents: [torrent({ id: 't1', category: 'tv', downloadPath: '/dl' })] },
-      ],
-      rootFolders: [rootFolder('tv', '/library')],
-    });
-    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+  it('scans for files placed before a torrent failed (#294)', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl/Show.S01E02.mkv', 2048);
+    // A different file already sits at the second target: a conflict.
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E02.mkv', 7);
 
     const summary = await harness.run();
 
-    expect(summary).toMatchObject({
-      imported: 1,
-      filesImported: 1,
-      syncEnqueued: true,
-      refreshScheduled: false,
-    });
-    expect(harness.rows[0]?.status).toBe('imported');
+    expect(summary).toMatchObject({ failed: 1, filesImported: 1, refreshScheduled: true });
+    expect(harness.scanCalls).toEqual([['tv']]);
+  });
+
+  it('keeps the scan owed while the queue is down, and the next sweep hands it over (#294)', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.queue.down = true;
+
+    const summary = await harness.run();
+
+    // The placement still stands.
+    expect(summary).toMatchObject({ imported: 1, syncEnqueued: true, refreshScheduled: false });
     expect(harness.logger.warn).toHaveBeenCalledWith(
       { code: 'schedule_failed' },
-      'Post-import library refresh scheduling failed',
+      'Post-import library scan scheduling failed',
     );
+
+    harness.queue.down = false;
+    const next = await harness.run();
+
+    expect(next).toMatchObject({ checked: 0, refreshScheduled: true });
+    expect(harness.scanCalls).toEqual([['tv']]);
+  });
+
+  it('hands over the scans of a sweep that aborts half way (#294)', async () => {
+    const harness = createHarness({
+      recordFailsFor: 't2',
+      clients: [
+        {
+          id: 'c1',
+          torrents: [
+            torrent({ id: 't1', category: 'tv', downloadPath: '/dl' }),
+            torrent({ id: 't2', category: 'radarr', downloadPath: '/dl2' }),
+          ],
+        },
+      ],
+      rootFolders: [rootFolder('tv', '/library/tv'), rootFolder('movies', '/library/movies')],
+    });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.fs.addFile('/dl2/The.Matrix.1999.1080p.BluRay.x264.mkv', 4096);
+
+    await expect(harness.run()).rejects.toThrow('database down');
+
+    expect(harness.scanCalls).toEqual([['tv']]);
+  });
+
+  it('hands over a scan the previous process died owing (#294)', async () => {
+    const harness = tvHarness({
+      tracked: [trackedRow({ status: 'imported', reason: null, filesImported: 1 })],
+      pendingScanIds: ['row-1'],
+    });
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ checked: 0, refreshScheduled: true });
+    expect(harness.scanCalls).toEqual([['tv']]);
+  });
+
+  it('scans for files an unrecorded attempt had already placed (#294)', async () => {
+    // The process died between placing the file and recording the torrent.
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E02.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, filesImported: 0, refreshScheduled: true });
+    expect(harness.scanCalls).toEqual([['tv']]);
   });
 
   it('propagates an insert failure — infrastructure failures are loud', async () => {
@@ -1702,7 +1779,22 @@ describe('retryDownloadImport (#281)', () => {
     const result = await retryDownloadImport(harness.deps, row, harness.logger);
 
     expect(result).toMatchObject({ kind: 'retried', row: { status: 'imported' } });
-    expect(harness.refreshCalls).toEqual([['tv']]);
+    expect(harness.scanCalls).toEqual([['tv']]);
+  });
+
+  it('frees the import lock before the scan hand-off (#294)', async () => {
+    const harness = tvHarness({ tracked: [trackedRow()] });
+    harness.fs.addFile('/dl/Show.S01E02.1080p.mkv', 2048);
+    let lockWasFree = false;
+    harness.deps.enqueueLibraryScan = async () => {
+      const release = harness.deps.importLock.tryAcquire();
+      lockWasFree = release !== null;
+      release?.();
+    };
+
+    await retryDownloadImport(harness.deps, trackedRow(), harness.logger);
+
+    expect(lockWasFree).toBe(true);
   });
 
   it('answers torrent_gone when the torrent left the client', async () => {

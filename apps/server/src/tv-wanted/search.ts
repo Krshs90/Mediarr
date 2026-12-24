@@ -211,26 +211,24 @@ export async function runTvWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - TV_WANTED_SEARCH_COOLDOWN_MS);
+  // The #294 shield: an episode whose import landed recently is left out even
+  // while the library has not caught up — the sweep must not grab it a
+  // second time.
+  const recentlyImported = await deps.grabStore.recentlyImportedEpisodeIds(
+    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
+  );
   // Over-fetch: the SQL limit applies before the in-flight and
   // single-episode filters, so pull extra and slice to the budget after.
   const rows = await deps.wantedStore.listWanted(
     now,
     cooldownBefore,
     TV_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
   );
   const inFlight = await deps.grabStore.inFlightEpisodeIds();
-  // The #294 shield: an episode whose import landed recently is skipped
-  // even while the library has not caught up — the sweep must not grab
-  // it a second time.
-  const recentlyImported = await deps.grabStore.recentlyImportedEpisodeIds(
-    new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
-  );
   const targets = rows
     .filter(
-      (row) =>
-        SINGLE_EPISODE_PATTERN.test(row.episodeNumber) &&
-        !inFlight.has(row.episodeId) &&
-        !recentlyImported.has(row.episodeId),
+      (row) => SINGLE_EPISODE_PATTERN.test(row.episodeNumber) && !inFlight.has(row.episodeId),
     )
     .slice(0, TV_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;

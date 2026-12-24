@@ -131,8 +131,8 @@ export interface DownloadGrabStore {
   inFlightBookIds(): Promise<Set<string>>;
   /**
    * Item ids shielded from the wanted sweeps by a recent successful import
-   * (#294): those whose grab is `imported` and was created within the shield
-   * window. The files are in the library, but the media server may not have
+   * (#294): those whose grab was stamped `imported` within the shield
+   * window, however long the download itself took. The files are in the library, but the media server may not have
    * scanned them yet, so the item still looks missing — the sweeps must not
    * grab it a second time until the shield expires.
    */
@@ -200,7 +200,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
     async stampStatusByTorrent(clientId, torrentId, status, reason) {
       const updated = await db
         .update(grabs)
-        .set({ status, reason })
+        .set({ status, reason, importedAt: status === 'imported' ? new Date() : null })
         .where(
           and(
             eq(grabs.clientId, clientId),
@@ -464,7 +464,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ episodeId: grabEpisodes.episodeId })
         .from(grabEpisodes)
         .innerJoin(grabs, eq(grabEpisodes.grabId, grabs.id))
-        .where(and(eq(grabs.status, 'imported'), gte(grabs.createdAt, since)));
+        .where(and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since)));
       return new Set(rows.map((row) => row.episodeId));
     },
 
@@ -473,7 +473,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ movieId: grabs.movieId })
         .from(grabs)
         .where(
-          and(eq(grabs.status, 'imported'), gte(grabs.createdAt, since), isNotNull(grabs.movieId)),
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.movieId)),
         );
       return new Set(
         rows
@@ -487,7 +487,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ albumId: grabs.albumId })
         .from(grabs)
         .where(
-          and(eq(grabs.status, 'imported'), gte(grabs.createdAt, since), isNotNull(grabs.albumId)),
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.albumId)),
         );
       return new Set(
         rows
@@ -501,7 +501,7 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .select({ bookId: grabs.bookId })
         .from(grabs)
         .where(
-          and(eq(grabs.status, 'imported'), gte(grabs.createdAt, since), isNotNull(grabs.bookId)),
+          and(eq(grabs.status, 'imported'), gte(grabs.importedAt, since), isNotNull(grabs.bookId)),
         );
       return new Set(
         rows

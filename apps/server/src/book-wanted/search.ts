@@ -202,21 +202,22 @@ export async function runBookWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - BOOK_WANTED_SEARCH_COOLDOWN_MS);
-  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
-  // extra and slice to the budget after.
-  const rows = await deps.wantedStore.listWanted(
-    cooldownBefore,
-    BOOK_WANTED_SEARCH_BUDGET * 4,
-  );
-  const inFlight = await deps.grabStore.inFlightBookIds();
-  // The #294 shield: a book whose import landed recently is skipped even
+  // The #294 shield: a book whose import landed recently is left out even
   // while the library has not caught up — the sweep must not grab it a
   // second time.
   const recentlyImported = await deps.grabStore.recentlyImportedBookIds(
     new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
   );
+  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
+  // extra and slice to the budget after.
+  const rows = await deps.wantedStore.listWanted(
+    cooldownBefore,
+    BOOK_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
+  );
+  const inFlight = await deps.grabStore.inFlightBookIds();
   const targets = rows
-    .filter((row) => !inFlight.has(row.bookId) && !recentlyImported.has(row.bookId))
+    .filter((row) => !inFlight.has(row.bookId))
     .slice(0, BOOK_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 

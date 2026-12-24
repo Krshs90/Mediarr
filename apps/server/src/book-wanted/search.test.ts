@@ -171,9 +171,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const deps: BookWantedSearchDeps = {
     wantedStore: {
-      async listWanted(_cooldownBefore, limit) {
+      async listWanted(_cooldownBefore, limit, excludeIds) {
         listWantedLimits.push(limit);
-        return options.wanted ?? [];
+        // Like the store: excluded first, then limited.
+        return (options.wanted ?? []).filter((row) => !excludeIds.has(row.bookId)).slice(0, limit);
       },
       async markSearched(bookIds) {
         markSearchedCalls.push([...bookIds]);
@@ -306,6 +307,19 @@ describe('runBookWantedSearch — gating and budget', () => {
     expect(summary.grabbed).toBe(0);
     expect(h.grabCalls).toHaveLength(0);
     expect(h.markSearchedCalls).toEqual([[eligible.bookId]]);
+  });
+
+  it('still reaches the rest of the queue behind a large shielded batch (#294)', async () => {
+    // Shielded rows are never marked searched, so they stay at the front of
+    // the queue: enough of them must not fill the whole fetch.
+    const shielded = Array.from({ length: BOOK_WANTED_SEARCH_BUDGET * 4 }, (_, i) => `imported-${i}`);
+    const h = createHarness({
+      wanted: [...shielded, 'eligible'].map((id) => bookRow({ bookId: id })),
+      recentlyImported: new Set(shielded),
+    });
+    const summary = await runBookWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([['eligible']]);
   });
 
   it('builds the "author title" query at mediaType books', async () => {

@@ -358,7 +358,11 @@ describe('refreshJellyfinLibrary (#294)', () => {
     // with device info; older servers use X-Emby-Token — both are sent.
     const { fn, calls } = fakeFetch([{}]);
     await refreshJellyfinLibrary('http://jf.local:8096', 'folder-1', 'api-key', fn);
-    expect(calls[0]?.url).toBe('http://jf.local:8096/Items/folder-1/Refresh?Recursive=true');
+    // Without the modes Jellyfin adds the file but fetches no metadata, and
+    // the import has no provider ids to match on.
+    expect(calls[0]?.url).toBe(
+      'http://jf.local:8096/Items/folder-1/Refresh?Recursive=true&metadataRefreshMode=Default&imageRefreshMode=Default',
+    );
     expect(calls[0]?.method).toBe('POST');
     expect(calls[0]?.headers?.['X-Emby-Token']).toBe('api-key');
     expect(calls[0]?.headers?.['Authorization']).toContain('Token="api-key"');
@@ -367,7 +371,7 @@ describe('refreshJellyfinLibrary (#294)', () => {
   it('encodes the section id into the path', async () => {
     const { fn, calls } = fakeFetch([{}]);
     await refreshJellyfinLibrary('http://jf.local:8096', 'folder 1', 'api-key', fn);
-    expect(calls[0]?.url).toContain('/Items/folder%201/Refresh?Recursive=true');
+    expect(calls[0]?.url).toContain('/Items/folder%201/Refresh?');
   });
 
   it('maps transport and status failures to static codes', async () => {

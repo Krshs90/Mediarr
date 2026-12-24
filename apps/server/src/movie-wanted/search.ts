@@ -208,21 +208,22 @@ export async function runMovieWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - MOVIE_WANTED_SEARCH_COOLDOWN_MS);
-  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
-  // extra and slice to the budget after.
-  const rows = await deps.wantedStore.listWanted(
-    cooldownBefore,
-    MOVIE_WANTED_SEARCH_BUDGET * 4,
-  );
-  const inFlight = await deps.grabStore.inFlightMovieIds();
-  // The #294 shield: a movie whose import landed recently is skipped even
+  // The #294 shield: a movie whose import landed recently is left out even
   // while the library has not caught up — the sweep must not grab it a
   // second time.
   const recentlyImported = await deps.grabStore.recentlyImportedMovieIds(
     new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
   );
+  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
+  // extra and slice to the budget after.
+  const rows = await deps.wantedStore.listWanted(
+    cooldownBefore,
+    MOVIE_WANTED_SEARCH_BUDGET * 4,
+    recentlyImported,
+  );
+  const inFlight = await deps.grabStore.inFlightMovieIds();
   const targets = rows
-    .filter((row) => !inFlight.has(row.movieId) && !recentlyImported.has(row.movieId))
+    .filter((row) => !inFlight.has(row.movieId))
     .slice(0, MOVIE_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 

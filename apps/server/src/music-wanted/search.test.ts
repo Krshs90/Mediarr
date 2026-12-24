@@ -173,9 +173,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const deps: MusicWantedSearchDeps = {
     wantedStore: {
-      async listWanted(_cooldownBefore, limit) {
+      async listWanted(_cooldownBefore, limit, excludeIds) {
         listWantedLimits.push(limit);
-        return options.wanted ?? [];
+        // Like the store: excluded first, then limited.
+        return (options.wanted ?? []).filter((row) => !excludeIds.has(row.albumId)).slice(0, limit);
       },
       async markSearched(albumIds) {
         markSearchedCalls.push([...albumIds]);
@@ -308,6 +309,19 @@ describe('runMusicWantedSearch — gating and budget', () => {
     expect(summary.grabbed).toBe(0);
     expect(h.grabCalls).toHaveLength(0);
     expect(h.markSearchedCalls).toEqual([[eligible.albumId]]);
+  });
+
+  it('still reaches the rest of the queue behind a large shielded batch (#294)', async () => {
+    // Shielded rows are never marked searched, so they stay at the front of
+    // the queue: enough of them must not fill the whole fetch.
+    const shielded = Array.from({ length: MUSIC_WANTED_SEARCH_BUDGET * 4 }, (_, i) => `imported-${i}`);
+    const h = createHarness({
+      wanted: [...shielded, 'eligible'].map((id) => albumRow({ albumId: id })),
+      recentlyImported: new Set(shielded),
+    });
+    const summary = await runMusicWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([['eligible']]);
   });
 
   it('builds the "artist album" query at mediaType music', async () => {

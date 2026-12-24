@@ -168,9 +168,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const deps: MovieWantedSearchDeps = {
     wantedStore: {
-      async listWanted(_cooldownBefore, limit) {
+      async listWanted(_cooldownBefore, limit, excludeIds) {
         listWantedLimits.push(limit);
-        return options.wanted ?? [];
+        // Like the store: excluded first, then limited.
+        return (options.wanted ?? []).filter((row) => !excludeIds.has(row.movieId)).slice(0, limit);
       },
       async markSearched(movieIds) {
         markSearchedCalls.push([...movieIds]);
@@ -307,6 +308,19 @@ describe('runMovieWantedSearch — gating and budget', () => {
     expect(summary.grabbed).toBe(0);
     expect(h.grabCalls).toHaveLength(0);
     expect(h.markSearchedCalls).toEqual([[eligible.movieId]]);
+  });
+
+  it('still reaches the rest of the queue behind a large shielded batch (#294)', async () => {
+    // Shielded rows are never marked searched, so they stay at the front of
+    // the queue: enough of them must not fill the whole fetch.
+    const shielded = Array.from({ length: MOVIE_WANTED_SEARCH_BUDGET * 4 }, (_, i) => `imported-${i}`);
+    const h = createHarness({
+      wanted: [...shielded, 'eligible'].map((id) => movieRow({ movieId: id })),
+      recentlyImported: new Set(shielded),
+    });
+    const summary = await runMovieWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([['eligible']]);
   });
 
   it('builds the "Title (Year)" query at mediaType movies', async () => {
