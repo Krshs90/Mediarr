@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { AuthProvider, LoginPage, RequireAuth } from './auth';
+import { AuthProvider, loginErrorMessage, LoginPage, RequireAuth } from './auth';
 import { api, ApiError } from './api';
 import type { UserDto } from '@mediarr/shared';
 
@@ -107,6 +107,21 @@ describe('LoginPage', () => {
     expect(await screen.findByText('Sign-in failed. Is the server reachable?')).toBeInTheDocument();
   });
 
+  it('shows the lockout wait on a 429', async () => {
+    vi.mocked(api.me).mockRejectedValue(new ApiError(401, null));
+    vi.mocked(api.login).mockRejectedValue(new ApiError(429, { error: 'rate_limited' }, 900));
+    const user = userEvent.setup();
+    renderWithAuth(<div />, { route: '/login', login: <LoginPage /> });
+
+    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Password'), 'hunter2-long');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(
+      await screen.findByText('Too many failed attempts. Try again in 15 minutes.'),
+    ).toBeInTheDocument();
+  });
+
   it('submits the credentials on a successful sign-in', async () => {
     vi.mocked(api.me).mockRejectedValue(new ApiError(401, null));
     vi.mocked(api.login).mockResolvedValue({ user: USER });
@@ -122,5 +137,30 @@ describe('LoginPage', () => {
     });
     expect(screen.queryByText('Invalid username or password.')).not.toBeInTheDocument();
     expect(screen.queryByText('Sign-in failed. Is the server reachable?')).not.toBeInTheDocument();
+  });
+});
+
+describe('loginErrorMessage (issue #296)', () => {
+  it('explains invalid credentials on 401', () => {
+    expect(loginErrorMessage(new ApiError(401, null))).toBe('Invalid username or password.');
+  });
+
+  it('includes the wait time on 429 when Retry-After is known', () => {
+    expect(loginErrorMessage(new ApiError(429, null, 45))).toBe(
+      'Too many failed attempts. Try again in 45 seconds.',
+    );
+    expect(loginErrorMessage(new ApiError(429, null, 120))).toBe(
+      'Too many failed attempts. Try again in 2 minutes.',
+    );
+    expect(loginErrorMessage(new ApiError(429, null))).toBe(
+      'Too many failed attempts. Please wait before trying again.',
+    );
+  });
+
+  it('keeps the reachability hint for network or unexpected failures', () => {
+    expect(loginErrorMessage(new Error('network'))).toBe('Sign-in failed. Is the server reachable?');
+    expect(loginErrorMessage(new ApiError(500, null))).toBe(
+      'Sign-in failed. Is the server reachable?',
+    );
   });
 });
