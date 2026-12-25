@@ -462,6 +462,46 @@ describe('runMusicImport — reason codes', () => {
     expect(summary.unparsed).toEqual([{ itemId: 'mi-3', reason: 'no_track_number' }]);
   });
 
+  it('writes disc folders to their own disc, unless the server reports one', async () => {
+    const path = (name: string) => ({
+      filePath: `/data/media/music/Pink Floyd/The Wall (1979)/${name}.flac`,
+    });
+    const store = fakeStore({
+      items: [
+        item('mi-1', path('CD1/01 - In the Flesh'), { title: 'In the Flesh' }),
+        item('mi-2', path('CD2/01 - Hey You'), { title: 'Hey You' }),
+        item('mi-3', { ...path('CD2/02 - Vera'), seasonNumber: 3 }, { title: 'Vera' }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.artists.map((artist) => artist.name)).toEqual(['Pink Floyd']);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['The Wall']);
+    expect(
+      store.state.tracks.map((track) => [track.discNumber, track.trackNumber, track.title]),
+    ).toEqual([
+      [1, 1, 'In the Flesh'],
+      [2, 1, 'Hey You'],
+      [3, 2, 'Vera'],
+    ]);
+  });
+
+  it('never takes the library folder for the artist of an album named "CD1"', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/media/music/Pink Floyd/CD1/01 - Time.flac' },
+          { title: 'Time', libraryRoots: ['/data/media/music'] },
+        ),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.artists.map((artist) => artist.name)).toEqual(['Pink Floyd']);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['CD1']);
+  });
+
   it('keeps the artist folder when the album folder contains " - "', async () => {
     const store = fakeStore({
       items: [

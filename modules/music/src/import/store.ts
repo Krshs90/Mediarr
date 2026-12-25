@@ -16,6 +16,8 @@ export interface MusicImportItemRow {
   year: number | null;
   /** Walker details (issue #86 contract); `details` is jsonb, so unknown. */
   details: Record<string, unknown> | null;
+  /** The folders of the item's library; absent when the server names none. */
+  libraryRoots?: readonly string[] | undefined;
 }
 
 /**
@@ -134,6 +136,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           title: schema.mediaItems.title,
           year: schema.mediaItems.year,
           details: schema.mediaItems.details,
+          libraryPath: schema.mediaLibraries.path,
         })
         .from(schema.mediaItems)
         .innerJoin(
@@ -149,6 +152,8 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
         title: row.title,
         year: row.year,
         details: (row.details ?? null) as Record<string, unknown> | null,
+        // The sync joins a library's folders with "|".
+        libraryRoots: row.libraryPath?.split('|').filter((root) => root !== ''),
       }));
     },
 

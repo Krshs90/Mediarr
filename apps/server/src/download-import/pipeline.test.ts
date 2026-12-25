@@ -1345,6 +1345,25 @@ describe('runDownloadImport — module coverage', () => {
     expect(harness.fs.get(`${album} - 10 - No Surprises.flac`)).toBeDefined();
   });
 
+  it('imports a multi-disc torrent under its artist, with same-named tracks on both discs', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl/music' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+    });
+    const folder = '/dl/music/Pink Floyd - The Wall (1979) [FLAC]';
+    harness.fs.addFile(`${folder}/CD1/01 - Intro.flac`, 8192);
+    harness.fs.addFile(`${folder}/CD2/01 - Intro.flac`, 4096);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    const album = '/library/Pink Floyd/The Wall (1979)';
+    expect(harness.fs.get(`${album}/CD1/Pink Floyd - The Wall - 01 - Intro.flac`)).toBeDefined();
+    expect(harness.fs.get(`${album}/CD2/Pink Floyd - The Wall - 01 - Intro.flac`)).toBeDefined();
+  });
+
   it('keeps the artist folder of a music torrent that carries one', async () => {
     const harness = createHarness({
       clients: [

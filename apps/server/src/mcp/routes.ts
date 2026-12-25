@@ -20,19 +20,19 @@
 import type { RequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { createMcpServer } from './server.js';
 
 export interface McpRoutesOptions {
   /**
-   * Server factory seam. Production wiring uses createMcpServer; tests
-   * inject one with a probe tool to assert the auth context reaches tool
-   * handlers.
+   * Server factory. Production wiring passes one over the tool deps
+   * (createMcpServer); tests inject one with a probe tool to assert the
+   * auth context reaches tool handlers. The handler builds one server per
+   * request and tears it down when that request's response closes.
    */
-  createServer?: () => McpServer;
+  createServer: () => McpServer;
 }
 
-export function mcpRoutes(options: McpRoutesOptions = {}): RequestHandler {
-  const createServer = options.createServer ?? createMcpServer;
+export function mcpRoutes(options: McpRoutesOptions): RequestHandler {
+  const { createServer } = options;
   return async (req, res) => {
     const transport = new StreamableHTTPServerTransport({
       // Explicitly stateless: no session id is generated or expected.
