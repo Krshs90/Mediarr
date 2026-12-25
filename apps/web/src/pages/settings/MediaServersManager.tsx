@@ -223,6 +223,12 @@ function ServerForm({
   });
   const testSavedMutation = useMutation({
     mutationFn: (id: string) => api.testMediaServer(id),
+    // The test result is persisted server-side; refetch so the row's health
+    // line follows it. Set here, not on mutate(), so it still runs when the
+    // form closes before the probe ends.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['media-servers'] });
+    },
   });
 
   // Empty credential fields are omitted: on create the server rejects with
@@ -408,7 +414,7 @@ function ServerForm({
         <button
           type="button"
           className={secondaryButtonClass}
-          disabled={testMutation.isPending}
+          disabled={testMutation.isPending || testSavedMutation.isPending}
           onClick={handleTest}
         >
           Test connection

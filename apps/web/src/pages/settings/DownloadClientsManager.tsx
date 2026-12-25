@@ -234,6 +234,15 @@ export function DownloadClientsManager() {
   );
 }
 
+/** The server's stored form of a URL, so equal addresses compare equal. */
+function normalizeUrl(raw: string): string {
+  try {
+    return new URL(raw.trim()).href.replace(/\/+$/, '');
+  } catch {
+    return raw;
+  }
+}
+
 function ClientForm({
   initial,
   onSaved,
@@ -275,22 +284,37 @@ function ClientForm({
   });
   const testSavedMutation = useMutation({
     mutationFn: (id: string) => api.testDownloadClient(id),
+    // The probe result is persisted server-side; refetch so the row's health
+    // line follows it. Set here, not on mutate(), so it still runs when the
+    // form closes before the probe ends.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['download-clients'] });
+    },
   });
+
+  const passwordBlank = password === '';
+  const hasStoredPassword = initial !== null && initial.username !== null;
+  const keepingStoredPassword =
+    hasStoredPassword && username === initial.username && passwordBlank;
+  const targetUnchanged =
+    initial !== null && initial.type === type && initial.url === normalizeUrl(url);
 
   /**
    * Builds the request, applying the field rules client-side: the credential
    * pair is all-or-nothing unless editing with the stored username unchanged
-   * and password left blank (keeping the stored password). Seed limits are
+   * and password left blank (keeping the stored password). The stored password
+   * only stays valid for the stored type and URL, so it is never sent to a
+   * different host (#295) — the server enforces the same rule. Seed limits are
    * positive numbers (minutes whole); on edit an empty seed field sends an
    * explicit null — that is how a stored limit gets cleared.
    */
   function buildRequest(): { ok: true; request: DownloadClientRequest } | { ok: false; error: string } {
-    const keepingStoredPassword =
-      initial !== null &&
-      initial.username !== null &&
-      username === initial.username &&
-      // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison
-      password === '';
+    if (hasStoredPassword && passwordBlank && !targetUnchanged) {
+      return {
+        ok: false,
+        error: 'Changing the URL or type requires entering the username and password again.',
+      };
+    }
     if (!keepingStoredPassword && (username === '') !== (password === '')) {
       return { ok: false, error: 'A username and password are both required — or neither.' };
     }
@@ -373,14 +397,7 @@ function ClientForm({
 
   function handleTest() {
     setError(null);
-    const keepingStoredPassword =
-      initial !== null &&
-      initial.username !== null &&
-      username === initial.username &&
-      // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison
-      password === '';
-    const unchangedTarget = initial !== null && initial.type === type && initial.url === url;
-    if (keepingStoredPassword && unchangedTarget) {
+    if (keepingStoredPassword && targetUnchanged) {
       testSavedMutation.mutate(initial.id, {
         onSuccess: (result) => setTestResult(result),
         onError: (err) => {
@@ -607,7 +624,7 @@ function ClientForm({
         <button
           type="button"
           className={secondaryButtonClass}
-          disabled={testMutation.isPending}
+          disabled={testMutation.isPending || testSavedMutation.isPending}
           onClick={handleTest}
         >
           Test connection

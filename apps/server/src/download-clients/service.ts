@@ -347,9 +347,10 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
       if (pair !== null) {
         username = pair.username;
         password = encryptSecret(requireCredentialKey(), pair.password);
-      } else if (typeChanged && password !== null) {
-        // A stored credential belongs to the old integration; switching type
-        // requires supplying the new one (same posture as media servers).
+      } else if ((typeChanged || url !== existing.url) && password !== null) {
+        // A stored credential belongs to the integration and address it was
+        // entered for; changing either requires supplying it again, so it is
+        // never sent to a different host (#295).
         throw new DownloadClientError(400, 'credential_required');
       }
       // Seed limits (#33): an omitted field keeps the stored value, null
@@ -401,9 +402,12 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
       if (!row) {
         throw new DownloadClientError(404, 'not_found');
       }
+      const { type, url, username, password } = row;
+      const probed = { type, url, username, password };
       const result = await probeOutcome(clientFor(row));
-      // Persist so the health sweep and the UI share one source of truth.
-      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });
+      // Persist so the health sweep and the UI share one source of truth —
+      // unless the row was edited while the probe ran.
+      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() }, probed);
       return result;
     },
 
