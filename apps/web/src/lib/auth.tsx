@@ -1,7 +1,7 @@
-import { createContext, useContext, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router-dom';
-import { api, ApiError } from './api';
+import { api, ApiError, onUnauthorized } from './api';
 import type { UserDto } from '@mediarr/shared';
 
 interface AuthContextValue {
@@ -20,6 +20,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: api.me,
     retry: false,
   });
+
+  useEffect(() => onUnauthorized(() => queryClient.setQueryData(['me'], null)), [queryClient]);
 
   const user = meQuery.data?.user ?? null;
 
@@ -59,6 +61,36 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function formatRetryWait(seconds: number | undefined): string | null {
+  if (seconds === undefined || seconds <= 0) return null;
+  if (seconds < 60) return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+}
+
+function isInsecureRemoteOrigin(): boolean {
+  const { protocol, hostname } = window.location;
+  return (
+    protocol === 'http:' &&
+    hostname !== 'localhost' &&
+    hostname !== '127.0.0.1' &&
+    hostname !== '[::1]'
+  );
+}
+
+export function loginErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401) return 'Invalid username or password.';
+    if (err.status === 429) {
+      const wait = formatRetryWait(err.retryAfterSeconds);
+      return wait
+        ? `Too many failed attempts. Try again in ${wait}.`
+        : 'Too many failed attempts. Please wait before trying again.';
+    }
+  }
+  return 'Sign-in failed. Is the server reachable?';
+}
+
 export function LoginPage() {
   const { user, login } = useAuth();
   const [error, setError] = useState<string | null>(null);
@@ -72,11 +104,7 @@ export function LoginPage() {
     try {
       await login(String(form.get('username') ?? ''), String(form.get('password') ?? ''));
     } catch (err) {
-      setError(
-        err instanceof ApiError && err.status === 401
-          ? 'Invalid username or password.'
-          : 'Sign-in failed. Is the server reachable?',
-      );
+      setError(loginErrorMessage(err));
     }
   }
 
@@ -85,6 +113,12 @@ export function LoginPage() {
       <div className="w-full max-w-sm rounded-xl border border-zinc-800 bg-zinc-900 p-8 shadow-lg">
         <h1 className="mb-1 text-2xl font-bold tracking-tight text-indigo-400">Mediarr</h1>
         <p className="mb-6 text-sm text-zinc-400">Sign in to your media suite</p>
+        {isInsecureRemoteOrigin() && (
+          <p className="mb-4 rounded-lg border border-amber-900 bg-amber-950/40 px-3 py-2 text-xs text-amber-300">
+            You are connecting over plain HTTP. Production builds mark session cookies as
+            Secure, so browsers will only keep you signed in over HTTPS.
+          </p>
+        )}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label htmlFor="username" className="mb-1 block text-sm font-medium text-zinc-300">

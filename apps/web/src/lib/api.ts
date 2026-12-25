@@ -79,10 +79,34 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly body: unknown,
+    readonly retryAfterSeconds?: number,
   ) {
     super(`API error ${status}`);
     this.name = 'ApiError';
   }
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/** Subscribe to 401 responses from authenticated API calls. */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    const remaining = Math.ceil((dateMs - Date.now()) / 1000);
+    return remaining > 0 ? remaining : undefined;
+  }
+  return undefined;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -92,7 +116,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    throw new ApiError(res.status, await res.json().catch(() => null));
+    const error = new ApiError(
+      res.status,
+      await res.json().catch(() => null),
+      parseRetryAfterSeconds(res.headers.get('Retry-After')),
+    );
+    if (res.status === 401 && path !== '/api/v1/auth/login') {
+      for (const listener of unauthorizedListeners) listener();
+    }
+    throw error;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
