@@ -542,4 +542,106 @@ describe('createMusicBrainzClient — caching + throttling', () => {
     expect(slept).toEqual([1_100, 1_100]);
     expect(starts).toEqual([0, 1_100, 2_200]);
   });
+
+  it('shares one upstream request between identical parallel lookups', async () => {
+    const { impl, urls } = fakeFetch([{ status: 200, body: SEARCH_BODY }]);
+    const slept: number[] = [];
+    const provider = client({
+      fetchImpl: impl,
+      minRequestIntervalMs: 1_100,
+      sleep: async (ms) => {
+        slept.push(ms);
+      },
+    });
+
+    const results = await Promise.all(Array.from({ length: 10 }, () => provider.searchArtists('a')));
+
+    expect(urls).toHaveLength(1);
+    expect(slept).toHaveLength(0);
+    for (const result of results) expect(result).toEqual(results[0]);
+  });
+
+  it('shares a failure with parallel callers but retries it afterwards', async () => {
+    const { impl, urls } = fakeFetch([
+      { status: 500, body: {} },
+      { status: 200, body: SEARCH_BODY },
+    ]);
+    const provider = client({ fetchImpl: impl });
+
+    await Promise.all([
+      expectReason(provider.searchArtists('a'), 'upstream'),
+      expectReason(provider.searchArtists('a'), 'upstream'),
+    ]);
+    expect(urls).toHaveLength(1);
+
+    await expect(provider.searchArtists('a')).resolves.toBeDefined();
+    expect(urls).toHaveLength(2);
+  });
+
+  it('rejects a burst beyond the queue limit instead of queueing past the timeout', async () => {
+    let time = 0;
+    const starts: number[] = [];
+    const provider = client({
+      fetchImpl: async () => {
+        starts.push(time);
+        return { status: 200, json: async () => SEARCH_BODY };
+      },
+      now: () => time,
+      minRequestIntervalMs: 1_100,
+      sleep: async (ms) => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        time += ms;
+      },
+    });
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 60 }, (_, index) => provider.searchArtists(`artist ${index}`)),
+    );
+
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(rejected).toHaveLength(60 - starts.length);
+    expect(rejected.length).toBeGreaterThan(0);
+    for (const { reason } of rejected) {
+      expect(reason).toBeInstanceOf(MusicMetadataError);
+      expect((reason as MusicMetadataError).reason).toBe('rate_limited');
+    }
+    // Every accepted request starts within the default 10 s fetch timeout.
+    expect(Math.max(...starts)).toBeLessThan(10_000);
+
+    // The queue drains, so later lookups are accepted again.
+    await expect(provider.searchArtists('later')).resolves.toBeDefined();
+  });
+
+  it('does not cache a cover lookup that was refused by a full queue', async () => {
+    let openGate: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    let searches: Array<Promise<unknown>> = [];
+    const provider = client({
+      fetchImpl: async (url) => {
+        if (url.includes('/ws/2/release-group/')) {
+          // Fill the queue before getAlbum asks for its cover.
+          searches = Array.from({ length: 8 }, (_, index) =>
+            provider.searchArtists(`artist ${index}`),
+          );
+          return { status: 200, json: async () => GROUP_BODY };
+        }
+        const body = url.includes('coverartarchive.org') ? CASA_FRONT_BODY : SEARCH_BODY;
+        return { status: 200, json: async () => body };
+      },
+      minRequestIntervalMs: 1_100,
+      sleep: () => gate,
+    });
+
+    const refused = await provider.getAlbum(GROUP_MBID);
+    expect(refused?.coverArtUrl).toBeNull();
+
+    openGate();
+    await Promise.all(searches);
+    const retried = await provider.getAlbum(GROUP_MBID);
+    expect(retried?.coverArtUrl).toBe('https://archive.example/front-500.jpg');
+  });
 });

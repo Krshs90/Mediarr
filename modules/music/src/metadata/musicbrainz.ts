@@ -38,6 +38,12 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 /** One request per second keeps well under MusicBrainz's anonymous limits. */
 const DEFAULT_MIN_REQUEST_INTERVAL_MS = 1_100;
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000;
+/**
+ * Lookups allowed to wait for a throttle slot. At the default interval the
+ * last one starts within ~9 s, inside DEFAULT_TIMEOUT_MS; any more are
+ * refused as rate_limited rather than left hanging.
+ */
+const MAX_QUEUED_REQUESTS = 8;
 /** MB's UA policy wants "App/Version (contact)"; the repo URL is the contact. */
 const DEFAULT_USER_AGENT = 'Mediarr (https://github.com/brandenk514/Mediarr)';
 const SEARCH_PAGE_SIZE = 20;
@@ -292,13 +298,30 @@ export function createMusicBrainzClient(
   // Serialize slot reservations so parallel calls cannot read the same
   // lastRequestAt and fire together (#299).
   let throttleTail: Promise<void> = Promise.resolve();
+  let queuedRequests = 0;
+  // Lookups under way, by URL, so identical parallel calls share one slot.
+  const inFlight = new Map<string, Promise<unknown>>();
 
   const baseHeaders: Record<string, string> = {
     accept: 'application/json',
     'user-agent': userAgent,
   };
 
+  function shareInFlight<T>(url: string, load: () => Promise<T>): Promise<T> {
+    const pending = inFlight.get(url);
+    if (pending) return pending as Promise<T>;
+    const started = load().finally(() => {
+      inFlight.delete(url);
+    });
+    inFlight.set(url, started);
+    return started;
+  }
+
   async function waitForThrottleSlot(): Promise<void> {
+    if (queuedRequests >= MAX_QUEUED_REQUESTS) {
+      throw new MusicMetadataError('rate_limited');
+    }
+    queuedRequests += 1;
     const previous = throttleTail;
     let release: (() => void) | undefined;
     throttleTail = new Promise<void>((resolve) => {
@@ -312,6 +335,7 @@ export function createMusicBrainzClient(
       }
       lastRequestAt = now();
     } finally {
+      queuedRequests -= 1;
       release?.();
     }
   }
@@ -335,7 +359,10 @@ export function createMusicBrainzClient(
     if (cached && cached.expiresAt > timestamp) {
       return cached.value as T;
     }
+    return shareInFlight(url, () => fetchAndCache(url, schema));
+  }
 
+  async function fetchAndCache<T>(url: string, schema: z.ZodType<T>): Promise<T> {
     const response = await throttledFetch(url);
 
     if (response.status === 404) {
@@ -374,12 +401,19 @@ export function createMusicBrainzClient(
     return parsed.data;
   }
 
-  /** Best-effort CASA fetch: anything but a parseable manifest yields null. */
+  /**
+   * Best-effort CASA fetch: anything but a parseable manifest yields null.
+   * Only a full throttle queue throws: CASA was never asked, so the caller
+   * must not cache that as an answer.
+   */
   async function fetchCasaBestEffort(url: string): Promise<unknown> {
     let response: MusicBrainzFetchResponse;
     try {
       response = await throttledFetch(url);
-    } catch {
+    } catch (error) {
+      if (error instanceof MusicMetadataError && error.reason === 'rate_limited') {
+        throw error;
+      }
       return null;
     }
     if (response.status < 200 || response.status >= 300) {
@@ -399,10 +433,17 @@ export function createMusicBrainzClient(
     if (cached && cached.expiresAt > timestamp) {
       return cached.value as string | null;
     }
-    const body = await fetchCasaBestEffort(url);
-    const coverUrl = body === null ? null : frontCoverUrl(body);
-    cache.set(url, { expiresAt: now() + cacheTtlMs, value: coverUrl });
-    return coverUrl;
+    return shareInFlight(url, async () => {
+      let body: unknown;
+      try {
+        body = await fetchCasaBestEffort(url);
+      } catch {
+        return null;
+      }
+      const coverUrl = body === null ? null : frontCoverUrl(body);
+      cache.set(url, { expiresAt: now() + cacheTtlMs, value: coverUrl });
+      return coverUrl;
+    });
   }
 
   return {
