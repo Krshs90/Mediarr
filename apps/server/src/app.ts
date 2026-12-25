@@ -3,6 +3,14 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { API_PREFIX } from '@mediarr/shared';
 import { JOB_NAMES, type JobName } from '@mediarr/queue';
+import {
+  createTmdbClient,
+  createTvCalendarStore,
+  createTvSeriesStore,
+} from '@mediarr/module-tv';
+import { createMovieLibraryStore, createTmdbMovieClient } from '@mediarr/module-movies';
+import { createMusicBrainzClient, createMusicLibraryStore } from '@mediarr/module-music';
+import { createBooksLibraryStore, createOpenLibraryClient } from '@mediarr/module-books';
 import type { Logger } from './lib/logger.js';
 import { authRoutes } from './auth/routes.js';
 import { requireAdmin, requireAuth } from './auth/middleware.js';
@@ -101,6 +109,9 @@ import { createApiTokenService } from './api-tokens/service.js';
 import { apiTokenRoutes } from './api-tokens/routes.js';
 import { mcpAuthContext } from './mcp/auth.js';
 import { mcpRoutes } from './mcp/routes.js';
+import { createMcpServer } from './mcp/server.js';
+import { createDbLibrarySearch } from './mcp/library-search.js';
+import type { McpToolDeps } from './mcp/tools.js';
 import type { ModuleRegistry } from './modules/registry.js';
 import { createModuleVisibilityStore } from './modules/visibility.js';
 import { moduleVisibilityRoutes } from './modules/visibility-routes.js';
@@ -224,12 +235,41 @@ export function createApp(deps: AppDeps): Express {
     requireAuthMiddleware,
     apiTokenRoutes({ service: apiTokenService }),
   );
-  // MCP endpoint (issue #216): stateless Streamable HTTP for agents. It
-  // reuses the exact bearer chain above — a token that works on REST works
-  // here — and the global express.json() has already parsed POST bodies,
-  // which the SDK transport consumes through its documented pre-parsed-body
-  // path, so no raw-body middleware is needed on this mount.
-  app.use(`${API_PREFIX}/mcp`, requireAuthMiddleware, mcpAuthContext(), mcpRoutes());
+  // MCP endpoint (issues #216/#217): stateless Streamable HTTP for agents.
+  // It reuses the exact bearer chain above — a token that works on REST
+  // works here — and the global express.json() has already parsed POST
+  // bodies, which the SDK transport consumes through its documented
+  // pre-parsed-body path, so no raw-body middleware is needed on this
+  // mount. The read tools (slice C) consume the deps bundle below: module
+  // stores over the db, metadata providers from config — the same posture
+  // the module routers take, TMDB gated on the API key, the anonymous
+  // providers always built — and the indexer fan-out the module context
+  // already carries. Built once; the endpoint's per-request servers
+  // register the same stateless tools against them.
+  const mcpToolDeps: McpToolDeps = {
+    librarySearch: createDbLibrarySearch(deps.db),
+    tvSeriesStore: createTvSeriesStore(deps.db),
+    tvCalendarStore: createTvCalendarStore(deps.db),
+    movieLibraryStore: createMovieLibraryStore(deps.db),
+    musicLibraryStore: createMusicLibraryStore(deps.db),
+    booksLibraryStore: createBooksLibraryStore(deps.db),
+    tvMetadataProvider: deps.config.tmdbApiKey
+      ? createTmdbClient({ apiKey: deps.config.tmdbApiKey })
+      : null,
+    movieMetadataProvider: deps.config.tmdbApiKey
+      ? createTmdbMovieClient({ apiKey: deps.config.tmdbApiKey })
+      : null,
+    musicMetadataProvider: createMusicBrainzClient(),
+    booksMetadataProvider: createOpenLibraryClient(),
+    indexerSearch: deps.moduleCtx.indexerSearch,
+    logger: deps.logger,
+  };
+  app.use(
+    `${API_PREFIX}/mcp`,
+    requireAuthMiddleware,
+    mcpAuthContext(),
+    mcpRoutes({ createServer: () => createMcpServer(mcpToolDeps) }),
+  );
   app.get(`${API_PREFIX}/modules`, requireAuthMiddleware, (_req, res) => {
     res.json(deps.registry.list());
   });

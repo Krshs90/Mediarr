@@ -1767,6 +1767,37 @@ export const INDEXER_SEARCH_RESPONSE = z.object({
 export type IndexerSearchResponse = z.infer<typeof INDEXER_SEARCH_RESPONSE>;
 
 /**
+ * Library text-search hit (M16 slice C, issue #217): one tracked entity
+ * matching a query. `type` says which entity the id addresses — a music
+ * artist and a music album are different types — and `context` carries the
+ * parent's name for child entities (an album's artist, a book's author),
+ * null for top-level entities. The id is the library row's primary key:
+ * the same key the get_item MCP tool resolves.
+ */
+export const LIBRARY_SEARCH_HIT = z.object({
+  module: z.enum(['tv', 'movies', 'music', 'books']),
+  type: z.enum(['series', 'movie', 'artist', 'album', 'author', 'book']),
+  id: z.string(),
+  /** The entity's title — or name, for artists and authors. */
+  title: z.string(),
+  /** Parent name for child entities; null for top-level entities. */
+  context: z.string().nullable(),
+  /** Release year for movies, albums and books; null otherwise or unknown. */
+  year: z.number().nullable(),
+  monitored: z.boolean(),
+});
+export type LibrarySearchHit = z.infer<typeof LIBRARY_SEARCH_HIT>;
+
+/**
+ * Library search outcome: hits grouped by module and entity type, each
+ * group ordered by title. The MCP search_library tool's output shape.
+ */
+export const LIBRARY_SEARCH_RESPONSE = z.object({
+  results: z.array(LIBRARY_SEARCH_HIT),
+});
+export type LibrarySearchResponse = z.infer<typeof LIBRARY_SEARCH_RESPONSE>;
+
+/**
  * A tracked music artist (M6, issue #40). Artists anchor the Lidarr-parity
  * album/track hierarchy; artistMbid is the MusicBrainz provider key (#39),
  * null until the artist is matched.
