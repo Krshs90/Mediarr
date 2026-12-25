@@ -44,12 +44,6 @@ export const TV_FAILED_GRAB_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /** Per-episode search-result cap fed into the filter. */
 const SEARCH_RESULT_LIMIT = 25;
 
-/**
- * Single-episode rows only: episode numbers are text ("5-6" ranges), and
- * a range can't be addressed by an SxxExx query — those stay manual grabs.
- */
-const SINGLE_EPISODE_PATTERN = /^\d+$/;
-
 export interface TvWantedSearchDeps {
   wantedStore: TvWantedStore;
   grabStore: Pick<
@@ -125,7 +119,7 @@ async function searchAndGrab(
   qualities: TvQuality[],
   now: Date,
 ): Promise<string[]> {
-  // The budget filter admits single-episode rows only, so the number is safe.
+  // The store lists single-episode rows only, so the number is safe.
   const targetEpisode = Number(episode.episodeNumber);
   const query = `${episode.seriesTitle} S${pad2(episode.seasonNumber)}E${pad2(targetEpisode)}`;
   const response = await deps.indexerSearch.search({
@@ -228,26 +222,22 @@ export async function runTvWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - TV_WANTED_SEARCH_COOLDOWN_MS);
-  // The #294 shield: an episode whose import landed recently is left out even
-  // while the library has not caught up — the sweep must not grab it a
-  // second time.
+  // Left out in the query, before its limit: dropped afterwards, they would
+  // hold their place at the front of the queue and block everything behind
+  // them (#389). Two kinds: episodes with a grab in flight, and the #294 shield —
+  // an episode whose import landed recently, while the library has not caught
+  // up. In-flight is read first, so a grab that finishes importing between
+  // the two reads shows up in the second.
+  const inFlight = await deps.grabStore.inFlightEpisodeIds();
   const recentlyImported = await deps.grabStore.recentlyImportedEpisodeIds(
     new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
   );
-  // Over-fetch: the SQL limit applies before the in-flight and
-  // single-episode filters, so pull extra and slice to the budget after.
-  const rows = await deps.wantedStore.listWanted(
+  const targets = await deps.wantedStore.listWanted(
     now,
     cooldownBefore,
-    TV_WANTED_SEARCH_BUDGET * 4,
-    recentlyImported,
+    TV_WANTED_SEARCH_BUDGET,
+    new Set([...inFlight, ...recentlyImported]),
   );
-  const inFlight = await deps.grabStore.inFlightEpisodeIds();
-  const targets = rows
-    .filter(
-      (row) => SINGLE_EPISODE_PATTERN.test(row.episodeNumber) && !inFlight.has(row.episodeId),
-    )
-    .slice(0, TV_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 
   // One profile read per distinct series, cached for the sweep.

@@ -21,7 +21,7 @@ import type { BookWantedRow } from './store.js';
 /**
  * The wanted-book sweep (#176) against fakes — no Postgres, no indexers,
  * no download clients. The books-side mirror of the wanted-album suite
- * (#161): the enabled-indexer bail, the over-fetch + budget slice, the
+ * (#161): the enabled-indexer bail, the search budget, the
  * in-flight filter, author-level profile resolution (assigned → default
  * fallback, corruption skip, per-author caching), the release filters
  * (grabbable link, the two-entity name check, the quality-profile
@@ -260,15 +260,13 @@ describe('runBookWantedSearch — gating and budget', () => {
     expect(h.markSearchedCalls).toEqual([]);
   });
 
-  it('over-fetches the budget and slices candidates to it', async () => {
+  it('asks the store for one budget of candidates', async () => {
     const wanted = Array.from({ length: BOOK_WANTED_SEARCH_BUDGET + 5 }, (_, index) =>
       bookRow({ bookId: `book-${index}` }),
     );
     const h = createHarness({ wanted, searchResults: [] });
     const summary = await runBookWantedSearch(h.deps, logger);
-    // The SQL limit is applied before the in-flight filter, so the store
-    // is asked for 4x the budget.
-    expect(h.listWantedLimits).toEqual([BOOK_WANTED_SEARCH_BUDGET * 4]);
+    expect(h.listWantedLimits).toEqual([BOOK_WANTED_SEARCH_BUDGET]);
     expect(summary.candidates).toBe(BOOK_WANTED_SEARCH_BUDGET);
     expect(h.searchRequests).toHaveLength(BOOK_WANTED_SEARCH_BUDGET);
   });
@@ -284,6 +282,32 @@ describe('runBookWantedSearch — gating and budget', () => {
     const summary = await runBookWantedSearch(h.deps, logger);
     expect(summary.candidates).toBe(1);
     expect(h.searchRequests[0]!.query).toBe('Andy Weir The Martian');
+  });
+
+  it('reaches the queue behind a large in-flight batch (#389)', async () => {
+    const waiting = Array.from({ length: 40 }, () => bookRow());
+    const eligible = bookRow();
+    const h = createHarness({
+      wanted: [...waiting, eligible],
+      inFlight: new Set(waiting.map((row) => row.bookId)),
+      searchResults: [],
+    });
+    const summary = await runBookWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([[eligible.bookId]]);
+  });
+
+  it('does not re-grab a book whose import lands between the two reads (#389)', async () => {
+    const row = bookRow();
+    const h = createHarness({ wanted: [row], searchResults: [release()] });
+    let imported = false;
+    const readThenImport = (visible: boolean) => {
+      imported = true;
+      return new Set(visible ? [row.bookId] : []);
+    };
+    h.deps.grabStore.inFlightBookIds = async () => readThenImport(!imported);
+    h.deps.grabStore.recentlyImportedBookIds = async () => readThenImport(imported);
+    expect(await runBookWantedSearch(h.deps, logger)).toMatchObject({ candidates: 0, grabbed: 0 });
   });
 
   it('does not re-grab a book whose import landed recently — the #294 shield', async () => {

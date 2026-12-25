@@ -22,7 +22,7 @@ import type { MovieWantedRow } from './store.js';
 /**
  * The wanted-movie sweep (#145) against fakes — no Postgres, no indexers,
  * no download clients. The movie-side mirror of the wanted-episode suite:
- * the enabled-indexer bail, the over-fetch + budget slice, the in-flight
+ * the enabled-indexer bail, the search budget, the in-flight
  * filter, profile resolution (assigned → default fallback, corruption
  * skip, per-movie caching), the release filters (grabbable link, movie
  * title match, the remake-blocking year rule, quality-profile compliance,
@@ -258,15 +258,13 @@ describe('runMovieWantedSearch — gating and budget', () => {
     expect(h.markSearchedCalls).toEqual([]);
   });
 
-  it('over-fetches the budget and slices candidates to it', async () => {
+  it('asks the store for one budget of candidates', async () => {
     const wanted = Array.from({ length: MOVIE_WANTED_SEARCH_BUDGET + 5 }, (_, index) =>
       movieRow({ movieId: `movie-${index}` }),
     );
     const h = createHarness({ wanted, searchResults: [] });
     const summary = await runMovieWantedSearch(h.deps, logger);
-    // The SQL limit is applied before the in-flight filter, so the store
-    // is asked for 4x the budget.
-    expect(h.listWantedLimits).toEqual([MOVIE_WANTED_SEARCH_BUDGET * 4]);
+    expect(h.listWantedLimits).toEqual([MOVIE_WANTED_SEARCH_BUDGET]);
     expect(summary.candidates).toBe(MOVIE_WANTED_SEARCH_BUDGET);
     expect(h.searchRequests).toHaveLength(MOVIE_WANTED_SEARCH_BUDGET);
   });
@@ -282,6 +280,32 @@ describe('runMovieWantedSearch — gating and budget', () => {
     const summary = await runMovieWantedSearch(h.deps, logger);
     expect(summary.candidates).toBe(1);
     expect(h.searchRequests[0]!.query).toBe("Ocean's Eleven (2001)");
+  });
+
+  it('reaches the queue behind a large in-flight batch (#389)', async () => {
+    const waiting = Array.from({ length: 40 }, () => movieRow());
+    const eligible = movieRow();
+    const h = createHarness({
+      wanted: [...waiting, eligible],
+      inFlight: new Set(waiting.map((row) => row.movieId)),
+      searchResults: [],
+    });
+    const summary = await runMovieWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([[eligible.movieId]]);
+  });
+
+  it('does not re-grab a movie whose import lands between the two reads (#389)', async () => {
+    const row = movieRow();
+    const h = createHarness({ wanted: [row], searchResults: [release()] });
+    let imported = false;
+    const readThenImport = (visible: boolean) => {
+      imported = true;
+      return new Set(visible ? [row.movieId] : []);
+    };
+    h.deps.grabStore.inFlightMovieIds = async () => readThenImport(!imported);
+    h.deps.grabStore.recentlyImportedMovieIds = async () => readThenImport(imported);
+    expect(await runMovieWantedSearch(h.deps, logger)).toMatchObject({ candidates: 0, grabbed: 0 });
   });
 
   it('does not re-grab a movie whose import landed recently — the #294 shield', async () => {

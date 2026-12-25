@@ -21,8 +21,8 @@ import type { TvWantedEpisodeRow } from './store.js';
 /**
  * The wanted-episode sweep (#29) against fakes — no Postgres, no indexers,
  * no download clients. The decision logic under test: the enabled-indexer
- * bail, the over-fetch + budget slice, the single-episode and in-flight
- * filters, profile resolution (assigned → default fallback, corruption
+ * bail, the search budget, the in-flight
+ * exclusion, profile resolution (assigned → default fallback, corruption
  * skip, per-series caching), the release filters (grabbable link, series +
  * episode match, quality-profile compliance, guid dedupe with the failed
  * cooldown), best-release selection, per-episode error isolation, and the
@@ -261,32 +261,54 @@ describe('runTvWantedSearch — gating and budget', () => {
     expect(h.markSearchedCalls).toEqual([]);
   });
 
-  it('over-fetches the budget and slices candidates to it', async () => {
+  it('asks the store for one budget of candidates', async () => {
     const wanted = Array.from({ length: TV_WANTED_SEARCH_BUDGET + 5 }, (_, index) =>
       episodeRow({ episodeId: `ep-${index}`, episodeNumber: String(index + 1) }),
     );
     const h = createHarness({ wanted, searchResults: [] });
     const summary = await runTvWantedSearch(h.deps, logger);
-    // The SQL limit is applied before the in-flight/single-episode filters,
-    // so the store is asked for 4x the budget.
-    expect(h.listWantedLimits).toEqual([TV_WANTED_SEARCH_BUDGET * 4]);
+    expect(h.listWantedLimits).toEqual([TV_WANTED_SEARCH_BUDGET]);
     expect(summary.candidates).toBe(TV_WANTED_SEARCH_BUDGET);
     expect(h.searchQueries).toHaveLength(TV_WANTED_SEARCH_BUDGET);
   });
 
-  it('excludes multi-episode ranges and in-flight episodes', async () => {
-    const ranged = episodeRow({ episodeId: 'ep-range', episodeNumber: '5-6' });
+  it('excludes episodes with an in-flight grab', async () => {
     const inFlight = episodeRow({ episodeId: 'ep-inflight' });
-    const eligible = episodeRow({ episodeId: 'ep-ok', episodeNumber: '7' });
+    const eligible = episodeRow({ episodeId: 'ep-ok' });
     const h = createHarness({
-      wanted: [ranged, inFlight, eligible],
+      wanted: [inFlight, eligible],
       inFlight: new Set(['ep-inflight']),
       searchResults: [],
     });
     const summary = await runTvWantedSearch(h.deps, logger);
     expect(summary.candidates).toBe(1);
-    // Only the eligible episode is searched, with its own SxxExx query.
-    expect(h.searchQueries).toEqual(['Abbott Elementary S01E07']);
+    expect(h.markSearchedCalls).toEqual([['ep-ok']]);
+  });
+
+  it('reaches the queue behind a large in-flight batch (#389)', async () => {
+    const waiting = Array.from({ length: 40 }, () => episodeRow());
+    const eligible = episodeRow();
+    const h = createHarness({
+      wanted: [...waiting, eligible],
+      inFlight: new Set(waiting.map((row) => row.episodeId)),
+      searchResults: [],
+    });
+    const summary = await runTvWantedSearch(h.deps, logger);
+    expect(summary.candidates).toBe(1);
+    expect(h.markSearchedCalls).toEqual([[eligible.episodeId]]);
+  });
+
+  it('does not re-grab an episode whose import lands between the two reads (#389)', async () => {
+    const row = episodeRow();
+    const h = createHarness({ wanted: [row], searchResults: [release()] });
+    let imported = false;
+    const readThenImport = (visible: boolean) => {
+      imported = true;
+      return new Set(visible ? [row.episodeId] : []);
+    };
+    h.deps.grabStore.inFlightEpisodeIds = async () => readThenImport(!imported);
+    h.deps.grabStore.recentlyImportedEpisodeIds = async () => readThenImport(imported);
+    expect(await runTvWantedSearch(h.deps, logger)).toMatchObject({ candidates: 0, grabbed: 0 });
   });
 
   it('does not re-grab an episode whose import landed recently — the #294 shield', async () => {

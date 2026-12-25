@@ -201,23 +201,21 @@ export async function runMusicWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - MUSIC_WANTED_SEARCH_COOLDOWN_MS);
-  // The #294 shield: an album whose import landed recently is left out even
-  // while the library has not caught up — the sweep must not grab it a
-  // second time.
+  // Left out in the query, before its limit: dropped afterwards, they would
+  // hold their place at the front of the queue and block everything behind
+  // them (#389). Two kinds: albums with a grab in flight, and the #294 shield —
+  // an album whose import landed recently, while the library has not caught
+  // up. In-flight is read first, so a grab that finishes importing between
+  // the two reads shows up in the second.
+  const inFlight = await deps.grabStore.inFlightAlbumIds();
   const recentlyImported = await deps.grabStore.recentlyImportedAlbumIds(
     new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
   );
-  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
-  // extra and slice to the budget after.
-  const rows = await deps.wantedStore.listWanted(
+  const targets = await deps.wantedStore.listWanted(
     cooldownBefore,
-    MUSIC_WANTED_SEARCH_BUDGET * 4,
-    recentlyImported,
+    MUSIC_WANTED_SEARCH_BUDGET,
+    new Set([...inFlight, ...recentlyImported]),
   );
-  const inFlight = await deps.grabStore.inFlightAlbumIds();
-  const targets = rows
-    .filter((row) => !inFlight.has(row.albumId))
-    .slice(0, MUSIC_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 
   // One profile read per distinct artist assignment, cached for the sweep.

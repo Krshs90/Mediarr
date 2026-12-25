@@ -208,23 +208,21 @@ export async function runMovieWantedSearch(
   }
 
   const cooldownBefore = new Date(now.getTime() - MOVIE_WANTED_SEARCH_COOLDOWN_MS);
-  // The #294 shield: a movie whose import landed recently is left out even
-  // while the library has not caught up — the sweep must not grab it a
-  // second time.
+  // Left out in the query, before its limit: dropped afterwards, they would
+  // hold their place at the front of the queue and block everything behind
+  // them (#389). Two kinds: movies with a grab in flight, and the #294 shield —
+  // a movie whose import landed recently, while the library has not caught
+  // up. In-flight is read first, so a grab that finishes importing between
+  // the two reads shows up in the second.
+  const inFlight = await deps.grabStore.inFlightMovieIds();
   const recentlyImported = await deps.grabStore.recentlyImportedMovieIds(
     new Date(now.getTime() - RECENT_IMPORT_GRAB_WINDOW_MS),
   );
-  // Over-fetch: the SQL limit applies before the in-flight filter, so pull
-  // extra and slice to the budget after.
-  const rows = await deps.wantedStore.listWanted(
+  const targets = await deps.wantedStore.listWanted(
     cooldownBefore,
-    MOVIE_WANTED_SEARCH_BUDGET * 4,
-    recentlyImported,
+    MOVIE_WANTED_SEARCH_BUDGET,
+    new Set([...inFlight, ...recentlyImported]),
   );
-  const inFlight = await deps.grabStore.inFlightMovieIds();
-  const targets = rows
-    .filter((row) => !inFlight.has(row.movieId))
-    .slice(0, MOVIE_WANTED_SEARCH_BUDGET);
   summary.candidates = targets.length;
 
   // One profile read per distinct movie, cached for the sweep.
