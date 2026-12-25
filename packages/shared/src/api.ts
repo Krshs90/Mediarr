@@ -1333,6 +1333,21 @@ export const DOWNLOAD_CLIENT_HEALTH = DOWNLOAD_CLIENT_TEST_RESULT.extend({
 export type DownloadClientHealth = z.infer<typeof DOWNLOAD_CLIENT_HEALTH>;
 
 /**
+ * One remote path mapping (#336): a path prefix as the download client
+ * reports it, and the path prefix the Mediarr server sees the same files
+ * under. The import pipeline resolves a torrent's save path through these
+ * (longest matching prefix wins) before any filesystem operation; a
+ * client with no mappings is assumed to share paths 1:1 with the server.
+ * Both sides are absolute Linux paths — the server and its download
+ * clients run containers on one host. The length cap is Linux's PATH_MAX.
+ */
+export const REMOTE_PATH_MAPPING = z.object({
+  clientPath: z.string().max(4096),
+  serverPath: z.string().max(4096),
+});
+export type RemotePathMapping = z.infer<typeof REMOTE_PATH_MAPPING>;
+
+/**
  * A download-client configuration. Never carries the password — only the
  * fact that one is configured; the username is not secret and is exposed
  * so the settings UI (#33) can show it.
@@ -1361,6 +1376,12 @@ export const DOWNLOAD_CLIENT_DTO = z.object({
    * seeding time.
    */
   seedLimitMinutes: z.number().nullable(),
+  /**
+   * Remote path mappings (#336): ordered client-path → server-path
+   * prefix pairs applied when the import pipeline resolves a torrent's
+   * save path; empty = paths assumed 1:1.
+   */
+  remotePathMappings: z.array(REMOTE_PATH_MAPPING),
 });
 export type DownloadClientDto = z.infer<typeof DOWNLOAD_CLIENT_DTO>;
 
@@ -1382,6 +1403,11 @@ export const DOWNLOAD_CLIENT_REQUEST = z.object({
   // the common case.
   seedRatioLimit: z.number().finite().positive().nullable().optional(),
   seedLimitMinutes: z.number().int().positive().nullable().optional(),
+  // Remote path mappings (#336). On update: omitted keeps the stored
+  // list, an empty array clears it. The count cap keeps a malformed
+  // request from stuffing the settings row; the service enforces the
+  // path semantics (absolute, normalized, unambiguous prefixes).
+  remotePathMappings: z.array(REMOTE_PATH_MAPPING).max(100).optional(),
 });
 export type DownloadClientRequest = z.infer<typeof DOWNLOAD_CLIENT_REQUEST>;
 

@@ -102,6 +102,9 @@ const CLIENT_A: DownloadClientDto = {
   health: null,
   seedRatioLimit: 2,
   seedLimitMinutes: null,
+  // Alpha carries one remote path mapping, Beta none — the mapping rows
+  // re-seed from the stored row just like the seed limits do (#279 pattern).
+  remotePathMappings: [{ clientPath: '/downloads', serverPath: '/data/torrents' }],
 };
 // Both seed limits differ on purpose — they re-seed from the stored row, so
 // the stale form would carry Alpha's ratio into Beta's minutes field.
@@ -115,6 +118,7 @@ const CLIENT_B: DownloadClientDto = {
   health: null,
   seedRatioLimit: null,
   seedLimitMinutes: 300,
+  remotePathMappings: [],
 };
 
 const DEFAULTS: DownloadAcquisitionDefaults = {
@@ -260,6 +264,8 @@ describe('settings manager edit forms (#279)', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Alpha');
     // jest-dom reads type=number inputs numerically (empty as null).
     expect(screen.getByLabelText('Seed ratio limit')).toHaveValue(2);
+    expect(screen.getByLabelText('Client path 1')).toHaveValue('/downloads');
+    expect(screen.getByLabelText('Server path 1')).toHaveValue('/data/torrents');
 
     await clickRowEdit(user, 1);
     expect(await screen.findByRole('heading', { name: 'Edit Beta' })).toBeInTheDocument();
@@ -269,6 +275,8 @@ describe('settings manager edit forms (#279)', () => {
     // Named for what it limits: idle time, not total seeding time (#284).
     expect(screen.getByLabelText('Idle-seeding limit (minutes)')).toHaveValue(300);
     expect(screen.getByText('Seed limits: 300 min idle')).toBeInTheDocument();
+    // Beta has no mappings: its rows replace Alpha's, not merge into them.
+    expect(screen.queryByLabelText('Client path 1')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(
@@ -280,7 +288,58 @@ describe('settings manager edit forms (#279)', () => {
       url: CLIENT_B.url,
       seedRatioLimit: null,
       seedLimitMinutes: 300,
+      remotePathMappings: [],
     });
+  });
+
+  it('edits remote path mappings and saves them as the full replacement list', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.downloadClients).mockResolvedValue([CLIENT_A, CLIENT_B]);
+    vi.mocked(api.downloadClientDefaults).mockResolvedValue(DEFAULTS);
+    vi.mocked(api.updateDownloadClient).mockResolvedValue(CLIENT_A);
+    renderManager(<DownloadClientsManager />);
+
+    await clickRowEdit(user, 0);
+    expect(screen.getByLabelText('Client path 1')).toHaveValue('/downloads');
+
+    await user.click(screen.getByRole('button', { name: 'Add mapping' }));
+    await user.type(screen.getByLabelText('Client path 2'), '/media');
+    await user.type(screen.getByLabelText('Server path 2'), '/srv/media');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByRole('button', { name: 'Add download client' }),
+    ).toBeInTheDocument();
+    expect(vi.mocked(api.updateDownloadClient)).toHaveBeenCalledWith('dl-a', {
+      name: 'Alpha',
+      type: 'transmission',
+      url: CLIENT_A.url,
+      seedRatioLimit: 2,
+      seedLimitMinutes: null,
+      remotePathMappings: [
+        { clientPath: '/downloads', serverPath: '/data/torrents' },
+        { clientPath: '/media', serverPath: '/srv/media' },
+      ],
+    });
+  });
+
+  it('refuses a half-filled mapping row before saving', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.downloadClients).mockResolvedValue([CLIENT_A, CLIENT_B]);
+    vi.mocked(api.downloadClientDefaults).mockResolvedValue(DEFAULTS);
+    renderManager(<DownloadClientsManager />);
+
+    await clickRowEdit(user, 1);
+    await user.click(screen.getByRole('button', { name: 'Add mapping' }));
+    await user.type(screen.getByLabelText('Client path 1'), '/downloads');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByText(
+        'Every remote path mapping needs both a client path and a server path.',
+      ),
+    ).toBeInTheDocument();
+    expect(vi.mocked(api.updateDownloadClient)).not.toHaveBeenCalled();
   });
 
   it('re-seeds and saves the switched-to row for root folders', async () => {

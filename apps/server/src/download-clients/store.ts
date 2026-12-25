@@ -1,6 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
-import type { DownloadClientHealth, DownloadClientType } from '@mediarr/shared';
+import type {
+  DownloadClientHealth,
+  DownloadClientType,
+  RemotePathMapping,
+} from '@mediarr/shared';
 
 /**
  * Minimal persistence surface the download-client service needs, so
@@ -22,6 +26,8 @@ export interface DownloadClientRow {
   /** Seed limits applied at add time (#33); null = no limit. */
   seedRatioLimit: number | null;
   seedLimitMinutes: number | null;
+  /** Remote path mappings (#336), jsonb; validated against REMOTE_PATH_MAPPING on read. */
+  remotePathMappings: unknown;
 }
 
 export interface DownloadClientStore {
@@ -35,6 +41,7 @@ export interface DownloadClientStore {
     password: string | null;
     seedRatioLimit: number | null;
     seedLimitMinutes: number | null;
+    remotePathMappings: RemotePathMapping[];
   }): Promise<DownloadClientRow>;
   update(
     id: string,
@@ -46,6 +53,7 @@ export interface DownloadClientStore {
       password?: string | null;
       seedRatioLimit?: number | null;
       seedLimitMinutes?: number | null;
+      remotePathMappings?: RemotePathMapping[];
     },
   ): Promise<DownloadClientRow | null>;
   remove(id: string): Promise<boolean>;

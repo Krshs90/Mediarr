@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DownloadClientDto,
   DownloadImportSettings,
+  RemotePathMapping,
   RootFolderModule,
   TorrentDto,
 } from '@mediarr/shared';
@@ -192,7 +193,7 @@ function createFakeFs(): FakeFs {
   };
 }
 
-function fakeClientDto(id: string): DownloadClientDto {
+function fakeClientDto(id: string, remotePathMappings: RemotePathMapping[] = []): DownloadClientDto {
   return {
     id,
     name: `client-${id}`,
@@ -203,6 +204,7 @@ function fakeClientDto(id: string): DownloadClientDto {
     health: null,
     seedRatioLimit: null,
     seedLimitMinutes: null,
+    remotePathMappings,
   };
 }
 
@@ -277,6 +279,8 @@ interface FakeClient {
   fileListFails?: boolean;
   /** When true, listTorrents throws (the unreachable-client path). */
   listFails?: boolean;
+  /** The client's remote path mappings (#336); absent = none configured. */
+  remotePathMappings?: RemotePathMapping[];
 }
 
 interface HarnessOptions {
@@ -378,7 +382,7 @@ function createHarness(options: HarnessOptions = {}) {
 
   const clientService = {
     async list(): Promise<DownloadClientDto[]> {
-      return clients.map((client) => fakeClientDto(client.id));
+      return clients.map((client) => fakeClientDto(client.id, client.remotePathMappings ?? []));
     },
     async listTorrents(clientId: string): Promise<TorrentDto[]> {
       const client = clients.find((candidate) => candidate.id === clientId);
@@ -526,9 +530,9 @@ function createHarness(options: HarnessOptions = {}) {
 }
 
 function tvHarness(
-  options: HarnessOptions & Pick<FakeClient, 'files' | 'fileListFails'> = {},
+  options: HarnessOptions & Pick<FakeClient, 'files' | 'fileListFails' | 'remotePathMappings'> = {},
 ): ReturnType<typeof createHarness> {
-  const { files, fileListFails, ...harnessOptions } = options;
+  const { files, fileListFails, remotePathMappings, ...harnessOptions } = options;
   return createHarness({
     clients: [
       {
@@ -538,6 +542,7 @@ function tvHarness(
         ],
         ...(files === undefined ? {} : { files }),
         ...(fileListFails === undefined ? {} : { fileListFails }),
+        ...(remotePathMappings === undefined ? {} : { remotePathMappings }),
       },
     ],
     rootFolders: [rootFolder('tv', '/library')],
@@ -1916,5 +1921,55 @@ describe('retryDownloadImport (#281)', () => {
 
     release?.();
     expect(await harness.run()).toMatchObject({ checked: 1, imported: 1 });
+  });
+});
+
+describe('remote path mappings (#336)', () => {
+  it('imports a torrent whose client-side path differs from the server-side mount', async () => {
+    // The client container reports '/dl/…'; the server sees the same files
+    // under '/data/dl' through its own mount of the same directory.
+    const harness = tvHarness({
+      remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/dl' }],
+      files: { t1: [{ name: 'Show.S01E02.1080p.mkv', size: 2048, complete: true }] },
+    });
+    harness.fs.addFile('/data/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 1 });
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
+  });
+
+  it('uses the client path unchanged when the client has no mappings', async () => {
+    // The file exists only under the would-be server path — with no mapping
+    // configured the sweep still looks at '/dl/…' and fails loudly, exactly
+    // as it did before mappings existed.
+    const harness = tvHarness({
+      files: { t1: [{ name: 'Show.S01E02.1080p.mkv', size: 2048, complete: true }] },
+    });
+    harness.fs.addFile('/data/dl/Show.S01E02.1080p.mkv', 2048);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 0, failed: 1 });
+    expect(harness.rows[0]?.reason).toBe('io_error');
+  });
+
+  it('applies the mappings on a manual retry too', async () => {
+    const harness = tvHarness({
+      remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/dl' }],
+      files: { t1: [{ name: 'Show.S01E02.1080p.mkv', size: 2048, complete: true }] },
+    });
+    harness.fs.addFile('/data/dl/Show.S01E02.1080p.mkv', 2048);
+    const row = trackedRow();
+    harness.rows.push(row);
+
+    const result = await retryDownloadImport(harness.deps, row, harness.logger);
+
+    expect(result).toMatchObject({
+      kind: 'retried',
+      row: { status: 'imported', filesImported: 1 },
+    });
+    expect(harness.fs.get('/library/Show/Season 01/Show - S01E02.mkv')).toBeDefined();
   });
 });

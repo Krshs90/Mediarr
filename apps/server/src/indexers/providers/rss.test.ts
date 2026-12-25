@@ -258,6 +258,7 @@ describe('rss release grabs end-to-end (#243)', () => {
       health: null,
       seedRatioLimit: null,
       seedLimitMinutes: null,
+      remotePathMappings: [],
     };
     const defaults: DownloadAcquisitionDefaults = {
       defaultClients: { tv: 'c1', movies: null, music: null, books: null },

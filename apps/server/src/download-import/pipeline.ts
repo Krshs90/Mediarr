@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { DownloadImportMode, DownloadImportSettings, RootFolderModule, TorrentDto } from '@mediarr/shared';
+import type {
+  DownloadImportMode,
+  DownloadImportSettings,
+  RemotePathMapping,
+  RootFolderModule,
+  TorrentDto,
+} from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
 import { parseMusicQuality } from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
@@ -12,6 +18,7 @@ import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js'
 import { isRetryDue, selectExpiredSentGrabs, type SentGrab, type TrackedImport } from './failures.js';
 import { errnoCode, type FsOps } from './fsops.js';
 import type { ImportLock } from './lock.js';
+import { resolveClientPath } from './path-mapping.js';
 import { resolveTorrentId } from './sent-grabs.js';
 import type { DownloadImportSettingsStore } from './settings.js';
 import type { DownloadImportRow, DownloadImportStore } from './store.js';
@@ -307,6 +314,8 @@ async function importTorrent(
   torrent: TorrentDto,
   context: TorrentImportContext,
   grab: DownloadGrabRow | null,
+  /** The client's remote path mappings (#336); empty = paths assumed 1:1. */
+  remotePathMappings: readonly RemotePathMapping[],
 ): Promise<TorrentOutcome | null> {
   const classification = classifyCategory(torrent.category);
   if (classification.kind === 'unclassified') {
@@ -328,6 +337,9 @@ async function importTorrent(
       filesSkipped: 0,
     };
   }
+  // #336: the client names paths as its container sees them; translate
+  // through this client's mappings before any filesystem operation.
+  const savePath = resolveClientPath(torrent.downloadPath, remotePathMappings);
   const rootFolder = resolveRootFolder(context.rootFolders, moduleId, grab);
   if (rootFolder === null) {
     return {
@@ -348,7 +360,7 @@ async function importTorrent(
     );
     return null;
   }
-  const files = selectMediaFiles(torrentFiles, torrent.downloadPath, moduleId);
+  const files = selectMediaFiles(torrentFiles, savePath, moduleId);
   if (files.length === 0) {
     return { status: 'failed', reason: 'no_files', moduleId, filesImported: 0, filesSkipped: 0 };
   }
@@ -664,7 +676,13 @@ async function sweepClients(
         }
         let outcome: TorrentOutcome | null;
         try {
-          outcome = await importTorrent(client.id, torrent, context, grab);
+          outcome = await importTorrent(
+            client.id,
+            torrent,
+            context,
+            grab,
+            client.remotePathMappings,
+          );
         } catch (error) {
           // A safety net: importTorrent reports its own IO failures, so
           // reaching here means an unexpected fault. Record it (never
@@ -826,7 +844,12 @@ async function retryLocked(
   logger: DownloadImportLogger,
 ): Promise<DownloadImportRetryResult> {
   let torrents: TorrentDto[];
+  // #336: the retry resolves paths through the client's stored mappings
+  // exactly like the sweep — one list() read carries them.
+  let remotePathMappings: readonly RemotePathMapping[];
   try {
+    const client = (await deps.clientService.list()).find((entry) => entry.id === row.clientId);
+    remotePathMappings = client?.remotePathMappings ?? [];
     torrents = await deps.clientService.listTorrents(row.clientId);
   } catch (error) {
     logger.warn(
@@ -853,7 +876,7 @@ async function retryLocked(
       'Grab attribution lookup failed',
     );
   }
-  const outcome = await importTorrent(row.clientId, torrent, context, grab);
+  const outcome = await importTorrent(row.clientId, torrent, context, grab, remotePathMappings);
   if (outcome === null) {
     // The client couldn't name the torrent's files — no verdict, nothing
     // recorded; the caller answers "try again later".

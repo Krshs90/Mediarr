@@ -52,6 +52,7 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
         health: null,
         seedRatioLimit: row.seedRatioLimit,
         seedLimitMinutes: row.seedLimitMinutes,
+        remotePathMappings: row.remotePathMappings,
       };
       rows.push(created);
       return { ...created };
@@ -66,6 +67,7 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
       if (patch.password !== undefined) row.password = patch.password;
       if (patch.seedRatioLimit !== undefined) row.seedRatioLimit = patch.seedRatioLimit;
       if (patch.seedLimitMinutes !== undefined) row.seedLimitMinutes = patch.seedLimitMinutes;
+      if (patch.remotePathMappings !== undefined) row.remotePathMappings = patch.remotePathMappings;
       return { ...row };
     },
     async remove(id) {
@@ -93,6 +95,7 @@ function seedRow(overrides: Partial<DownloadClientRow> = {}): DownloadClientRow 
     health: null,
     seedRatioLimit: null,
     seedLimitMinutes: null,
+    remotePathMappings: [],
     ...overrides,
   };
 }
@@ -517,5 +520,63 @@ describe('download-client defaults + seed routes (#33)', () => {
     });
     expect(badBody.status).toBe(400);
     expect(await badBody.json()).toEqual({ error: 'invalid_request' });
+  });
+});
+
+describe('remote path mapping routes (#336)', () => {
+  it('round-trips mappings through create, list and update', async () => {
+    const store = createFakeStore();
+    const base = await mount(store);
+    const created = await fetch(`${base}/download-clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...BASE_REQUEST,
+        remotePathMappings: [{ clientPath: '/downloads/', serverPath: '/data/torrents' }],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as Record<string, unknown>;
+    // The service normalizes on the way in: trailing separators are stripped.
+    expect(createdBody.remotePathMappings).toEqual([
+      { clientPath: '/downloads', serverPath: '/data/torrents' },
+    ]);
+
+    const listed = (await (await fetch(`${base}/download-clients`)).json()) as Array<
+      Record<string, unknown>
+    >;
+    expect(listed[0]!.remotePathMappings).toEqual([
+      { clientPath: '/downloads', serverPath: '/data/torrents' },
+    ]);
+
+    // An omitted list keeps the stored one; an empty array clears it.
+    const kept = await fetch(`${base}/download-clients/${createdBody.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, name: 'Renamed' }),
+    });
+    expect(((await kept.json()) as Record<string, unknown>).remotePathMappings).toEqual([
+      { clientPath: '/downloads', serverPath: '/data/torrents' },
+    ]);
+    const cleared = await fetch(`${base}/download-clients/${createdBody.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...BASE_REQUEST, remotePathMappings: [] }),
+    });
+    expect(((await cleared.json()) as Record<string, unknown>).remotePathMappings).toEqual([]);
+  });
+
+  it('rejects malformed mapping entries with the shared invalid_request code', async () => {
+    const base = await mount(createFakeStore());
+    const res = await fetch(`${base}/download-clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...BASE_REQUEST,
+        remotePathMappings: [{ clientPath: 'downloads', serverPath: '/data' }],
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid_request' });
   });
 });

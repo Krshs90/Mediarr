@@ -6,11 +6,13 @@ import type {
   DownloadClientRequest,
   DownloadClientTestResult,
   DownloadClientType,
+  RemotePathMapping,
   TorrentAddRequest,
   TorrentAddResult,
   TorrentDto,
 } from '@mediarr/shared';
-import { DOWNLOAD_CLIENT_HEALTH, ROOT_FOLDER_MODULE } from '@mediarr/shared';
+import { DOWNLOAD_CLIENT_HEALTH, REMOTE_PATH_MAPPING, ROOT_FOLDER_MODULE } from '@mediarr/shared';
+import { z } from 'zod';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { classifyCategory } from '../download-import/categories.js';
 import type { HttpFetch } from '../media-servers/clients.js';
@@ -85,6 +87,7 @@ function toDto(row: DownloadClientRow): DownloadClientDto {
     health: parseHealth(row.health),
     seedRatioLimit: row.seedRatioLimit,
     seedLimitMinutes: row.seedLimitMinutes,
+    remotePathMappings: parseRemotePathMappings(row.remotePathMappings),
   };
 }
 
@@ -92,6 +95,12 @@ function toDto(row: DownloadClientRow): DownloadClientDto {
 function parseHealth(value: unknown): DownloadClientHealth | null {
   const parsed = DOWNLOAD_CLIENT_HEALTH.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/** jsonb is untyped at the DB boundary — a malformed stored list reads as no mappings. */
+function parseRemotePathMappings(value: unknown): RemotePathMapping[] {
+  const parsed = z.array(REMOTE_PATH_MAPPING).safeParse(value);
+  return parsed.success ? parsed.data : [];
 }
 
 /**
@@ -193,6 +202,43 @@ function validateCategoryDefault(value: string, moduleId: string): void {
   }
 }
 
+/**
+ * Remote path mapping semantics (#336), on top of the request schema's
+ * shape caps: both paths must be absolute — the server and its download
+ * clients run on Linux path semantics — line-break-free like every other
+ * path-ish field, trimmed with trailing separators stripped so matching
+ * is unambiguous, and no two entries may share a client-path prefix:
+ * longest-prefix matching could not pick between them.
+ */
+export function normalizeRemotePathMappings(
+  mappings: RemotePathMapping[],
+): RemotePathMapping[] {
+  const seen = new Set<string>();
+  return mappings.map((mapping) => {
+    const clientPath = normalizeMappingPath(mapping.clientPath);
+    const serverPath = normalizeMappingPath(mapping.serverPath);
+    if (seen.has(clientPath)) {
+      throw new DownloadClientError(400, 'invalid_request');
+    }
+    seen.add(clientPath);
+    return { clientPath, serverPath };
+  });
+}
+
+function normalizeMappingPath(value: string): string {
+  rejectLineBreaks(value);
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('/')) {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  const stripped = trimmed.replace(/\/+$/, '');
+  // '/' alone would match every path — a configuration mistake, not a mapping.
+  if (stripped === '') {
+    throw new DownloadClientError(400, 'invalid_request');
+  }
+  return stripped;
+}
+
 /** The credential pair rule: both fields or neither, never one alone. */
 function resolveCredentialPair(
   request: DownloadClientRequest,
@@ -271,6 +317,12 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         username = pair.username;
         password = encryptSecret(requireCredentialKey(), pair.password);
       }
+      // Remote path mappings (#336): omitted reads as no mappings — the
+      // common case is a client sharing the server's paths 1:1.
+      const remotePathMappings =
+        request.remotePathMappings === undefined
+          ? []
+          : normalizeRemotePathMappings(request.remotePathMappings);
       const row = await deps.store.insert({
         name: request.name.trim(),
         type: request.type,
@@ -279,6 +331,7 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         password,
         seedRatioLimit: request.seedRatioLimit ?? null,
         seedLimitMinutes: request.seedLimitMinutes ?? null,
+        remotePathMappings,
       });
       return toDto(row);
     },
@@ -309,6 +362,13 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         request.seedLimitMinutes === undefined
           ? existing.seedLimitMinutes
           : request.seedLimitMinutes;
+      // Remote path mappings (#336): an omitted field keeps the stored
+      // list — re-parsed, so a hand-edited row is normalized away — and
+      // an explicit array replaces it; an empty one clears.
+      const remotePathMappings =
+        request.remotePathMappings === undefined
+          ? parseRemotePathMappings(existing.remotePathMappings)
+          : normalizeRemotePathMappings(request.remotePathMappings);
       const row = await deps.store.update(id, {
         name: request.name.trim(),
         type: request.type,
@@ -317,6 +377,7 @@ export function createDownloadClientService(deps: DownloadClientServiceDeps): Do
         password,
         seedRatioLimit,
         seedLimitMinutes,
+        remotePathMappings,
       });
       if (!row) {
         throw new DownloadClientError(404, 'not_found');

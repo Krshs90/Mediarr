@@ -1,0 +1,1 @@
+ALTER TABLE "download_clients" ADD COLUMN "remote_path_mappings" jsonb DEFAULT '[]'::jsonb NOT NULL;

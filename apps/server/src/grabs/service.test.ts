@@ -48,6 +48,7 @@ function clientDto(overrides: Partial<DownloadClientDto> = {}): DownloadClientDt
     health: null,
     seedRatioLimit: null,
     seedLimitMinutes: null,
+    remotePathMappings: [],
     ...overrides,
   };
 }
