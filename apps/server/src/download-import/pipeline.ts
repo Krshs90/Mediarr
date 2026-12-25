@@ -7,7 +7,7 @@ import type {
   TorrentDto,
 } from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
-import { parseMusicQuality } from '@mediarr/module-music';
+import { indexLooseTrackNumbers, musicFolderKey, parseMusicQuality } from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
@@ -178,7 +178,7 @@ interface MediaFile {
    * The client-reported name relative to the torrent's save path — what
    * the books attribution reads (#280), so the download directory itself
    * is never mistaken for an author. Also tells a single album or book
-   * from a collection.
+   * from a collection, and a release folder from an artist's.
    */
   torrentPath: string;
   size: number;
@@ -245,6 +245,15 @@ function selectMediaFiles(
   // Deterministic processing order: sorted by path.
   found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return found;
+}
+
+/**
+ * Whether the file sits directly in the torrent's top folder. Only there
+ * is the folder above it the download directory; deeper down it is one of
+ * the torrent's own ("Pink Floyd/The Wall - Live/").
+ */
+function isInTopFolder(file: MediaFile): boolean {
+  return file.torrentPath.split('/').length === 2;
 }
 
 /**
@@ -453,18 +462,23 @@ async function importTorrent(
   let filesImported = 0;
   let filesSkipped = 0;
   let duplicateSkips = 0;
+  const looseNumbers = indexLooseTrackNumbers(files.map((file) => file.clientPath));
 
   try {
     for (const file of files) {
       // Books attribute within the torrent's own folder (#280): the client
       // path's leading segments are the download directory, never an
       // author. Music and the video modules keep the client path — their
-      // rules read the torrent's own directories, and a scope-less
-      // single-folder music torrent parses exactly as it did before.
+      // rules read the torrent's own directories, and musicPath tells the
+      // music parser when the folder above is the download directory.
       const attributionPath = moduleId === 'books' ? file.torrentPath : file.clientPath;
       const target = planTarget(moduleId, attributionPath, rootFolder.path, format, {
         musicScope,
         bookScope,
+        musicPath: {
+          releaseFolder: isInTopFolder(file),
+          folderNumbers: looseNumbers.get(musicFolderKey(file.clientPath)),
+        },
       });
       if (target === null) {
         // The layout can't attribute this file (a sample, a loose file):

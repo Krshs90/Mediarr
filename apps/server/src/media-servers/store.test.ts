@@ -29,3 +29,24 @@ describe('createMediaServerStore — remove (#277)', () => {
     expect(removed).toBe(false); // the driver answered the delete with no rows
   });
 });
+
+describe('media-server store — setHealth', () => {
+  it('matches the probed configuration', async () => {
+    const { db, queries } = recordingDb();
+    await createMediaServerStore(db).setHealth('s1', null, {
+      type: 'plex',
+      url: 'http://host:32400',
+      credential: 'ciphertext',
+    });
+    expect(queries[0]?.sql).toMatch(
+      /where \(.*"id" = \$2 and .*"type" = \$3 and .*"url" = \$4 and .*"credential" = \$5\)$/,
+    );
+    expect(queries[0]?.params.slice(1)).toEqual(['s1', 'plex', 'http://host:32400', 'ciphertext']);
+  });
+
+  it('is unconditional without a probed configuration', async () => {
+    const { db, queries } = recordingDb();
+    await createMediaServerStore(db).setHealth('s1', null);
+    expect(queries[0]?.sql).toMatch(/where "media_servers"."id" = \$2$/);
+  });
+});

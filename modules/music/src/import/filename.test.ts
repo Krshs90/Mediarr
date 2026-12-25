@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseMusicQuality, parseMusicReleaseQuality, parseMusicTrackPath } from './filename.js';
+import {
+  indexLooseTrackNumbers,
+  musicFolderKey,
+  parseMusicQuality,
+  parseMusicReleaseQuality,
+  parseMusicTrackPath,
+} from './filename.js';
 
 describe('parseMusicTrackPath — filenames', () => {
   it('parses the Kodi-style four-token name, original case preserved', () => {
@@ -32,6 +38,20 @@ describe('parseMusicTrackPath — filenames', () => {
       trackNumber: 1,
       title: 'One More Time',
     });
+    expect(parseMusicTrackPath('01. Airbag.flac')).toEqual({
+      artist: null,
+      album: null,
+      albumYear: null,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
+    expect(parseMusicTrackPath('01 Airbag.flac')).toEqual({
+      artist: null,
+      album: null,
+      albumYear: null,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
   });
 
   it('reports a null track number when the filename carries no position', () => {
@@ -42,6 +62,54 @@ describe('parseMusicTrackPath — filenames', () => {
       trackNumber: null,
       title: null,
     });
+  });
+});
+
+describe('parseMusicTrackPath — loosely numbered filenames', () => {
+  it.each(['1-01 Airbag', '1-02 Paranoid Android', '01-02 - Song', '1.02 Song', '01 -02 Song'])(
+    'never reads the disc of "%s" as the track',
+    (name) => {
+      expect(
+        parseMusicTrackPath(`/m/Artist/Album/${name}.flac`, { folderNumbers: new Set([1, 2]) }),
+      ).toMatchObject({ trackNumber: null, title: null });
+    },
+  );
+
+  it.each(['99 Problems', '50 Cent - In Da Club', '7 Rings', '22-Pistepirkko'])(
+    'leaves the number in "%s" when no other file continues the sequence',
+    (name) => {
+      const path = `/m/Artist/Album/${name}.mp3`;
+      const numbers = indexLooseTrackNumbers([path, '/m/Artist/Album/01 Intro.mp3']);
+      expect(
+        parseMusicTrackPath(path, { folderNumbers: numbers.get(musicFolderKey(path)) }),
+      ).toMatchObject({ trackNumber: null, title: null });
+    },
+  );
+
+  it('reads unpadded and two-digit positions from the folder sequence', () => {
+    const paths = ['1 One', '2 Two', '9 Nine', '10 Ten', '11 99 Problems'].map(
+      (name) => `/m/Artist/Album/${name}.mp3`,
+    );
+    const numbers = indexLooseTrackNumbers(paths);
+    expect(
+      paths.map((path) => {
+        const parsed = parseMusicTrackPath(path, {
+          folderNumbers: numbers.get(musicFolderKey(path)),
+        });
+        return [parsed.trackNumber, parsed.title];
+      }),
+    ).toEqual([
+      [1, 'One'],
+      [2, 'Two'],
+      [9, 'Nine'],
+      [10, 'Ten'],
+      [11, '99 Problems'],
+    ]);
+  });
+
+  it('never takes the sequence from another folder', () => {
+    const numbers = indexLooseTrackNumbers(['/m/A/One/98 Song.mp3', '/m/A/Two/99 Problems.mp3']);
+    expect(numbers.get(musicFolderKey('/m/A/Two/99 Problems.mp3'))).toEqual(new Set([99]));
   });
 });
 
@@ -56,6 +124,44 @@ describe('parseMusicTrackPath — directories', () => {
       trackNumber: 1,
       title: 'One More Time',
     });
+  });
+
+  it('splits single-folder "Artist - Album (Year) [Format]" torrent layouts', () => {
+    expect(
+      parseMusicTrackPath(
+        '/downloads/music/Radiohead - OK Computer (1997) [FLAC]/01. Airbag.flac',
+        { releaseFolder: true },
+      ),
+    ).toEqual({
+      artist: 'Radiohead',
+      album: 'OK Computer',
+      albumYear: 1997,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
+  });
+
+  it.each([
+    ['Radiohead/1997 - OK Computer', 'Radiohead', '1997 - OK Computer'],
+    ['Pink Floyd/The Wall - Disc 1', 'Pink Floyd', 'The Wall - Disc 1'],
+  ])('keeps the parent folder as the artist of %s', (folder, artist, album) => {
+    expect(parseMusicTrackPath(`/data/media/music/${folder}/03 - Song.mp3`)).toMatchObject({
+      artist,
+      album,
+    });
+  });
+
+  it.each([
+    ['OK Computer [FLAC]', 'OK Computer'],
+    ['OK Computer [WEB] [FLAC 24-96]', 'OK Computer'],
+    ['OK Computer [MP3-320]', 'OK Computer'],
+    ['OK Computer [24bit-44.1kHz]', 'OK Computer'],
+    ['OK Computer [Deluxe Edition]', 'OK Computer [Deluxe Edition]'],
+    ['OK Computer [Deluxe Edition] [FLAC]', 'OK Computer [Deluxe Edition]'],
+    ['Weezer [Blue Album]', 'Weezer [Blue Album]'],
+    ['OK Computer [Live]', 'OK Computer [Live]'],
+  ])('strips release tags but not edition names: %s', (folder, album) => {
+    expect(parseMusicTrackPath(`/m/Artist/${folder}/01 - Song.mp3`).album).toBe(album);
   });
 
   it('uses the album directory without a year suffix when present', () => {

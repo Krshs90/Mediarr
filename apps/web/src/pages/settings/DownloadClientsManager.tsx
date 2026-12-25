@@ -5,6 +5,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import {
   ROOT_FOLDER_MODULE,
   type DownloadAcquisitionDefaults,
@@ -171,11 +172,11 @@ export function DownloadClientsManager() {
                 >
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={client.name}
+                  consequence="Its grab history will also be removed."
                   disabled={deleteMutation.isPending}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(client.id, {
                       onSuccess: () => {
@@ -188,9 +189,7 @@ export function DownloadClientsManager() {
                       onError: (error) => setActionError(downloadClientErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );
@@ -234,6 +233,15 @@ export function DownloadClientsManager() {
   );
 }
 
+/** The server's stored form of a URL, so equal addresses compare equal. */
+function normalizeUrl(raw: string): string {
+  try {
+    return new URL(raw.trim()).href.replace(/\/+$/, '');
+  } catch {
+    return raw;
+  }
+}
+
 function ClientForm({
   initial,
   onSaved,
@@ -273,19 +281,44 @@ function ClientForm({
   const testMutation = useMutation({
     mutationFn: (body: DownloadClientRequest) => api.testDownloadClientConfig(body),
   });
+  const testSavedMutation = useMutation({
+    mutationFn: (id: string) => api.testDownloadClient(id),
+    // The probe result is persisted server-side; refetch so the row's health
+    // line follows it. Set here, not on mutate(), so it still runs when the
+    // form closes before the probe ends.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['download-clients'] });
+    },
+  });
+
+  const passwordBlank = password === '';
+  const hasStoredPassword = initial !== null && initial.username !== null;
+  const keepingStoredPassword =
+    hasStoredPassword && username === initial.username && passwordBlank;
+  const targetUnchanged =
+    initial !== null && initial.type === type && initial.url === normalizeUrl(url);
 
   /**
    * Builds the request, applying the field rules client-side: the credential
-   * pair is all-or-nothing, seed limits are positive numbers (minutes whole).
-   * On edit an empty seed field sends an explicit null — that is how a
-   * stored limit gets cleared.
+   * pair is all-or-nothing unless editing with the stored username unchanged
+   * and password left blank (keeping the stored password). The stored password
+   * only stays valid for the stored type and URL, so it is never sent to a
+   * different host (#295) — the server enforces the same rule. Seed limits are
+   * positive numbers (minutes whole); on edit an empty seed field sends an
+   * explicit null — that is how a stored limit gets cleared.
    */
   function buildRequest(): { ok: true; request: DownloadClientRequest } | { ok: false; error: string } {
-    if ((username === '') !== (password === '')) {
+    if (hasStoredPassword && passwordBlank && !targetUnchanged) {
+      return {
+        ok: false,
+        error: 'Changing the URL or type requires entering the username and password again.',
+      };
+    }
+    if (!keepingStoredPassword && (username === '') !== (password === '')) {
       return { ok: false, error: 'A username and password are both required — or neither.' };
     }
     const request: DownloadClientRequest = { name, type, url };
-    if (username !== '') request.username = username;
+    if (username !== '' && !keepingStoredPassword) request.username = username;
     // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison (same pattern as IndexersManager)
     if (password !== '') request.password = password;
     const ratio = seedRatio.trim();
@@ -363,6 +396,16 @@ function ClientForm({
 
   function handleTest() {
     setError(null);
+    if (keepingStoredPassword && targetUnchanged) {
+      testSavedMutation.mutate(initial.id, {
+        onSuccess: (result) => setTestResult(result),
+        onError: (err) => {
+          setTestResult(null);
+          setError(downloadClientErrorText(err));
+        },
+      });
+      return;
+    }
     const built = buildRequest();
     if (!built.ok) {
       setTestResult(null);
@@ -580,7 +623,7 @@ function ClientForm({
         <button
           type="button"
           className={secondaryButtonClass}
-          disabled={testMutation.isPending}
+          disabled={testMutation.isPending || testSavedMutation.isPending}
           onClick={handleTest}
         >
           Test connection

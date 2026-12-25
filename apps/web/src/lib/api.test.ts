@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError } from './api';
+import { api, ApiError, onUnauthorized } from './api';
 import type { UserDto } from '@mediarr/shared';
 
 const USER: UserDto = {
@@ -12,6 +12,7 @@ const USER: UserDto = {
 interface FakeResponseSpec {
   status?: number;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 
 interface FakeCall {
@@ -31,6 +32,7 @@ function stubFetch(responses: Array<FakeResponseSpec | Error>) {
     return {
       ok: status >= 200 && status < 300,
       status,
+      headers: new Headers(spec.headers),
       json: async () => {
         // Mirror a real response with a non-JSON body: json() rejects.
         if (spec.body === undefined && status >= 400) throw new SyntaxError('Unexpected token');
@@ -89,5 +91,74 @@ describe('api request wrapper', () => {
   it('propagates network errors', async () => {
     stubFetch([new Error('network down')]);
     await expect(api.health()).rejects.toThrow('network down');
+  });
+});
+
+describe('onUnauthorized', () => {
+  async function notifiedBy(call: () => Promise<unknown>, response: FakeResponseSpec) {
+    stubFetch([response]);
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+    await expect(call()).rejects.toBeInstanceOf(ApiError);
+    unsubscribe();
+    return listener.mock.calls.length;
+  }
+
+  const NO_SESSION = { status: 401, body: { error: 'unauthenticated' } };
+  const WRONG_PASSWORD = { status: 401, body: { error: 'invalid_credentials' } };
+
+  it('fires when a call is refused for lack of a session', async () => {
+    expect(await notifiedBy(() => api.modules(), NO_SESSION)).toBe(1);
+  });
+
+  it('stays quiet when the 401 means a wrong password', async () => {
+    const change = { currentPassword: 'typo-typo', newPassword: 'hunter3-long' };
+    expect(await notifiedBy(() => api.changePassword(change), WRONG_PASSWORD)).toBe(0);
+    const login = { username: 'admin', password: 'typo-typo' };
+    expect(await notifiedBy(() => api.login(login), WRONG_PASSWORD)).toBe(0);
+  });
+
+  it('stays quiet for the session check itself and for other failures', async () => {
+    expect(await notifiedBy(() => api.me(), NO_SESSION)).toBe(0);
+    expect(await notifiedBy(() => api.modules(), { status: 403, body: { error: 'forbidden' } })).toBe(0);
+    expect(await notifiedBy(() => api.modules(), { status: 401 })).toBe(0);
+  });
+
+  it('stops after unsubscribing', async () => {
+    stubFetch([NO_SESSION]);
+    const listener = vi.fn();
+    onUnauthorized(listener)();
+    await expect(api.modules()).rejects.toBeInstanceOf(ApiError);
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('Retry-After', () => {
+  async function retryAfter(headers?: Record<string, string>) {
+    stubFetch([{ status: 429, body: { error: 'rate_limited' }, headers }]);
+    const err = await api.login({ username: 'admin', password: 'x' }).catch((e: unknown) => e);
+    return (err as ApiError).retryAfterSeconds;
+  }
+
+  it('reads delta-seconds', async () => {
+    expect(await retryAfter({ 'Retry-After': '45' })).toBe(45);
+  });
+
+  it('reads an HTTP date as the seconds left', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-25T10:00:00Z'), toFake: ['Date'] });
+    try {
+      expect(await retryAfter({ 'Retry-After': 'Fri, 25 Dec 2026 10:02:00 GMT' })).toBe(120);
+      expect(await retryAfter({ 'Retry-After': 'Fri, 25 Dec 2026 09:00:00 GMT' })).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['0', 'soon', ''])('ignores an unusable value (%j)', async (value) => {
+    expect(await retryAfter({ 'Retry-After': value })).toBeUndefined();
+  });
+
+  it('is absent without the header', async () => {
+    expect(await retryAfter()).toBeUndefined();
   });
 });

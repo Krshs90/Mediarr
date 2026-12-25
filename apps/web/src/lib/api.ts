@@ -79,10 +79,48 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly body: unknown,
+    readonly retryAfterSeconds?: number,
   ) {
     super(`API error ${status}`);
     this.name = 'ApiError';
   }
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/**
+ * Subscribe to API calls the server refused for lack of a live session. The
+ * session check itself (/auth/me) does not notify: its caller reads the 401.
+ */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+const ME_PATH = '/api/v1/auth/me';
+
+/**
+ * True for the session check's 401. A 401 alone is not enough: a wrong
+ * password (login, change-password) answers 401 invalid_credentials.
+ */
+function isMissingSession(error: ApiError): boolean {
+  const code = (error.body as { error?: unknown } | null)?.error;
+  return error.status === 401 && code === 'unauthenticated';
+}
+
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    const remaining = Math.ceil((dateMs - Date.now()) / 1000);
+    return remaining > 0 ? remaining : undefined;
+  }
+  return undefined;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -92,7 +130,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    throw new ApiError(res.status, await res.json().catch(() => null));
+    const error = new ApiError(
+      res.status,
+      await res.json().catch(() => null),
+      parseRetryAfterSeconds(res.headers?.get('Retry-After') ?? null),
+    );
+    if (isMissingSession(error) && path !== ME_PATH) {
+      for (const listener of unauthorizedListeners) listener();
+    }
+    throw error;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -100,7 +146,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>('/api/v1/health'),
-  me: () => request<{ user: UserDto }>('/api/v1/auth/me'),
+  me: () => request<{ user: UserDto }>(ME_PATH),
   login: (body: LoginRequest) =>
     request<{ user: UserDto }>('/api/v1/auth/login', {
       method: 'POST',

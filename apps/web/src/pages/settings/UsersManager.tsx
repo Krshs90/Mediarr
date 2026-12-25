@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import { useAuth } from '../../lib/auth';
 import { inputClass, labelClass, secondaryButtonClass, userErrorText } from './helpers';
 
@@ -76,21 +77,19 @@ export function UsersManager() {
                   <option value="admin">admin</option>
                   <option value="user">user</option>
                 </select>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={user.username}
+                  consequence="Their API tokens and active sessions will also be removed."
                   disabled={deleteMutation.isPending || isSelf}
                   title={isSelf ? 'You cannot delete your own account.' : undefined}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(user.id, {
                       onSuccess: refresh,
                       onError: (error) => setActionError(userErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { IndexerHealth, IndexerProtocol } from '@mediarr/shared';
 
@@ -28,6 +28,12 @@ export interface IndexerRow {
   health: unknown;
 }
 
+/** The configuration a health probe ran against. */
+export type ProbedIndexerConfig = Pick<
+  IndexerRow,
+  'protocol' | 'definition' | 'baseUrl' | 'apiKey'
+>;
+
 export interface IndexerStore {
   list(): Promise<IndexerRow[]>;
   getById(id: string): Promise<IndexerRow | null>;
@@ -54,8 +60,17 @@ export interface IndexerStore {
     },
   ): Promise<IndexerRow | null>;
   remove(id: string): Promise<boolean>;
-  /** Persists (or clears, with null) the last health-check outcome (#79). */
-  setHealth(id: string, health: IndexerHealth | null): Promise<void>;
+  /**
+   * Persists (or clears, with null) the last health-check outcome (#79).
+   * With `probed`, the write only lands while the row still carries that
+   * configuration, so a slow probe never reports on an indexer that was
+   * edited in the meantime.
+   */
+  setHealth(
+    id: string,
+    health: IndexerHealth | null,
+    probed?: ProbedIndexerConfig,
+  ): Promise<void>;
 }
 
 export function createIndexerStore(db: MediarrDb): IndexerStore {
@@ -101,11 +116,20 @@ export function createIndexerStore(db: MediarrDb): IndexerStore {
         .returning();
       return deleted.length > 0;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
+      const { indexers } = schema;
+      const unchanged = probed && [
+        eq(indexers.protocol, probed.protocol),
+        eq(indexers.baseUrl, probed.baseUrl),
+        probed.definition === null
+          ? isNull(indexers.definition)
+          : eq(indexers.definition, probed.definition),
+        probed.apiKey === null ? isNull(indexers.apiKey) : eq(indexers.apiKey, probed.apiKey),
+      ];
       await db
-        .update(schema.indexers)
+        .update(indexers)
         .set({ health })
-        .where(eq(schema.indexers.id, id));
+        .where(and(eq(indexers.id, id), ...(unchanged ?? [])));
     },
   };
 }
