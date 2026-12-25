@@ -4,6 +4,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import type {
   IndexerDefinitionDto,
   IndexerDto,
@@ -175,11 +176,11 @@ export function IndexersManager() {
                 >
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={indexer.name}
+                  consequence="It will be removed from searches and RSS sync."
                   disabled={deleteMutation.isPending}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(indexer.id, {
                       onSuccess: () =>
@@ -187,9 +188,7 @@ export function IndexersManager() {
                       onError: (error) => setActionError(indexerErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );

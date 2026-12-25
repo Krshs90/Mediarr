@@ -6,6 +6,7 @@
 // originals.
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import type { ProfileFields, QualityProfilesConfig } from './module-config';
 import { inputClass, labelClass, secondaryButtonClass } from './helpers';
 
@@ -74,11 +75,11 @@ export function QualityProfilesManager<
                   Edit
                 </button>
                 {!profile.isDefault && (
-                  <button
-                    type="button"
-                    className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                  <ConfirmDeleteButton
+                    itemName={profile.name}
+                    consequence="Items using this profile will need another one."
                     disabled={deleteMutation.isPending}
-                    onClick={() => {
+                    onConfirm={() => {
                       setActionError(null);
                       deleteMutation.mutate(profile.id, {
                         onSuccess: () =>
@@ -86,9 +87,7 @@ export function QualityProfilesManager<
                         onError: (error) => setActionError(config.errorText(error)),
                       });
                     }}
-                  >
-                    Delete
-                  </button>
+                  />
                 )}
               </div>
             </div>

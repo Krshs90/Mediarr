@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import type {
   MediaServerDto,
   MediaServerRequest,
@@ -144,11 +145,11 @@ export function MediaServersManager() {
                 >
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={server.name}
+                  consequence="Its libraries and synced items will also be removed."
                   disabled={deleteMutation.isPending}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(server.id, {
                       onSuccess: () =>
@@ -156,9 +157,7 @@ export function MediaServersManager() {
                       onError: (error) => setActionError(apiErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );
