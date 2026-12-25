@@ -58,6 +58,16 @@ Keep downloads and root folders inside it — e.g. a host directory
 in both containers. Root folders in Mediarr are then saved as the
 server-side paths the UI shows (`/data/media/tv`, …).
 
+**Root folders are verified when you save them.** Mediarr checks that the
+path exists and is writable from the server container, and rejects the save
+otherwise (`path_not_found`, `not_a_directory`, `path_not_writable`, or
+`path_unresponsive` when a disk or network share does not answer) — a
+typo'd or unmounted path fails at save time instead of surfacing as a
+failed import later. It never auto-creates a missing folder: inside a
+container an auto-created directory would land in the writable layer and
+vanish on the next rebuild, so wire the mount first, then save the root
+folder.
+
 **Your media server needs the media directory too.** Mediarr learns about
 imported files by syncing your Plex or Jellyfin library, so that library
 has to include the folder Mediarr imports into. Either add the shared

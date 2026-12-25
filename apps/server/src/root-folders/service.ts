@@ -12,8 +12,16 @@ export class RootFolderError extends Error {
   }
 }
 
+/**
+ * Save-time filesystem check (issue #337); throws RootFolderError with the
+ * static codes path_not_found / not_a_directory / path_not_writable /
+ * path_unresponsive.
+ */
+export type RootFolderProbe = (path: string) => Promise<void>;
+
 export interface RootFolderServiceDeps {
   store: RootFolderStore;
+  probePath: RootFolderProbe;
 }
 
 export interface RootFolderService {
@@ -35,8 +43,9 @@ function toDto(row: RootFolderRow): RootFolderDto {
 /**
  * Normalizes a root-folder path: absolute, no "." / ".." segments, no
  * control characters, redundant slashes collapsed and the trailing slash
- * removed. The filesystem is not touched — a folder may legitimately not
- * exist yet; the M3+ import pipelines create content inside it.
+ * removed. Normalization itself never touches the filesystem — the
+ * exists-and-writable check is the separate injected probe (issue #337),
+ * which the service runs whenever a save sets a new path.
  */
 export function normalizeRootFolderPath(raw: string): string {
   const trimmed = raw.trim();
@@ -83,6 +92,40 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
     }
   }
 
+  /**
+   * Save-time exists-and-writable check (issue #337). Sonarr offers to
+   * create a missing root folder when it is saved; Mediarr deliberately
+   * does NOT auto-create: in a containerized deployment `mkdir -p` on a
+   * path whose host directory is not mounted would create a directory in
+   * the container's writable layer that silently vanishes on the next
+   * rebuild — content imported into it would be lost. Rejecting the save
+   * sends the operator to the mount instead of to a failed import later.
+   */
+  async function assertPathUsable(path: string): Promise<void> {
+    await deps.probePath(path);
+  }
+
+  /**
+   * Runs the conflict check and the write as one step. The probe can take
+   * seconds on a slow mount, so a check made before it may be out of date by
+   * the time the row is written, and the database only enforces exact-path
+   * uniqueness. The API runs in a single process, so a queue is enough.
+   */
+  let lastWrite: Promise<unknown> = Promise.resolve();
+  function writeUnlessConflict<T>(
+    path: string,
+    exceptId: string | null,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    const result = lastWrite.then(async () => {
+      await assertNoConflict(path, exceptId);
+      return write();
+    });
+    // A failed save must not block the ones queued behind it.
+    lastWrite = result.catch(() => undefined);
+    return result;
+  }
+
   return {
     async list() {
       const rows = await deps.store.list();
@@ -92,7 +135,10 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
     async create(request) {
       const path = normalizeRootFolderPath(request.path);
       await assertNoConflict(path, null);
-      const row = await deps.store.insert({ moduleId: request.moduleId, path });
+      await assertPathUsable(path);
+      const row = await writeUnlessConflict(path, null, () =>
+        deps.store.insert({ moduleId: request.moduleId, path }),
+      );
       return toDto(row);
     },
 
@@ -105,7 +151,14 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
       // Keeping this folder's own path (or only changing the module) is not
       // a conflict with itself.
       await assertNoConflict(path, id);
-      const row = await deps.store.update(id, { moduleId: request.moduleId, path });
+      // An unchanged path is not re-verified: changing only the module must
+      // work while the mount is offline.
+      if (path !== existing.path) {
+        await assertPathUsable(path);
+      }
+      const row = await writeUnlessConflict(path, id, () =>
+        deps.store.update(id, { moduleId: request.moduleId, path }),
+      );
       if (!row) {
         throw new RootFolderError(404, 'not_found');
       }
