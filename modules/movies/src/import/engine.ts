@@ -31,6 +31,8 @@ export interface MovieImportSummary {
   moviesGraded: number;
   /** Created rows whose year came from the filename (server had none). */
   moviesYearFromFilename: number;
+  /** Matched rows that gained a TMDB id the library lacked at import (#357). */
+  moviesTmdbBackfilled: number;
   /** Static reason codes only — item ids, never paths or filenames. */
   unparsed: Array<{ itemId: string; reason: MovieUnparsedReason }>;
   /** Fraction of scanned items successfully attributed; null when nothing scanned. */
@@ -70,6 +72,7 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
   let moviesMatched = 0;
   let moviesGraded = 0;
   let moviesYearFromFilename = 0;
+  let moviesTmdbBackfilled = 0;
   let attributed = 0;
   const unparsed: MovieImportSummary['unparsed'] = [];
 
@@ -141,6 +144,19 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
       moviesMatched += 1;
     }
 
+    // A library row that predates its provider id: this item carries a TMDB
+    // id the row lacks (#357). The store backfills set-when-null with a
+    // conflict skip, so a late id never overwrites an assignment and never
+    // collides with a row that already holds it.
+    if (tmdbId !== null && movie.tmdbId === null) {
+      if (await store.backfillMovieTmdbId(movie.id, tmdbId)) {
+        moviesTmdbBackfilled += 1;
+        // Keep the id cache fresh so a second item carrying the same id
+        // matches this row instead of falling through to a title match.
+        movieByTmdb.set(tmdbId, { ...movie, tmdbId });
+      }
+    }
+
     // Quality is file-level: graded from filename tokens, null when
     // nothing parses — never guessed.
     const quality = parseMovieQuality(filePath);
@@ -162,6 +178,7 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
     moviesMatched,
     moviesGraded,
     moviesYearFromFilename,
+    moviesTmdbBackfilled,
     unparsed,
     parseSuccessRate:
       items.length === 0 ? null : Math.round((attributed / items.length) * 1000) / 1000,
