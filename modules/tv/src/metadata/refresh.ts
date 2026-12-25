@@ -187,6 +187,13 @@ export async function runTvMetadataRefresh(
         // Array, not a live iterator: coveredByRange runs per episode and a
         // Map keys iterator would be exhausted after the first check.
         const allNumbers = [...localByNumber.keys()];
+        // No episodes for a season the provider says has some is a gap in
+        // its answer, not a removal: keep everything we track there.
+        if (episodes.length === 0 && seasonRef.episodeCount > 0) {
+          for (const number of allNumbers) {
+            keepNumbers.add(number);
+          }
+        }
 
         for (const episode of episodes) {
           const episodeNumber = String(episode.episodeNumber);
@@ -223,9 +230,14 @@ export async function runTvMetadataRefresh(
       }
       // Every season fetched cleanly: drop file-less provider-created rows
       // from a previous match that are absent from the current one (#359).
-      // Guard on meta.seasons.length > 0 so an empty response never wipes rows.
+      // Guard on meta.seasons.length > 0 so an empty response never wipes rows;
+      // the season loop above does the same for a single empty season.
       if (meta.seasons.length > 0) {
-        summary.episodesPurged += await store.purgeStaleProviderEpisodes(tracked.id, keepBySeason);
+        summary.episodesPurged += await store.purgeStaleProviderEpisodes(
+          tracked.id,
+          tracked.tmdbId,
+          keepBySeason,
+        );
       }
       summary.seriesRefreshed += 1;
     } catch (error) {

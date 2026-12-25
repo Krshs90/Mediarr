@@ -101,7 +101,14 @@ function fakeStore(state: Partial<FakeState> = {}): TvRefreshStore & { state: Fa
       });
     }),
     purgeStaleProviderEpisodes: vi.fn(
-      async (seriesId: string, keepBySeason: ReadonlyMap<number, ReadonlySet<string>>) => {
+      async (
+        seriesId: string,
+        tmdbId: number,
+        keepBySeason: ReadonlyMap<number, ReadonlySet<string>>,
+      ) => {
+        if (!full.series.some((row) => row.id === seriesId && row.tmdbId === tmdbId)) {
+          return 0;
+        }
         const seasonNumbers = new Map(
           full.seasons
             .filter((s) => s.seriesId === seriesId)
@@ -398,6 +405,84 @@ describe('runTvMetadataRefresh', () => {
     await runTvMetadataRefresh(store, empty);
     expect(store.purgeStaleProviderEpisodes).not.toHaveBeenCalled();
     expect(store.state.episodes).toHaveLength(1);
+  });
+
+  it('keeps a season whose episode list comes back empty although it has episodes', async () => {
+    const store = fakeStore();
+    const seriesId = trackedSeries(store.state, 'series-1', 200);
+    for (const seasonNumber of [1, 2, 3]) {
+      store.state.seasons.push({ id: `season-${seasonNumber}`, seriesId, seasonNumber });
+      store.state.episodes.push({
+        id: `ep-s${seasonNumber}`,
+        seasonId: `season-${seasonNumber}`,
+        episodeNumber: '9',
+        title: null,
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: null,
+        filePath: null,
+        providerCreated: true,
+      });
+    }
+    const provider = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(
+        metadataSeries({
+          tmdbId: 200,
+          seasons: [
+            { seasonNumber: 1, episodeCount: 1 },
+            // Announced with episodes, but the season response has none.
+            { seasonNumber: 2, episodeCount: 10 },
+            // Really empty: the count agrees with the response.
+            { seasonNumber: 3, episodeCount: 0 },
+          ],
+        }),
+      ),
+      getSeasonEpisodes: vi.fn(async (_tmdbId: number, seasonNumber: number) =>
+        seasonNumber === 1 ? [metadataEpisode({ seasonNumber: 1, episodeNumber: 1 })] : [],
+      ),
+    });
+
+    const summary = await runTvMetadataRefresh(store, provider);
+
+    expect(summary.episodesPurged).toBe(2);
+    expect(store.state.episodes.map((ep) => ep.id)).toContain('ep-s2');
+    expect(store.state.episodes.map((ep) => ep.id)).not.toContain('ep-s1');
+    expect(store.state.episodes.map((ep) => ep.id)).not.toContain('ep-s3');
+  });
+
+  it('does not purge a series that was re-matched while the sweep ran', async () => {
+    const store = fakeStore();
+    const seriesId = trackedSeries(store.state, 'series-1', 100);
+    store.state.seasons.push({ id: 'season-1', seriesId, seasonNumber: 1 });
+    const provider = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(
+        metadataSeries({ tmdbId: 100, seasons: [{ seasonNumber: 1, episodeCount: 1 }] }),
+      ),
+      getSeasonEpisodes: vi.fn(async () => {
+        // The user corrects the match and a second refresh fills in the
+        // right show's episodes while this sweep still works from id 100.
+        const row = store.state.series.find((entry) => entry.id === seriesId);
+        if (row !== undefined) row.tmdbId = 200;
+        store.state.episodes.push({
+          id: 'ep-new-match',
+          seasonId: 'season-1',
+          episodeNumber: '7',
+          title: 'New Match Ep 7',
+          airDate: null,
+          stillUrl: null,
+          mediaItemId: null,
+          filePath: null,
+          providerCreated: true,
+        });
+        return [metadataEpisode({ seasonNumber: 1, episodeNumber: 1 })];
+      }),
+    });
+
+    const summary = await runTvMetadataRefresh(store, provider);
+
+    expect(store.purgeStaleProviderEpisodes).toHaveBeenCalledWith(seriesId, 100, expect.any(Map));
+    expect(summary.episodesPurged).toBe(0);
+    expect(store.state.episodes.map((ep) => ep.id)).toContain('ep-new-match');
   });
 
   it('applies corrected provider values to existing rows', async () => {

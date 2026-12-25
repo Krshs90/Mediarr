@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne, notExists } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -88,9 +88,16 @@ export interface TvRefreshStore {
    * (#359) once every season of the current match has been fetched. Mirrors
    * replaceSeriesTmdbId (#131/#278): file-linked and non-provider rows are
    * never deleted.
+   *
+   * This runs on every refresh, not only after a re-match, so it is stricter
+   * than the replacement: an episode a grab points to also survives, because
+   * deleting it would take the grab's in-flight marker along. Nothing is
+   * purged when the series no longer carries `tmdbId`, the id `keepBySeason`
+   * was fetched for. Returns how many rows were deleted.
    */
   purgeStaleProviderEpisodes(
     seriesId: string,
+    tmdbId: number,
     keepBySeason: ReadonlyMap<number, ReadonlySet<string>>,
   ): Promise<number>;
   /**
@@ -197,36 +204,68 @@ export function createTvRefreshStore(db: MediarrDb): TvRefreshStore {
       });
     },
 
-    async purgeStaleProviderEpisodes(seriesId, keepBySeason) {
-      const rows = await db
-        .select({
-          id: schema.tvEpisodes.id,
-          seasonNumber: schema.tvSeasons.seasonNumber,
-          episodeNumber: schema.tvEpisodes.episodeNumber,
-          mediaItemId: schema.tvEpisodes.mediaItemId,
-          filePath: schema.tvEpisodes.filePath,
-        })
-        .from(schema.tvEpisodes)
-        .innerJoin(schema.tvSeasons, eq(schema.tvEpisodes.seasonId, schema.tvSeasons.id))
-        .where(
-          and(
-            eq(schema.tvSeasons.seriesId, seriesId),
-            eq(schema.tvEpisodes.providerCreated, true),
-          ),
+    async purgeStaleProviderEpisodes(seriesId, tmdbId, keepBySeason) {
+      const episodes = schema.tvEpisodes;
+      const seasons = schema.tvSeasons;
+      const grabEpisodes = schema.downloadGrabEpisodes;
+      return db.transaction(async (tx) => {
+        // The sweep read this id when it started. Locking the row makes a
+        // concurrent re-match (replaceSeriesTmdbId) wait for this
+        // transaction, so the check still holds when the delete runs.
+        const [current] = await tx
+          .select({ id: schema.tvSeries.id })
+          .from(schema.tvSeries)
+          .where(and(eq(schema.tvSeries.id, seriesId), eq(schema.tvSeries.tmdbId, tmdbId)))
+          .for('no key update');
+        if (current === undefined) {
+          return 0;
+        }
+
+        const purgeable = and(
+          eq(episodes.providerCreated, true),
+          isNull(episodes.mediaItemId),
+          isNull(episodes.filePath),
         );
-      const staleIds = rows
-        .filter(
-          (row) =>
-            row.mediaItemId === null &&
-            row.filePath === null &&
-            keepBySeason.get(row.seasonNumber)?.has(row.episodeNumber) !== true,
-        )
-        .map((row) => row.id);
-      if (staleIds.length === 0) {
-        return 0;
-      }
-      await db.delete(schema.tvEpisodes).where(inArray(schema.tvEpisodes.id, staleIds));
-      return staleIds.length;
+        // Locked in id order, like the grab store's insert, so the two can
+        // wait for each other but never deadlock.
+        const candidates = await tx
+          .select({
+            id: episodes.id,
+            seasonNumber: seasons.seasonNumber,
+            episodeNumber: episodes.episodeNumber,
+          })
+          .from(episodes)
+          .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
+          .where(and(eq(seasons.seriesId, seriesId), purgeable))
+          .orderBy(asc(episodes.id))
+          .for('update', { of: episodes });
+        const staleIds = candidates
+          .filter((row) => keepBySeason.get(row.seasonNumber)?.has(row.episodeNumber) !== true)
+          .map((row) => row.id);
+        if (staleIds.length === 0) {
+          return 0;
+        }
+
+        // The grab check belongs in this statement, not in the select above:
+        // only a statement started after the locks were taken is sure to see
+        // a grab that committed while the select waited for it.
+        const purged = await tx
+          .delete(episodes)
+          .where(
+            and(
+              inArray(episodes.id, staleIds),
+              purgeable,
+              notExists(
+                tx
+                  .select({ id: grabEpisodes.id })
+                  .from(grabEpisodes)
+                  .where(eq(grabEpisodes.episodeId, episodes.id)),
+              ),
+            ),
+          )
+          .returning({ id: episodes.id });
+        return purged.length;
+      });
     },
 
     async updateSeriesMetadata(id, values) {
