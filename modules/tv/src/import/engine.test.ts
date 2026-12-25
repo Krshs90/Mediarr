@@ -2,13 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { runTvImport } from './engine.js';
 import type { TvEpisodeWrite, TvImportItemRow, TvImportStore } from './store.js';
 
+/** A stored row: file links go null when the import clears them. */
+type FakeEpisode = Omit<TvEpisodeWrite, 'mediaItemId' | 'filePath'> & {
+  mediaItemId: string | null;
+  filePath: string | null;
+  /** Created by the metadata refresh, not the import (#131). */
+  providerCreated?: boolean;
+};
+
 interface FakeState {
   items: TvImportItemRow[];
   /** Synced series items — the series-level TMDB id source (issue #278). */
   seriesItems: TvImportItemRow[];
   series: Array<{ id: string; title: string; tmdbId: number | null }>;
   seasons: Array<{ id: string; seriesId: string; seasonNumber: number }>;
-  episodes: TvEpisodeWrite[];
+  episodes: FakeEpisode[];
 }
 
 function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: FakeState } {
@@ -38,6 +46,18 @@ function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: Fak
         return false;
       }
       row.tmdbId = tmdbId;
+      // Like replaceSeriesTmdbId: the wrong match's episodes go, unless
+      // they have a file.
+      const seasonIds = full.seasons.filter((s) => s.seriesId === seriesId).map((s) => s.id);
+      full.episodes = full.episodes.filter(
+        (episode) =>
+          !(
+            seasonIds.includes(episode.seasonId) &&
+            episode.providerCreated === true &&
+            episode.mediaItemId === null &&
+            episode.filePath === null
+          ),
+      );
       return true;
     }),
     findSeason: vi.fn(async (seriesId: string, seasonNumber: number) => {
@@ -49,10 +69,33 @@ function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: Fak
       return { id: created.id };
     }),
     upsertEpisode: vi.fn(async (row: TvEpisodeWrite) => {
-      full.episodes.push(row);
+      const existing = full.episodes.find((episode) => fakeEpisodeId(episode) === fakeEpisodeId(row));
+      if (existing === undefined) {
+        full.episodes.push({ ...row });
+      } else {
+        Object.assign(existing, row, { title: row.title ?? existing.title });
+      }
+    }),
+    listEpisodeLinks: vi.fn(async () =>
+      full.episodes.flatMap((episode) =>
+        episode.mediaItemId === null
+          ? []
+          : [{ ...episode, id: fakeEpisodeId(episode), mediaItemId: episode.mediaItemId }],
+      ),
+    ),
+    clearEpisodeFiles: vi.fn(async (ids: string[]) => {
+      for (const episode of full.episodes) {
+        if (ids.includes(fakeEpisodeId(episode))) {
+          Object.assign(episode, { mediaItemId: null, filePath: null, quality: null });
+        }
+      }
     }),
   };
   return store;
+}
+
+function fakeEpisodeId(row: { seasonId: string; episodeNumber: string }): string {
+  return `${row.seasonId}:${row.episodeNumber}`;
 }
 
 function item(id: string, details: Record<string, unknown> | null, title = 'Pilot'): TvImportItemRow {
@@ -98,6 +141,7 @@ describe('runTvImport — attribution', () => {
       seriesMatched: 0,
       seriesIdRepaired: 0,
       episodesWritten: 1,
+      episodesUnlinked: 0,
       episodesGraded: 0,
       seriesAttributedFromFilename: 0,
       unparsed: [],
@@ -159,6 +203,192 @@ describe('runTvImport — attribution', () => {
     await runTvImport(store);
     expect(store.state.episodes[0]).toMatchObject({ episodeNumber: '7' });
     expect(store.state.seasons[0]).toMatchObject({ seasonNumber: 3 });
+  });
+});
+
+describe('runTvImport — multi-episode files (issue #285)', () => {
+  const RANGE_PATH = '/data/tv/Show S01E01-E02.480p.DVDRip.mkv';
+  const SINGLE_PATH = '/data/tv/Show S01E02.1080p.WEB-DL.mkv';
+
+  function episodeItem(
+    id: string,
+    filePath: string,
+    first: number,
+    last: number | null,
+    title: string,
+  ): TvImportItemRow {
+    return item(
+      id,
+      {
+        filePath,
+        seasonNumber: 1,
+        episodeNumber: first,
+        ...(last === null ? {} : { episodeNumberEnd: last }),
+        seriesTitle: 'Show',
+      },
+      title,
+    );
+  }
+
+  /** Episode number → linked item, for the rows that have a file. */
+  function links(store: { state: FakeState }): Record<string, string> {
+    return Object.fromEntries(
+      store.state.episodes.flatMap((row) =>
+        row.mediaItemId === null ? [] : [[row.episodeNumber, row.mediaItemId]],
+      ),
+    );
+  }
+
+  it('titles only the first episode and keeps the stored title of the others', async () => {
+    const store = fakeStore({
+      items: [episodeItem('mi-range', '/data/tv/Show S01E01-E03.mkv', 1, 3, 'Pilot')],
+      series: [{ id: 'series-1', title: 'Show', tmdbId: null }],
+      seasons: [{ id: 'season-1', seriesId: 'series-1', seasonNumber: 1 }],
+      episodes: [
+        {
+          seasonId: 'season-1',
+          episodeNumber: '2',
+          title: 'From TMDB',
+          mediaItemId: null,
+          filePath: null,
+          quality: null,
+        },
+      ],
+    });
+    await runTvImport(store);
+
+    const titles = new Map(store.state.episodes.map((row) => [row.episodeNumber, row.title]));
+    expect(titles).toEqual(
+      new Map([
+        ['1', 'Pilot'],
+        ['2', 'From TMDB'],
+        ['3', null],
+      ]),
+    );
+    expect(links(store)).toEqual({ '1': 'mi-range', '2': 'mi-range', '3': 'mi-range' });
+  });
+
+  it('clears the episodes a corrected range no longer covers', async () => {
+    const store = fakeStore({
+      items: [
+        episodeItem('mi-range', '/data/tv/Show S01E01-E03.720p.HDTV.mkv', 1, 3, 'Pilot'),
+        episodeItem('mi-other', '/data/tv/Show S01E05.mkv', 5, null, 'Fifth'),
+      ],
+    });
+    await runTvImport(store);
+    expect(Object.keys(links(store))).toEqual(['1', '2', '3', '5']);
+
+    // The user corrects the item in Jellyfin; its id stays the same.
+    store.state.items = [
+      episodeItem('mi-range', '/data/tv/Show S01E01-E03.720p.HDTV.mkv', 1, null, 'Pilot'),
+      episodeItem('mi-other', '/data/tv/Show S01E05.mkv', 5, null, 'Fifth'),
+    ];
+    const summary = await runTvImport(store);
+
+    expect(summary.episodesUnlinked).toBe(2);
+    expect(links(store)).toEqual({ '1': 'mi-range', '5': 'mi-other' });
+    // Both file slots and the grade go: any of them left would keep the
+    // episode out of the wanted search or show a stale quality.
+    expect(store.state.episodes.find((row) => row.episodeNumber === '2')).toMatchObject({
+      mediaItemId: null,
+      filePath: null,
+      quality: null,
+    });
+  });
+
+  it('clears stale links before a wrong series id is repaired', async () => {
+    // Episode 2 came from the wrong show and is still linked to a file that
+    // only holds episode 1. The repair purges the wrong show's episodes only
+    // when they have no file, so the link has to be gone by then (#278).
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Show S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Show',
+          providerIds: { Tmdb: '62085' },
+        }),
+      ],
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Show')],
+      series: [{ id: 'series-1', title: 'Show', tmdbId: 62085 }],
+      seasons: [{ id: 'season-1', seriesId: 'series-1', seasonNumber: 1 }],
+      episodes: [
+        {
+          seasonId: 'season-1',
+          episodeNumber: '2',
+          title: 'Episode of the wrong show',
+          mediaItemId: 'mi-1',
+          filePath: '/data/tv/Show S01E01.mkv',
+          quality: null,
+          providerCreated: true,
+        },
+      ],
+    });
+    const summary = await runTvImport(store);
+
+    expect(summary).toMatchObject({ episodesUnlinked: 1, seriesIdRepaired: 1 });
+    expect(store.state.episodes.map((row) => row.episodeNumber)).toEqual(['1']);
+  });
+
+  it('keeps the links of an item it could not attribute this run', async () => {
+    const store = fakeStore({
+      items: [episodeItem('mi-range', RANGE_PATH, 1, 2, 'Pilot')],
+    });
+    await runTvImport(store);
+    store.state.items = [item('mi-range', { seriesTitle: 'Show' })];
+    const summary = await runTvImport(store);
+
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-range', reason: 'no_file' }]);
+    expect(links(store)).toEqual({ '1': 'mi-range', '2': 'mi-range' });
+  });
+
+  it.each(['range first', 'range last'])(
+    'leaves an episode with its own file to that file (%s)',
+    async (order) => {
+      const items = [
+        episodeItem('mi-range', RANGE_PATH, 1, 2, 'Pilot'),
+        episodeItem('mi-single', SINGLE_PATH, 2, null, 'Second'),
+      ];
+      const store = fakeStore({ items: order === 'range first' ? items : items.reverse() });
+      const summary = await runTvImport(store);
+
+      expect(links(store)).toEqual({ '1': 'mi-range', '2': 'mi-single' });
+      expect(store.state.episodes.find((row) => row.episodeNumber === '2')).toMatchObject({
+        title: 'Second',
+        filePath: SINGLE_PATH,
+        quality: { resolution: '1080p', source: 'web' },
+      });
+      expect(summary.episodesWritten).toBe(2);
+    },
+  );
+
+  it('takes the episode back when the separate file is gone', async () => {
+    const range = episodeItem('mi-range', RANGE_PATH, 1, 2, 'Pilot');
+    const store = fakeStore({
+      items: [range, episodeItem('mi-single', SINGLE_PATH, 2, null, 'Second')],
+    });
+    await runTvImport(store);
+    store.state.items = [range];
+    await runTvImport(store);
+
+    expect(links(store)).toEqual({ '1': 'mi-range', '2': 'mi-range' });
+  });
+
+  it.each<[string, number, number, string[]]>([
+    // Jellyfin reports both of these as 1–3; only the name tells them apart.
+    ['/data/tv/Show S01E01E03.mkv', 1, 3, ['1', '3']],
+    ['/data/tv/Show S01E01-E03.mkv', 1, 3, ['1', '2', '3']],
+    ['/data/tv/Show S01E01-03.mkv', 1, 3, ['1', '2', '3']],
+    // The name disagrees with the server's numbering: the server wins.
+    ['/data/tv/Show S01E01E03.mkv', 1, 4, ['1', '2', '3', '4']],
+    ['/data/tv/Show S02E01E03.mkv', 1, 3, ['1', '2', '3']],
+    ['/data/tv/double feature.mkv', 1, 2, ['1', '2']],
+  ])('expands %s reported as %i–%i', async (filePath, first, last, expected) => {
+    const store = fakeStore({ items: [episodeItem('mi-1', filePath, first, last, 'Pilot')] });
+    await runTvImport(store);
+
+    expect(store.state.episodes.map((row) => row.episodeNumber)).toEqual(expected);
   });
 });
 
@@ -390,6 +620,7 @@ describe('runTvImport — unparsed reporting', () => {
       seriesMatched: 0,
       seriesIdRepaired: 0,
       episodesWritten: 0,
+      episodesUnlinked: 0,
       episodesGraded: 0,
       seriesAttributedFromFilename: 0,
       unparsed: [],
