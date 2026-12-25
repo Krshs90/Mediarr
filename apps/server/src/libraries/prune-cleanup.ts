@@ -2,14 +2,19 @@ import { inArray } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
- * Clears the file state of module rows whose synced media-server items are
- * being pruned (#277). Every media-item link is an FK with `on delete set
- * null`, so the link itself clears when the item row goes away — but
+ * Clears the file state of module rows whose synced media-server items
+ * vanished from a library that still exists (#277). Every media-item link is
+ * an FK with `on delete set null`, so the link itself clears when the item
+ * row goes away — but
  * file_path and quality are ordinary columns that would stay stale, and
  * every "missing" predicate (the wanted sweeps, the missing views, the
  * calendar, the re-grab shield) treats a row as present while either file
  * slot is filled. Without this, a pruned item leaves its row permanently
  * "present" and the auto-searches have nothing to do.
+ *
+ * Not for removing a whole library or media server: that says nothing about
+ * the files on disk, so those rows stay owned instead of becoming wanted and
+ * being downloaded again.
  *
  * Callers must run this BEFORE deleting the items: once the item rows are
  * gone the FK has already nulled the links, and the referencing module

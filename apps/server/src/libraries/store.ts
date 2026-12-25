@@ -52,9 +52,9 @@ export interface LibraryStore {
   updateLibrary(id: string, patch: LibraryPatch): Promise<LibraryRow | null>;
   /**
    * Removes a library row; its items go with it via the FK cascade. The
-   * module rows linked to the pruned items get their file state cleared
-   * first (#277) — the cascade alone would leave stale file_path/quality
-   * behind and hide the rows from every "missing" predicate.
+   * linked module rows deliberately keep file_path/quality (#277): a section
+   * that vanished from the server says nothing about the files on disk, and
+   * clearing them would make the wanted sweeps re-download owned media.
    */
   deleteLibrary(id: string): Promise<boolean>;
   /**
@@ -69,7 +69,8 @@ export interface LibraryStore {
   /**
    * Prunes rows whose externalId vanished from a full walk; returns count.
    * The module rows linked to the pruned items get their file state cleared
-   * (#277), same as deleteLibrary.
+   * (#277): the library still exists and no longer lists the item, so the
+   * file is gone and the row must count as missing again.
    */
   deleteItems(libraryId: string, externalIds: string[]): Promise<number>;
 }
@@ -138,17 +139,6 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
     },
 
     async deleteLibrary(id) {
-      // #277: capture the items first — once the library (and its items)
-      // are gone the FK has nulled the module rows' links, and those rows
-      // can no longer be found by item id.
-      const doomed = await db
-        .select({ id: schema.mediaItems.id })
-        .from(schema.mediaItems)
-        .where(eq(schema.mediaItems.mediaLibraryId, id));
-      await clearModuleFileState(
-        db,
-        doomed.map((row) => row.id),
-      );
       const deleted = await db
         .delete(schema.mediaLibraries)
         .where(eq(schema.mediaLibraries.id, id))
@@ -212,7 +202,7 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
       let deleted = 0;
       for (const batch of chunk(externalIds, BATCH_SIZE)) {
         // #277: the file-state clear must happen before the delete — the
-        // FK nulled the module rows' links the moment the items went away.
+        // FK nulls the module rows' links the moment the items go away.
         const doomed = await db
           .select({ id: schema.mediaItems.id })
           .from(schema.mediaItems)

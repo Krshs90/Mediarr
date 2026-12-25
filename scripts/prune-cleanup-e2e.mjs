@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // prune-cleanup-e2e.mjs — repeatable real-environment verification of the
-// #277 fix: when synced media-server items are pruned, the file state
-// (file_path / quality) of the module rows linked to them is cleared and
-// the link itself is nulled (FK set null), so the "missing"/wanted
-// predicates pick the rows up again.
+// #277 fix: when synced items vanish from a library that still exists, the
+// file state (file_path / quality) of the module rows linked to them is
+// cleared and the link itself is nulled (FK set null), so the
+// "missing"/wanted predicates pick the rows up again. Removing a whole
+// library or media server must NOT do that: the files are still on disk, so
+// the rows stay owned and nothing is downloaded again.
 //
 // Stands up a throwaway Postgres 18 container (the major CI uses), applies
 // the repo migrations, seeds media servers/libraries/items plus linked
@@ -12,10 +14,11 @@
 //   - LibraryStore.deleteItems   (an item vanished from a full walk),
 //   - LibraryStore.deleteLibrary (a section vanished; items go via cascade),
 //   - MediaServerStore.remove    (a server was removed; cascades everything).
-// For each path it asserts the linked rows lose file_path/quality and the
-// media-item link, that rows NOT linked to a pruned item keep their file
-// state, and (path A) that the real wanted/calendar stores — the ones the
-// routes use — now include the pruned rows.
+// Path A asserts the linked rows lose file_path/quality and the media-item
+// link, that rows NOT linked to a pruned item keep their file state, and that
+// the real wanted/calendar stores — the ones the routes use — now include the
+// pruned rows. Paths B and C assert the rows lose only the link, keep their
+// file state in all four modules (C), and stay out of the wanted sweeps.
 // The container is torn down even on failure.
 //
 // Requires: a running docker daemon and built workspaces (`npm run build`).
@@ -422,19 +425,29 @@ check(
 );
 
 // ------------------------------------------------- path B: deleteLibrary
-step('path B — deleteLibrary cascades the items and clears file state');
+step('path B — deleteLibrary cascades the items but keeps the rows owned');
 const serverB = await seedServer('Prune Server B');
 const libB = await seedLibrary(serverB, 'movies-b', 'movie', 'movies');
 const itemB = await seedItem(libB, 'libgone-1', 'Lib Gone', 'movie');
-await seedMovie('Lib Gone', {
+const libGoneId = await seedMovie('Lib Gone', {
   filePath: '/movies/Lib Gone (2020)/Lib Gone (2020).mkv',
   quality: gradedQuality,
   mediaItemId: itemB,
 });
 check('deleteLibrary reports the removal', await libraryStore.deleteLibrary(libB) === true);
 const libGone = await movieByTitle('Lib Gone');
-checkEqual('the cascaded-away movie lost its file path', libGone?.filePath, null);
-checkEqual('the cascaded-away movie lost its link', libGone?.mediaItemId, null);
+checkEqual(
+  'the movie keeps its file path',
+  libGone?.filePath,
+  '/movies/Lib Gone (2020)/Lib Gone (2020).mkv',
+);
+check('the movie keeps its quality', libGone?.quality !== null);
+checkEqual('the movie lost its media-item link', libGone?.mediaItemId, null);
+const wantedAfterB = await movieWanted.listWanted(new Date(now), 40, new Set());
+check(
+  'the movie is not wanted after its library went away',
+  !wantedAfterB.some((row) => row.movieId === libGoneId),
+);
 const itemsB = await db
   .select({ id: schema.mediaItems.id })
   .from(schema.mediaItems)
@@ -442,7 +455,7 @@ const itemsB = await db
 checkEqual('the library cascade deleted its items', itemsB, []);
 
 // ------------------------------------------------ path C: server remove
-step('path C — removing a media server cascades and clears file state');
+step('path C — removing a media server cascades but keeps the rows owned');
 const serverC = await seedServer('Prune Server C');
 const libC = await seedLibrary(serverC, 'movies-c', 'movie', 'movies');
 const itemC = await seedItem(libC, 'srvgone-1', 'Srv Gone', 'movie');
@@ -451,15 +464,70 @@ const srvGoneId = await seedMovie('Srv Gone', {
   quality: gradedQuality,
   mediaItemId: itemC,
 });
+const libShowsC = await seedLibrary(serverC, 'shows-c', 'show', 'tv');
+const libMusicC = await seedLibrary(serverC, 'music-c', 'artist', 'music');
+const libBooksC = await seedLibrary(serverC, 'books-c', 'book', 'books');
+// Path A left these rows unlinked and fileless; give them a file again.
+const ownedAgain = async (table, id, libraryId, externalId, contentType, values) => {
+  const mediaItemId = await seedItem(libraryId, externalId, externalId, contentType);
+  await db.update(table).set({ ...values, mediaItemId }).where(eq(table.id, id));
+};
+await ownedAgain(schema.tvEpisodes, episode.id, libShowsC, 'ep-c', 'episode', {
+  filePath: '/tv/owned.mkv',
+  quality: gradedQuality,
+});
+await ownedAgain(schema.musicTracks, track.id, libMusicC, 'track-c', 'audio', {
+  filePath: '/music/owned.flac',
+  quality: { format: 'FLAC' },
+});
+await ownedAgain(schema.musicAlbums, album.id, libMusicC, 'album-c', 'musicalbum', {
+  quality: { format: 'FLAC' },
+});
+await ownedAgain(schema.bookEditions, edition.id, libBooksC, 'ed-c', 'book', {
+  filePath: '/books/owned.epub',
+  quality: { format: 'epub' },
+});
 const mediaServerStore = createMediaServerStore(db);
 check('remove reports the deletion', await mediaServerStore.remove(serverC) === true);
 const srvGone = await movieByTitle('Srv Gone');
-checkEqual('the server-removed movie lost its file path', srvGone?.filePath, null);
-checkEqual('the server-removed movie lost its link', srvGone?.mediaItemId, null);
+checkEqual(
+  'the movie keeps its file path',
+  srvGone?.filePath,
+  '/movies/Srv Gone (2021)/Srv Gone (2021).mkv',
+);
+check('the movie keeps its quality', srvGone?.quality !== null);
+checkEqual('the movie lost its media-item link', srvGone?.mediaItemId, null);
+for (const [label, table, id, filePath] of [
+  ['episode', schema.tvEpisodes, episode.id, '/tv/owned.mkv'],
+  ['track', schema.musicTracks, track.id, '/music/owned.flac'],
+  ['edition', schema.bookEditions, edition.id, '/books/owned.epub'],
+]) {
+  const [row] = await db.select().from(table).where(eq(table.id, id)).limit(1);
+  checkEqual(`the ${label} keeps its file path`, row?.filePath, filePath);
+  check(`the ${label} keeps its quality`, row?.quality !== null);
+  checkEqual(`the ${label} lost its media-item link`, row?.mediaItemId, null);
+}
+const [ownedAlbum] = await db
+  .select()
+  .from(schema.musicAlbums)
+  .where(eq(schema.musicAlbums.id, album.id))
+  .limit(1);
+check('the album keeps its quality', ownedAlbum?.quality !== null);
+checkEqual('the album lost its media-item link', ownedAlbum?.mediaItemId, null);
 const wantedAfterC = await movieWanted.listWanted(new Date(now), 40, new Set());
 check(
-  'the server-removed movie shows up in the wanted sweep',
-  wantedAfterC.some((row) => row.movieId === srvGoneId),
+  'the movie is not wanted after its server was removed',
+  !wantedAfterC.some((row) => row.movieId === srvGoneId),
+);
+const wantedAlbumsAfterC = await musicWanted.listWanted(new Date(now), 40, new Set());
+check(
+  'the album is not wanted after its server was removed',
+  !wantedAlbumsAfterC.some((row) => row.albumId === album.id),
+);
+const missingAfterC = await calendarStore.listMissingEpisodes(new Date(now));
+check(
+  'the episode is not missing after its server was removed',
+  !missingAfterC.some((row) => row.episodeId === episode.id),
 );
 const libsC = await db
   .select({ id: schema.mediaLibraries.id })
@@ -474,6 +542,6 @@ checkEqual('the server row is gone', serversC, []);
 
 cleanup();
 console.log(
-  '\nverify:prune: PASSED — all three prune paths clear module file state on real Postgres 18.',
+  '\nverify:prune: PASSED — vanished items count as missing, removed libraries/servers keep theirs owned (real Postgres 18).',
 );
 process.exit(0);

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createLibraryStore } from './store.js';
 
 /**
- * The query sequence the #277 prune paths must follow: the doomed item ids
+ * The query sequence deleteItems must follow (#277): the doomed item ids
  * are captured BEFORE the delete (the FK nulls the module rows' links the
  * moment the items go away, so a clear afterwards could no longer find
  * them), then the file-state clears, then the delete itself.
@@ -66,31 +66,15 @@ describe('createLibraryStore — #277 prune cleanup', () => {
     expect(deleted).toBe(0);
   });
 
-  it('deleteLibrary captures the items, clears file state, then deletes', async () => {
+  it('deleteLibrary only deletes: linked module rows stay owned', async () => {
     const { db, queries } = seededDb({ media_items: [{ id: 'item-9' }] });
     const removed = await createLibraryStore(db).deleteLibrary('lib-1');
 
-    expect(queries).toHaveLength(7);
-    expect(queries[0]?.sql).toContain('select');
-    expect(queries[0]?.sql).toContain('"media_items"');
+    // No file-state clear: a vanished section does not mean the files are
+    // gone, and clearing would make the wanted sweeps re-download them.
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql).toContain('delete from "media_libraries"');
     expect(queries[0]?.params).toEqual(['lib-1']);
-    const updates = queries.slice(1, 6);
-    expect(updatedTables(updates)).toEqual(CLEAR_TABLES);
-    expect(updates.slice(0, 4).map((query) => query.params)).toEqual(
-      Array(4).fill([null, null, 'item-9']),
-    );
-    expect(updates[4]?.params).toEqual([null, 'item-9']);
-    expect(queries[6]?.sql).toContain('delete from "media_libraries"');
-    expect(removed).toBe(false);
-  });
-
-  it('deleteLibrary of a library without items skips the clears', async () => {
-    const { db, queries } = seededDb({});
-    const removed = await createLibraryStore(db).deleteLibrary('lib-1');
-
-    expect(queries).toHaveLength(2); // the item select + the library delete
-    expect(queries[0]?.sql).toContain('select');
-    expect(queries[1]?.sql).toContain('delete from "media_libraries"');
-    expect(removed).toBe(false);
+    expect(removed).toBe(false); // the driver answered the delete with no rows
   });
 });
