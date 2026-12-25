@@ -12,6 +12,7 @@ import type { IndexerRow } from '../indexers/store.js';
 import type { QualityProfileRow } from '../quality-profiles/store.js';
 import {
   MOVIE_FAILED_GRAB_COOLDOWN_MS,
+  MOVIE_WANTED_SEARCH_COOLDOWN_MS,
   MOVIE_WANTED_SEARCH_BUDGET,
   runMovieWantedSearch,
   type MovieWantedSearchDeps,
@@ -576,6 +577,20 @@ describe('runMovieWantedSearch — guid dedupe', () => {
     });
     expect((await runMovieWantedSearch(retried.deps, logger)).grabbed).toBe(1);
     expect(retried.grabCalls).toHaveLength(1);
+  });
+
+  it('moves on to the next release after the client refused the best one (#284)', async () => {
+    const h = createHarness({
+      wanted: [movieRow()],
+      searchResults: [
+        release({ seeders: 50 }),
+        release({ seeders: 5, guid: 'guid-2' }),
+      ],
+      // The verdict the grab service records, one search cooldown later.
+      grabsByGuids: existingGrab('failed', MOVIE_WANTED_SEARCH_COOLDOWN_MS, 'add_rejected'),
+    });
+    expect((await runMovieWantedSearch(h.deps, logger)).grabbed).toBe(1);
+    expect(h.grabCalls.map((call) => call.request.guid)).toEqual(['guid-2']);
   });
 
   it('re-grabs a guid-less release the movie state does not block', async () => {
