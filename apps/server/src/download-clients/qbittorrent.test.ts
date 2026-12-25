@@ -109,6 +109,40 @@ describe('qBittorrent login', () => {
     expect(calls[1]!.headers.Cookie).toBe('QBT_SID_8080=zz9');
   });
 
+  it.each([
+    [
+      'a proxy cookie before SID',
+      ['proxy=p1; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/', 'SID=abc; HttpOnly; Path=/'],
+      'SID=abc',
+    ],
+    ['a proxy cookie after SID', ['SID=abc; Path=/', 'proxy=p1; Path=/'], 'SID=abc'],
+    [
+      'a proxy cookie before a port-named cookie',
+      ['proxy=p1; Path=/', 'QBT_SID_8080=zz9; Path=/'],
+      'QBT_SID_8080=zz9',
+    ],
+    [
+      'a cookie whose name only contains SID',
+      ['PHPSESSID=p1; Path=/', 'SID=abc; Path=/'],
+      'SID=abc',
+    ],
+    ['no known session name', ['first=1; Path=/', 'second=2; Path=/'], 'first=1'],
+  ])('picks the session cookie: %s (#387)', async (_case, setCookies, expected) => {
+    const joined = response(200, {
+      text: 'Ok.',
+      headers: { 'Set-Cookie': setCookies.join(', ') },
+    });
+    const separate: FetchResponse = {
+      ...joined,
+      headers: { ...joined.headers, getSetCookie: () => setCookies },
+    };
+    for (const login of [joined, separate]) {
+      const { fetchImpl, calls } = scriptedFetch([login, versionOk()]);
+      await createQbittorrentClient(options(fetchImpl, AUTHED)).probe();
+      expect(calls[1]!.headers.Cookie).toBe(expected);
+    }
+  });
+
   it('maps Fails., 401 and 403 logins to unauthorized without a second call', async () => {
     for (const bad of [response(200, { text: 'Fails.' }), response(401), response(403)]) {
       const { fetchImpl, calls } = scriptedFetch([bad]);

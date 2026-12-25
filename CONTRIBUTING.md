@@ -60,5 +60,6 @@ See the [README](README.md) for the full configuration table.
 
 ## Milestones
 
-Work is organized into milestones M1–M15 (see the issue tracker). Pick issues
-from the oldest incomplete milestone unless discussing otherwise.
+Features are organized into numbered milestones (M1, M2, …), and fixes into
+point-release milestones (v0.9.2, v0.9.3, …); see the issue tracker. Pick
+issues from the oldest incomplete milestone unless discussing otherwise.
