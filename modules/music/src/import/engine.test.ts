@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MusicFileQuality } from '@mediarr/shared';
 import { longestPathContainer, runMusicImport } from './engine.js';
 import type {
+  MusicAlbumRow,
   MusicContainerItemRow,
   MusicImportItemRow,
   MusicImportStore,
@@ -80,6 +81,10 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
   };
   let nextArtistId = 1;
   let nextAlbumId = 1;
+  const albumRow = (album: FakeAlbum): MusicAlbumRow => ({
+    ...album,
+    mediaItemId: full.albumLinks.find((link) => link.albumId === album.id)?.mediaItemId ?? null,
+  });
   const store: MusicImportStore & { state: FakeState } = {
     state: full,
     listMusicAudioItems: vi.fn(async () => full.items),
@@ -131,38 +136,18 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
     }),
     findAlbumByReleaseGroupId: vi.fn(async (releaseGroupId: string) => {
       const match = full.albums.find((album) => album.releaseGroupId === releaseGroupId) ?? null;
-      return match
-        ? {
-            id: match.id,
-            artistId: match.artistId,
-            title: match.title,
-            year: match.year,
-            releaseGroupId: match.releaseGroupId,
-          }
-        : null;
+      return match ? albumRow(match) : null;
     }),
     findAlbumsByTitle: vi.fn(async (artistId: string, title: string) =>
       full.albums
         .filter((album) => album.artistId === artistId && album.title === title)
-        .map((album) => ({
-          id: album.id,
-          artistId: album.artistId,
-          title: album.title,
-          year: album.year,
-          releaseGroupId: album.releaseGroupId,
-        })),
+        .map(albumRow),
     ),
     createAlbum: vi.fn(
       async (row: { artistId: string; title: string; year: number | null; releaseGroupId: string | null }) => {
         const created = { id: `album-${nextAlbumId++}`, ...row };
         full.albums.push(created);
-        return {
-          id: created.id,
-          artistId: created.artistId,
-          title: created.title,
-          year: created.year,
-          releaseGroupId: created.releaseGroupId,
-        };
+        return albumRow(created);
       },
     ),
     upsertTrack: vi.fn(async (write: FakeState['writes'][number]) => {
@@ -495,6 +480,143 @@ describe('runMusicImport — attribution', () => {
     expect(summary.albumsMatched).toBe(0);
     expect(store.state.albums).toHaveLength(2);
     expect(store.state.writes[0]?.albumId).toBe('album-1');
+  });
+});
+
+describe('runMusicImport — same album despite a conflict (#276)', () => {
+  const track = (
+    folder: string,
+    number: number,
+    year: number | null,
+    providerIds: Record<string, unknown> = {},
+  ) =>
+    item(
+      `${folder}#${number}`,
+      {
+        filePath: `/data/media/music/Artist/${folder}/0${number} - Song.flac`,
+        episodeNumber: number,
+        providerIds,
+      },
+      { year },
+    );
+  const tracked = (album: Partial<FakeAlbum> = {}): Partial<FakeState> => ({
+    artists: [{ id: 'artist-1', name: 'Artist', artistMbid: null }],
+    albums: [
+      { id: 'album-old', artistId: 'artist-1', title: 'Hits', year: null, releaseGroupId: null, ...album },
+    ],
+  });
+
+  it('keeps a compilation whose tracks carry different years on one album', async () => {
+    const store = fakeStore({
+      items: [track('Hits', 1, 1990), track('Hits', 2, 1991), track('Hits', 3, 1992)],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(1);
+    expect(summary.unparsed).toEqual([]);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual(['album-1', 'album-1', 'album-1']);
+
+    const again = await runMusicImport(store);
+    expect(again.albumsCreated).toBe(0);
+    expect(again.staleTracksRemoved).toBe(0);
+  });
+
+  it('keeps two same-titled compilations apart by their folder years', async () => {
+    const store = fakeStore({
+      items: [
+        track('Hits (1992)', 1, 1990),
+        track('Hits (1992)', 2, 1991),
+        track('Hits (2005)', 1, 2003),
+        track('Hits (2005)', 2, 2004),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.unparsed).toEqual([]);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual([
+      'album-1', 'album-1', 'album-2', 'album-2',
+    ]);
+  });
+
+  it('fills a wanted album with a reissue placed in its folder', async () => {
+    const store = fakeStore({
+      items: [track('Hits (1973)', 1, 1990), track('Hits (1973)', 2, 1990)],
+      ...tracked({ year: 1973 }),
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(0);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual(['album-old', 'album-old']);
+  });
+
+  it('fills a wanted album with a reissue when another edition is tracked too', async () => {
+    const state = tracked({ year: 1973 });
+    state.albums?.push({
+      id: 'album-1990', artistId: 'artist-1', title: 'Hits', year: 1990, releaseGroupId: null,
+    });
+    const store = fakeStore({ items: [track('Hits (1973)', 1, 1990)], ...state });
+    await runMusicImport(store);
+
+    expect(store.state.writes[0]?.albumId).toBe('album-old');
+  });
+
+  it('keeps an album whose year was corrected when its folder is already linked', async () => {
+    const store = fakeStore({
+      items: [track('Hits', 1, 1995)],
+      containers: [containerRow('c-1', 'musicalbum', '/data/media/music/Artist/Hits')],
+      albumLinks: [{ albumId: 'album-old', mediaItemId: 'c-1' }],
+      ...tracked({ year: 1994 }),
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(0);
+    expect(store.state.writes[0]?.albumId).toBe('album-old');
+  });
+
+  it('does not compare a release MBID with a release-group MBID', async () => {
+    const store = fakeStore({
+      items: [track('Hits', 1, null, { MusicBrainzAlbumId: 'release-1' })],
+      ...tracked({ releaseGroupId: 'group-1' }),
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(0);
+    expect(store.state.writes[0]?.albumId).toBe('album-old');
+  });
+
+  it('accepts a row that holds the release MBID the item also reports', async () => {
+    const store = fakeStore({
+      items: [
+        track('Hits', 1, null, { MusicBrainzAlbumId: 'release-1' }),
+        track('Hits', 2, null, {
+          MusicBrainzAlbumId: 'release-1',
+          MusicBrainzReleaseGroupId: 'group-1',
+        }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(1);
+  });
+
+  it('sees a release group backfilled earlier in the same run', async () => {
+    const store = fakeStore({
+      items: [
+        track('Hits', 1, null),
+        track('Other/Artist/Hits', 1, null, { MusicBrainzReleaseGroupId: 'group-2' }),
+      ],
+      containers: [
+        containerRow('c-1', 'musicalbum', '/data/media/music/Artist/Hits', {
+          MusicBrainzReleaseGroup: 'group-1',
+        }),
+      ],
+      ...tracked(),
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsMbidBackfilled).toBe(1);
+    expect(summary.albumsCreated).toBe(1);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual(['album-old', 'album-1']);
   });
 });
 

@@ -1,5 +1,5 @@
 import { parseMovieQuality, parseMovieYear } from './filename.js';
-import type { MovieImportStore, MovieRow } from './store.js';
+import type { MovieImportItemRow, MovieImportStore, MovieRow } from './store.js';
 
 /**
  * Movie library import engine (issue #144): turns synced media-server
@@ -65,8 +65,72 @@ function providerTmdbId(details: Record<string, unknown>): number | null {
   return asIdNumber((providerIds as Record<string, unknown>).Tmdb);
 }
 
+/** What an item says about which movie it is. */
+interface MovieIdentity {
+  title: string;
+  tmdbId: number | null;
+  /**
+   * The server year, else the filename's — unless that number is part of the
+   * title: "Blade Runner 2049.mkv" says nothing about the release year.
+   */
+  year: number | null;
+}
+
+function movieIdentity(item: MovieImportItemRow): MovieIdentity {
+  const details = item.details ?? {};
+  const filePath = asString(details.filePath);
+  const filenameYear = filePath === null ? null : parseMovieYear(filePath);
+  const titleHasYear = filenameYear !== null && item.title.includes(String(filenameYear));
+  return {
+    title: item.title,
+    tmdbId: providerTmdbId(details),
+    year: item.year ?? (titleHasYear ? null : filenameYear),
+  };
+}
+
+/** Whether both sides carry the value and disagree; a missing one proves nothing. */
+function conflicts(a: number | null, b: number | null): boolean {
+  return a !== null && b !== null && a !== b;
+}
+
+/**
+ * Whether a row that contradicts an item is still that item's movie: the row
+ * is already linked to the item (or to another file of the same movie), so
+ * the user re-identified the row or corrected the server's metadata since.
+ * A link proves nothing when a different item is the row's real movie — #276
+ * left rows linked to the wrong remake, and those must separate again.
+ */
+function isLinkedMovie(
+  row: MovieRow,
+  identity: MovieIdentity,
+  identities: ReadonlyMap<string, MovieIdentity>,
+): boolean {
+  const linked = row.mediaItemId === null ? undefined : identities.get(row.mediaItemId);
+  if (
+    linked === undefined ||
+    linked.title !== identity.title ||
+    linked.tmdbId !== identity.tmdbId ||
+    linked.year !== identity.year
+  ) {
+    return false;
+  }
+  for (const other of identities.values()) {
+    const sameId = other.tmdbId !== null && other.tmdbId === row.tmdbId;
+    const sameTitleAndYear =
+      other.title === identity.title &&
+      other.year !== null &&
+      other.year === row.year &&
+      !conflicts(other.tmdbId, row.tmdbId);
+    if (sameId || sameTitleAndYear) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function runMovieImport(store: MovieImportStore): Promise<MovieImportSummary> {
   const items = await store.listMovieItems();
+  const identities = new Map(items.map((item) => [item.id, movieIdentity(item)]));
 
   let moviesCreated = 0;
   let moviesMatched = 0;
@@ -91,7 +155,8 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
       continue;
     }
 
-    const tmdbId = providerTmdbId(details);
+    const identity = identities.get(item.id) ?? movieIdentity(item);
+    const { tmdbId } = identity;
     const filenameYear = parseMovieYear(filePath);
     // Server year wins; the filename only backfills what the server lacks.
     const year = item.year ?? filenameYear;
@@ -113,15 +178,13 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
       if (titleCandidates.length === 1) {
         const candidate = titleCandidates[0] ?? null;
         // A lone title match is not proof of identity when both sides carry
-        // a year or TMDB id and they disagree (remakes, #276).
-        const yearsConflict =
-          candidate !== null && year !== null && candidate.year !== null && year !== candidate.year;
-        const tmdbIdsConflict =
+        // a year or TMDB id and they disagree (remakes, #276) — unless the
+        // row is already linked to this movie.
+        if (
           candidate !== null &&
-          tmdbId !== null &&
-          candidate.tmdbId !== null &&
-          tmdbId !== candidate.tmdbId;
-        if (candidate !== null && !yearsConflict && !tmdbIdsConflict) {
+          ((!conflicts(identity.year, candidate.year) && !conflicts(tmdbId, candidate.tmdbId)) ||
+            isLinkedMovie(candidate, identity, identities))
+        ) {
           movie = candidate;
         }
       } else if (titleCandidates.length > 1) {
@@ -162,13 +225,19 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
     // collides with a row that already holds it. A lone title match is not
     // proof of identity: when both years are known and disagree (a remake),
     // the id is not adopted, because nothing would ever correct it.
-    const yearsConflict = year !== null && movie.year !== null && year !== movie.year;
-    if (tmdbId !== null && movie.tmdbId === null && !yearsConflict) {
+    if (tmdbId !== null && movie.tmdbId === null && !conflicts(identity.year, movie.year)) {
       if (await store.backfillMovieTmdbId(movie.id, tmdbId)) {
         moviesTmdbBackfilled += 1;
-        // Keep the id cache fresh so a second item carrying the same id
-        // matches this row instead of falling through to a title match.
-        movieByTmdb.set(tmdbId, { ...movie, tmdbId });
+        // Keep both caches fresh: a second item carrying the same id matches
+        // this row, and a same-titled one with another id sees the conflict.
+        const backfilled: MovieRow = { ...movie, tmdbId };
+        movieByTmdb.set(tmdbId, backfilled);
+        moviesByTitle.set(
+          item.title,
+          (moviesByTitle.get(item.title) ?? []).map((row) =>
+            row.id === backfilled.id ? backfilled : row,
+          ),
+        );
       }
     }
 

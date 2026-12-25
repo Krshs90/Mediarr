@@ -3,6 +3,7 @@ import {
   musicFolderKey,
   parseMusicQuality,
   parseMusicTrackPath,
+  type MusicPathParse,
 } from './filename.js';
 import type { MusicAlbumRow, MusicArtistRow, MusicImportStore } from './store.js';
 
@@ -104,6 +105,9 @@ export interface MusicImportSummary {
  */
 const ARTIST_MBID_KEYS = ['MusicBrainzAlbumArtistId'] as const;
 const ALBUM_MBID_KEYS = ['MusicBrainzReleaseGroupId', 'MusicBrainzAlbumId'] as const;
+/** The two halves of ALBUM_MBID_KEYS: different MBID entities, only comparable to their own kind. */
+const RELEASE_GROUP_MBID_KEYS = ['MusicBrainzReleaseGroupId'] as const;
+const RELEASE_MBID_KEYS = ['MusicBrainzAlbumId'] as const;
 
 /**
  * Provider-id keys on the CONTAINER items (issue #173), verified against
@@ -195,6 +199,30 @@ function durationFromTicks(value: unknown): number | null {
   return durationMs <= MAX_DURATION_MS ? durationMs : null;
 }
 
+/**
+ * Identifies the album folder a track sits in. Artist and album are part of
+ * the key because a flat folder can hold several albums.
+ */
+function albumFolderKey(filePath: string, parsed: MusicPathParse): string {
+  return JSON.stringify([musicFolderKey(filePath), parsed.artist, parsed.album]);
+}
+
+/**
+ * Whether the item's release group contradicts the row's. A row may hold a
+ * release MBID instead (the ALBUM_MBID_KEYS fallback), so the item's own
+ * release MBID counts as agreement, and an item with only a release MBID
+ * can't contradict anything.
+ */
+function releaseGroupsConflict(providerIds: unknown, row: MusicAlbumRow): boolean {
+  const releaseGroupId = providerMbid(providerIds, RELEASE_GROUP_MBID_KEYS);
+  return (
+    releaseGroupId !== null &&
+    row.releaseGroupId !== null &&
+    row.releaseGroupId !== releaseGroupId &&
+    row.releaseGroupId !== providerMbid(providerIds, RELEASE_MBID_KEYS)
+  );
+}
+
 export async function runMusicImport(store: MusicImportStore): Promise<MusicImportSummary> {
   const items = await store.listMusicAudioItems();
   // Issue #172: the sync's container rows are the artwork/media-item link
@@ -207,6 +235,32 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   const looseNumbers = indexLooseTrackNumbers(
     items.flatMap((item) => asString(item.details?.filePath) ?? []),
   );
+
+  // No releaseFolder: in a library the parent folder is the artist.
+  const parsePath = (filePath: string): MusicPathParse =>
+    parseMusicTrackPath(filePath, { folderNumbers: looseNumbers.get(musicFolderKey(filePath)) });
+
+  // Every year an album folder is known by: its "(YYYY)" suffix and its
+  // tracks' server years. Track years are per song, so a compilation carries
+  // many and a reissue disagrees with its folder; the album row's year came
+  // from one of them. Only a row year the folder never mentions is another
+  // album's (#276).
+  const folderYears = new Map<string, Set<number>>();
+  for (const item of items) {
+    const filePath = asString(item.details?.filePath);
+    if (filePath === null) {
+      continue;
+    }
+    const parsed = parsePath(filePath);
+    const key = albumFolderKey(filePath, parsed);
+    const years = folderYears.get(key) ?? new Set<number>();
+    for (const year of [parsed.albumYear, item.year]) {
+      if (year !== null) {
+        years.add(year);
+      }
+    }
+    folderYears.set(key, years);
+  }
 
   let artistsCreated = 0;
   let artistsMatched = 0;
@@ -248,10 +302,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
       unparsed.push({ itemId: item.id, reason: 'no_file' });
       continue;
     }
-    // No releaseFolder: in a library the parent folder is the artist.
-    const parsed = parseMusicTrackPath(filePath, {
-      folderNumbers: looseNumbers.get(musicFolderKey(filePath)),
-    });
+    const parsed = parsePath(filePath);
 
     // Numbering: server-reported data wins (walker contract: IndexNumber
     // → episodeNumber, ParentIndexNumber → seasonNumber); the filename is
@@ -302,6 +353,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // editions share artist+title, so a surviving tie is `ambiguous_title`
     // with the known year breaking it — matching is never a coin flip.
     const releaseGroupId = providerMbid(details.providerIds, ALBUM_MBID_KEYS);
+    const albumContainer = longestPathContainer(filePath, albumContainers);
     const albumTitle = parsed.album;
     let album: MusicAlbumRow | null = null;
     let titleCandidates: MusicAlbumRow[] = [];
@@ -320,30 +372,39 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
         albumsByTitle.set(titleKey, await store.findAlbumsByTitle(artist.id, albumTitle));
       }
       titleCandidates = albumsByTitle.get(titleKey) ?? [];
-      // Server year wins; the parsed album-directory year only backfills.
-      const year = item.year ?? parsed.albumYear;
+      const years = folderYears.get(albumFolderKey(filePath, parsed)) ?? new Set<number>();
       if (titleCandidates.length === 1) {
         const candidate = titleCandidates[0] ?? null;
         // A lone title match is not proof of identity when both sides carry
-        // a year or release-group MBID and they disagree (#276).
-        const yearsConflict =
-          candidate !== null && year !== null && candidate.year !== null && year !== candidate.year;
-        const releaseGroupIdsConflict =
+        // a year or release-group MBID and they disagree (#276) — unless the
+        // row is already linked to the folder this track sits in.
+        const linked =
           candidate !== null &&
-          releaseGroupId !== null &&
-          candidate.releaseGroupId !== null &&
-          releaseGroupId !== candidate.releaseGroupId;
-        if (candidate !== null && !yearsConflict && !releaseGroupIdsConflict) {
+          albumContainer !== null &&
+          candidate.mediaItemId === albumContainer.id;
+        const yearsConflict =
+          candidate !== null &&
+          candidate.year !== null &&
+          years.size > 0 &&
+          !years.has(candidate.year);
+        if (
+          candidate !== null &&
+          (linked || (!yearsConflict && !releaseGroupsConflict(details.providerIds, candidate)))
+        ) {
           album = candidate;
         }
       } else if (titleCandidates.length > 1) {
-        const withYear =
-          year === null
-            ? []
-            : titleCandidates.filter((candidate) => candidate.year === year);
-        if (withYear.length === 1) {
-          album = withYear[0] ?? null;
-        } else {
+        // The folder's years narrow the tie first; when several candidates
+        // fit, the album-directory year decides, then this track's own.
+        const inFolder = titleCandidates.filter(
+          (candidate) => candidate.year !== null && years.has(candidate.year),
+        );
+        const tieYears = [parsed.albumYear, item.year].filter((year) => year !== null);
+        album =
+          [inFolder, ...tieYears.map((year) => inFolder.filter((row) => row.year === year))].find(
+            (matches) => matches.length === 1,
+          )?.[0] ?? null;
+        if (album === null) {
           unparsed.push({ itemId: item.id, reason: 'ambiguous_title' });
           continue;
         }
@@ -384,7 +445,6 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // The MBID backfill is deliberately INDEPENDENT of the link write:
     // rows #172 linked in an earlier import still get their null MBIDs
     // filled here.
-    const albumContainer = longestPathContainer(filePath, albumContainers);
     if (albumContainer !== null) {
       if (!albumLinkAttempted.has(album.id)) {
         albumLinkAttempted.add(album.id);
@@ -403,6 +463,17 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
           (await store.backfillAlbumReleaseGroupId(album.id, containerReleaseGroupId))
         ) {
           albumsMbidBackfilled += 1;
+          // Keep the title cache fresh, or a later same-titled item would
+          // compare against the null id this row no longer has.
+          const backfilled: MusicAlbumRow = { ...album, releaseGroupId: containerReleaseGroupId };
+          const titleKey = `${backfilled.artistId}:${backfilled.title}`;
+          const cached = albumsByTitle.get(titleKey);
+          if (cached !== undefined) {
+            albumsByTitle.set(
+              titleKey,
+              cached.map((row) => (row.id === backfilled.id ? backfilled : row)),
+            );
+          }
         }
       }
     }
