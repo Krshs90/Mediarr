@@ -63,8 +63,9 @@ import {
   runMediaServerHealthCheck,
 } from './jobs/media-server-health.js';
 import {
+  INDEXER_BOOT_CHECK_JOB,
   INDEXER_HEALTH_INTERVAL_MS,
-  runIndexerHealthCheck,
+  runIndexerHealthJob,
 } from './jobs/indexer-health.js';
 import {
   DOWNLOAD_CLIENT_HEALTH_INTERVAL_MS,
@@ -402,8 +403,13 @@ async function main(): Promise<void> {
       const sweep = await runMediaServerHealthCheck(mediaServerHealthService, logger);
       logger.info(sweep, 'Media server health sweep completed');
     },
-    [JOB_NAMES.indexerHealth]: async () => {
-      const sweep = await runIndexerHealthCheck(indexerHealthService, logger);
+    [JOB_NAMES.indexerHealth]: async (job) => {
+      const sweep = await runIndexerHealthJob(
+        job.data,
+        indexerHealthService,
+        (data, opts) => queue.add(JOB_NAMES.indexerHealth, data, opts),
+        logger,
+      );
       logger.info(sweep, 'Indexer health sweep completed');
     },
     [JOB_NAMES.downloadClientHealth]: async () => {
@@ -500,8 +506,9 @@ async function main(): Promise<void> {
   // removed from Redis on failure, so the log is the only record.
   attachJobFailureLogging(worker, logger);
   // BullMQ 6 job schedulers are idempotent by id: restarting Mediarr updates
-  // the existing schedule instead of stacking duplicates, and the scheduler
-  // runs its first job right away — no separate boot-time sweep needed.
+  // the existing schedule instead of stacking duplicates. Only a new or
+  // re-timed scheduler runs its first job right away; an unchanged one keeps
+  // its pending slot, so a restart alone waits out the rest of the interval.
   await queue.upsertJobScheduler(
     JOB_NAMES.mediaServerHealth,
     { every: MEDIA_SERVER_HEALTH_INTERVAL_MS },
@@ -521,6 +528,13 @@ async function main(): Promise<void> {
       data: {},
       opts: { removeOnComplete: true, removeOnFail: true },
     },
+  );
+  // An hour is too long to show pre-restart outcomes (say, after fixing the
+  // container's network), so boot requests its own check.
+  await queue.add(
+    JOB_NAMES.indexerHealth,
+    INDEXER_BOOT_CHECK_JOB.data,
+    INDEXER_BOOT_CHECK_JOB.opts,
   );
   // Download-client health sweep (#33 — the sweep #30 deferred): same
   // cadence and posture; manual trigger: POST /download-clients/:id/test.

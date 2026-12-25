@@ -164,11 +164,24 @@ export async function runTvImport(
     // Numbering: walker data wins; filename parsing is the fallback.
     const walkerSeason = typeof details.seasonNumber === 'number' ? details.seasonNumber : null;
     const walkerEpisode = typeof details.episodeNumber === 'number' ? details.episodeNumber : null;
+    const walkerEpisodeEnd =
+      typeof details.episodeNumberEnd === 'number' ? details.episodeNumberEnd : null;
     let seasonNumber: number;
     let episodes: number[];
     if (walkerSeason !== null && walkerEpisode !== null) {
       seasonNumber = walkerSeason;
-      episodes = [walkerEpisode];
+      if (
+        walkerEpisodeEnd !== null &&
+        walkerEpisodeEnd > walkerEpisode &&
+        walkerEpisodeEnd - walkerEpisode <= 50
+      ) {
+        episodes = [];
+        for (let ep = walkerEpisode; ep <= walkerEpisodeEnd; ep++) {
+          episodes.push(ep);
+        }
+      } else {
+        episodes = [walkerEpisode];
+      }
     } else {
       const parsed = parseEpisodePath(filePath);
       if (parsed.kind === 'unparsed') {

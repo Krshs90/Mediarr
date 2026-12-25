@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type {
   DownloadClientHealth,
@@ -57,9 +57,23 @@ export interface DownloadClientStore {
     },
   ): Promise<DownloadClientRow | null>;
   remove(id: string): Promise<boolean>;
-  /** Persists (or clears, with null) the last health-check outcome. */
-  setHealth(id: string, health: DownloadClientHealth | null): Promise<void>;
+  /**
+   * Persists (or clears, with null) the last health-check outcome. With
+   * `probed`, only while the row still holds that configuration: a probe can
+   * outlive an edit, and its outcome must not land on the new settings.
+   */
+  setHealth(
+    id: string,
+    health: DownloadClientHealth | null,
+    probed?: ProbedDownloadClient,
+  ): Promise<void>;
 }
+
+/** The fields a probe depends on. */
+export type ProbedDownloadClient = Pick<
+  DownloadClientRow,
+  'type' | 'url' | 'username' | 'password'
+>;
 
 export function createDownloadClientStore(db: MediarrDb): DownloadClientStore {
   return {
@@ -96,11 +110,28 @@ export function createDownloadClientStore(db: MediarrDb): DownloadClientStore {
         .returning();
       return deleted.length > 0;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
+      const { downloadClients } = schema;
       await db
-        .update(schema.downloadClients)
+        .update(downloadClients)
         .set({ health })
-        .where(eq(schema.downloadClients.id, id));
+        .where(
+          and(
+            eq(downloadClients.id, id),
+            ...(probed === undefined
+              ? []
+              : [
+                  eq(downloadClients.type, probed.type),
+                  eq(downloadClients.url, probed.url),
+                  probed.username === null
+                    ? isNull(downloadClients.username)
+                    : eq(downloadClients.username, probed.username),
+                  probed.password === null
+                    ? isNull(downloadClients.password)
+                    : eq(downloadClients.password, probed.password),
+                ]),
+          ),
+        );
     },
   };
 }

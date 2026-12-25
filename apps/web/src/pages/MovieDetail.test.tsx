@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import MovieDetail from './MovieDetail';
 import { api, ApiError } from '../lib/api';
 import { AuthProvider } from '../lib/auth';
@@ -428,6 +428,36 @@ describe('movie release search panel (issue #38)', () => {
       await screen.findByText('The.Matrix.1999.1080p.BluRay.x264'),
     ).toBeInTheDocument();
     expect(screen.getByText('8.0 GB · 1 seeder · cat 2040')).toBeInTheDocument();
+  });
+
+  it('starts a fresh search when navigating to another movie (#303)', async () => {
+    const user = userEvent.setup();
+    const other = detailFixture({ id: 'movie-2', title: 'Heat' });
+    vi.mocked(api.movieLibraryDetail).mockImplementation(async (id) =>
+      id === 'movie-2' ? other : detailFixture(),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Cached, so the page switches without a loading state in between.
+    queryClient.setQueryData(['movies', 'library', 'movie-2'], other);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/movies/movie-1']}>
+            <Link to="/movies/movie-2">Next movie</Link>
+            <Routes>
+              <Route path="/movies/:id" element={<MovieDetail />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    const input = await screen.findByRole('textbox', { name: 'Release search query' });
+    expect(input).toHaveValue('The Matrix');
+    await user.click(screen.getByRole('link', { name: 'Next movie' }));
+
+    expect(await screen.findByRole('heading', { name: 'Heat' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Release search query' })).toHaveValue('Heat');
   });
 
   it('surfaces the unconfigured-indexer state', async () => {
