@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { FetchResponse, HttpFetch } from '../media-servers/clients.js';
 import {
@@ -75,9 +75,19 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
       rows.splice(index, 1);
       return true;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
       const row = rows.find((candidate) => candidate.id === id);
-      if (row) row.health = health;
+      if (!row) return;
+      if (
+        probed !== undefined &&
+        (row.type !== probed.type ||
+          row.url !== probed.url ||
+          row.username !== probed.username ||
+          row.password !== probed.password)
+      ) {
+        return;
+      }
+      row.health = health;
     },
   };
 }
@@ -273,6 +283,33 @@ describe('download-client CRUD', () => {
     expect(store.rows[0]!.health).toBeNull();
   });
 
+  it('updates: requires the credential again when the URL changes (#295)', async () => {
+    const ciphertext = encryptSecret(TEST_KEY, SECRET);
+    const store = createFakeStore([seedRow({ username: 'mediarr', password: ciphertext })]);
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
+    const id = store.rows[0]!.id;
+    const moved = { ...BASE_REQUEST, url: 'http://elsewhere.example.org:9091' };
+
+    expect(await errorCode(service.update(id, moved))).toBe('400:credential_required');
+    expect(store.rows[0]).toMatchObject({ url: BASE_REQUEST.url, password: ciphertext });
+
+    // The same address spelled differently is not a change.
+    await service.update(id, { ...BASE_REQUEST, url: `${BASE_REQUEST.url}/` });
+    expect(store.rows[0]!.password).toBe(ciphertext);
+
+    await service.update(id, { ...moved, username: 'mediarr', password: 'new' });
+    expect(store.rows[0]!.url).toBe(moved.url);
+    expect(decryptSecret(TEST_KEY, store.rows[0]!.password as string)).toBe('new');
+  });
+
+  it('updates: moves a client without credentials to a new URL freely', async () => {
+    const store = createFakeStore([seedRow()]);
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
+    const url = 'http://elsewhere.example.org:9091';
+    await service.update(store.rows[0]!.id, { ...BASE_REQUEST, url });
+    expect(store.rows[0]!.url).toBe(url);
+  });
+
   it('updates: replaces the credential when the pair is supplied', async () => {
     const store = createFakeStore([seedRow({ username: 'old', password: encryptSecret(TEST_KEY, 'old') })]);
     const service = createDownloadClientService({ store, credentialKey: TEST_KEY, defaultsStore: createFakeDefaultsStore() });
@@ -331,6 +368,25 @@ describe('download-client connectivity tests', () => {
     expect(sawAuth).toBe(`Basic ${Buffer.from(`mediarr:${SECRET}`).toString('base64')}`);
     expect(store.rows[0]!.health).toMatchObject({ ok: true, version: '4.0.6' });
     expect(typeof (store.rows[0]!.health as { checkedAt: string }).checkedAt).toBe('string');
+  });
+
+  it('drops the outcome of a probe that an edit overtook', async () => {
+    const store = createFakeStore([seedRow()]);
+    const id = store.rows[0]!.id;
+    let failProbe: (error: Error) => void = () => {};
+    const fetchImpl: HttpFetch = () =>
+      new Promise((_resolve, reject) => {
+        failProbe = reject;
+      });
+    const service = createDownloadClientService({ store, credentialKey: TEST_KEY, fetchImpl, defaultsStore: createFakeDefaultsStore() });
+
+    const probe = service.test(id);
+    await vi.waitFor(() => expect(failProbe.length).toBe(1));
+    await service.update(id, { ...BASE_REQUEST, url: 'http://fixed.example.org:9091' });
+    failProbe(new Error('connect ECONNREFUSED'));
+
+    expect(await probe).toMatchObject({ ok: false });
+    expect(store.rows[0]!.health).toBeNull();
   });
 
   it('persists failures with a static reason code', async () => {
