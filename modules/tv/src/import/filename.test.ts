@@ -49,6 +49,8 @@ describe('parseEpisodePath — parsed patterns', () => {
     ['Show.S01E01-E04E06.mkv', 1, [1, 2, 3, 4, 6]],
     // Leading punctuation/brackets around the token.
     ['[Group] Show (S03E07) [1080p].mkv', 3, [7]],
+    // Extensionless release names containing dots must not be truncated (#286).
+    ['Mr. Robot S01E05 1080p WEB-DL x264-GRP', 1, [5]],
   ];
   it.each(cases)('parses %s', (path, seasonNumber, episodes) => {
     expect(parseEpisodePath(path)).toEqual({ kind: 'parsed', seasonNumber, episodes });

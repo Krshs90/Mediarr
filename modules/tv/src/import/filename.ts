@@ -61,9 +61,17 @@ function baseName(path: string): string {
   return segments[segments.length - 1] ?? '';
 }
 
+const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
+  'mkv', 'mp4', 'avi', 'm4v', 'mov', 'wmv', 'flv', 'webm',
+  'ogv', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'vob', 'iso',
+  'divx', 'asf', 'rmvb', '3gp',
+]);
+
 function stripExtension(name: string): string {
   const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(0, dot) : name;
+  if (dot <= 0) return name;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return MEDIA_EXTENSIONS.has(ext) ? name.slice(0, dot) : name;
 }
 
 /** Release separators (. _ - +) all become single spaces; case folds. */

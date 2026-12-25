@@ -12,18 +12,32 @@ import type { GrabVerdict } from './store.js';
  * releaseCarriesNames instead of exact title comparison.
  */
 
-/** Title comparison for release matching: case- and punctuation-insensitive. */
+/**
+ * Title comparison for release matching: accent-, case-, and
+ * punctuation-insensitive while preserving Unicode letters/digits so
+ * non-Latin titles never collapse to empty strings.
+ */
 export function normalizeTitle(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return value
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/['’‘`]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
 }
 
 /**
  * A parsed release title matches the tracked entity's title when both
- * normalize to the same string; a release the parser couldn't title never
- * matches (the never-guess posture).
+ * normalize to the same non-empty string; a release the parser couldn't
+ * title (or one that reduces to empty) never matches.
  */
 export function titlesMatch(candidate: string | null, trackedTitle: string): boolean {
-  return candidate !== null && normalizeTitle(candidate) === normalizeTitle(trackedTitle);
+  if (candidate === null) return false;
+  const left = normalizeTitle(candidate);
+  const right = normalizeTitle(trackedTitle);
+  return left !== '' && left === right;
 }
 
 /**
