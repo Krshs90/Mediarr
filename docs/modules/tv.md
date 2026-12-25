@@ -26,7 +26,7 @@ on top, and tells you what aired, what is missing, and what to look for.
 - **Calendar** — episodes that aired (or will air) in a window, up to 366
   days per query.
 - **Missing** — monitored episodes with no file, as of now. This is the
-  "what should I go find" list.
+  "what should I go find" list. Specials (season 0) are left out.
 
 ## Metadata (TMDB)
 
@@ -60,8 +60,9 @@ that series. Admins can **grab** a result, which sends it to a download
 client, and see the series' grab history on the same page.
 
 Monitored episodes that have aired and have no file are also searched for
-**automatically**, as long as their series is monitored. Rows that cover
-several episodes (`5-6`) are left to manual grabs. See
+**automatically**, as long as their series is monitored. Specials
+(season 0) and rows that cover several episodes (`5-6`) are left to manual
+grabs. See
 [Downloads](/architecture#downloads) for how auto-search and import work.
 
 ## Library import

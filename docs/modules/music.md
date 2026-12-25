@@ -56,8 +56,8 @@ Artist and album pages can search your configured indexers for releases. On
 album pages, admins can **grab** a result, which sends it to a download
 client, and see the album's grab history.
 
-Monitored albums with missing tracks are also searched for
-**automatically**, unless the album is already matched to an item in your
+Monitored albums with missing tracks, by a monitored artist, are also
+searched for **automatically**, unless the album is already matched to an item in your
 media server. Upgrade candidates are not: grab those by hand from the album
 page. See [Downloads](/architecture#downloads) for how auto-search and
 import work.

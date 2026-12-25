@@ -224,6 +224,9 @@ export async function runTvMetadataRefresh(
             airDate,
             stillUrl: episode.stillUrl,
             providerCreated: true,
+            // Season 0 is specials (Sonarr convention); leave them unmonitored
+            // so the wanted sweep does not auto-search extras (#297).
+            ...(seasonRef.seasonNumber === 0 ? { monitored: false } : {}),
           });
           summary.episodesCreated += 1;
         }

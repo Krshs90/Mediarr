@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -27,6 +27,8 @@ export interface TvWantedStore {
    * within the cooldown. Never-searched episodes sort first (coalesced to
    * -infinity), then least-recently-searched, then oldest aired — a
    * backlog of unmatchable releases can't starve the queue.
+   * Single-episode rows only: a range ("5-6") can't be addressed by an
+   * SxxExx query, so those stay manual grabs.
    * `excludeIds` are left out before the limit applies: dropped after it,
    * they would keep their place at the front and crowd out the rest (#294).
    */
@@ -73,12 +75,15 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
           and(
             eq(series.monitored, true),
             eq(episodes.monitored, true),
+            // Specials (season 0) are never auto-searched (#297).
+            ne(seasons.seasonNumber, 0),
             // The missing-episode definition the calendar uses (#26): aired
             // and file-less. The comparison against a nullable air date
             // already excludes unaired rows.
             lt(episodes.airDate, now),
             isNull(episodes.filePath),
             isNull(episodes.mediaItemId),
+            sql`${episodes.episodeNumber} ~ '^[0-9]+$'`,
             excludeIds.size > 0 ? notInArray(episodes.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched episodes are skipped; NULL
             // (never searched) always qualifies.

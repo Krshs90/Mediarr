@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNull, lte, lt } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lte, lt, ne } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import { TV_EPISODE_QUALITY, type TvCalendarEpisodeDto, type TvEpisodeQuality } from '@mediarr/shared';
 
@@ -36,7 +36,9 @@ export interface TvCalendarStore {
    * Sonarr's missing definition: monitored ∧ aired (airDate strictly before
    * `now`) ∧ no file linked (mediaItemId and filePath both null). Unaired or
    * unmonitored episodes are never "missing"; episode air date drives this,
-   * not the series-level monitored flag.
+   * not the series-level monitored flag. Specials (season 0) are left out
+   * like the wanted sweep leaves them out (#297): rows tracked before that
+   * rule are still monitored, and nothing in the UI can change it.
    */
   listMissingEpisodes(now: Date): Promise<TvCalendarEpisodeRow[]>;
 }
@@ -115,6 +117,7 @@ export function createTvCalendarStore(db: MediarrDb): TvCalendarStore {
           and(
             lt(schema.tvEpisodes.airDate, now),
             eq(schema.tvEpisodes.monitored, true),
+            ne(schema.tvSeasons.seasonNumber, 0),
             isNull(schema.tvEpisodes.mediaItemId),
             isNull(schema.tvEpisodes.filePath),
           ),

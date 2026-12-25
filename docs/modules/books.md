@@ -63,8 +63,8 @@ Author and book pages can search your configured indexers for releases. On
 book pages, admins can **grab** a result, which sends it to a download
 client, and see the book's grab history.
 
-Monitored books without a file are also searched for **automatically**,
-unless the book is already matched to an item in your media server. Upgrade
+Monitored books without a file, by a monitored author, are also searched
+for **automatically**, unless the book is already matched to an item in your media server. Upgrade
 candidates are not: grab those by hand from the book page. See
 [Downloads](/architecture#downloads) for how auto-search and import work.
 
