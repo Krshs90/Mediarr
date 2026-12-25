@@ -7,7 +7,12 @@ import type {
   TorrentDto,
 } from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
-import { indexLooseTrackNumbers, musicFolderKey, parseMusicQuality } from '@mediarr/module-music';
+import {
+  discFolderNumber,
+  indexLooseTrackNumbers,
+  musicFolderKey,
+  parseMusicQuality,
+} from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
@@ -209,11 +214,14 @@ function isMediaFile(moduleId: RootFolderModule, filePath: string): boolean {
 /**
  * Resolves a client-reported file name under the torrent's save path. null
  * for a name that would climb out of it — clients sanitize these, but the
- * name originates in a torrent somebody else made.
+ * name originates in a torrent somebody else made. Windows spellings count
+ * too (#388); only the check normalizes, since a backslash is an ordinary
+ * filename character on Linux.
  */
 function torrentFilePath(savePath: string, name: string): string | null {
-  const segments = name.split('/');
-  return name.startsWith('/') || segments.includes('..') ? null : joinPath(savePath, name);
+  const normalized = name.replaceAll('\\', '/');
+  const isAbsolute = normalized.startsWith('/') || /^[a-z]:\//i.test(normalized);
+  return isAbsolute || normalized.split('/').includes('..') ? null : joinPath(savePath, name);
 }
 
 /**
@@ -248,12 +256,17 @@ function selectMediaFiles(
 }
 
 /**
- * Whether the file sits directly in the torrent's top folder. Only there
- * is the folder above it the download directory; deeper down it is one of
- * the torrent's own ("Pink Floyd/The Wall - Live/").
+ * Whether the file sits directly in the torrent's top folder, or in a disc
+ * folder of it ("Pink Floyd - The Wall/CD1/"). Only there is the folder
+ * above the album the download directory; deeper down it is one of the
+ * torrent's own ("Pink Floyd/The Wall - Live/").
  */
 function isInTopFolder(file: MediaFile): boolean {
-  return file.torrentPath.split('/').length === 2;
+  const folders = file.torrentPath.split('/').slice(0, -1);
+  if (folders.length > 1 && discFolderNumber(folders[folders.length - 1] ?? '') !== null) {
+    folders.pop();
+  }
+  return folders.length === 1;
 }
 
 /**
@@ -542,8 +555,10 @@ async function importTorrent(
   }
 
   if (filesImported === 0) {
-    if (duplicateSkips === filesSkipped && filesSkipped > 0) {
-      // Every file was already in place: an idempotent success.
+    if (duplicateSkips > 0) {
+      // Everything attributable was already in place: an idempotent
+      // success. Files the layout can't attribute don't change that, just
+      // as they don't fail a first run (#386).
       return { status: 'imported', reason: null, moduleId, filesImported: 0, filesSkipped };
     }
     return { status: 'failed', reason: 'unparseable', moduleId, filesImported: 0, filesSkipped };

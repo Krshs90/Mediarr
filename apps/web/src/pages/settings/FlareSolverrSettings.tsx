@@ -78,8 +78,16 @@ export function FlareSolverrSettings() {
         </p>
       </div>
 
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {saved && <p className="text-sm text-emerald-400">Settings saved.</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
+      {saved && (
+        <p role="status" className="text-sm text-emerald-400">
+          Settings saved.
+        </p>
+      )}
 
       <button
         type="submit"

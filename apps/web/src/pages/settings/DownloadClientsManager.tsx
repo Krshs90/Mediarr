@@ -762,8 +762,16 @@ function DefaultsManager({ clients }: { clients: DownloadClientDto[] }) {
         })}
       </div>
 
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {saved && <p className="text-sm text-emerald-400">Defaults saved.</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
+      {saved && (
+        <p role="status" className="text-sm text-emerald-400">
+          Defaults saved.
+        </p>
+      )}
 
       <button
         type="submit"

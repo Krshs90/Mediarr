@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediarrDb } from '@mediarr/db';
 import type { ModuleContext } from '@mediarr/module-api';
 import { createImportLock } from './download-import/lock.js';
-import { createApp } from './app.js';
+import { createApp, type AppDeps } from './app.js';
 import type { ServerConfig } from './config.js';
 import type { SessionStore } from './auth/sessions.js';
 import { createLogger, type Logger } from './lib/logger.js';
@@ -52,6 +52,7 @@ async function start(logger: Logger = createLogger(CONFIG)): Promise<string> {
     logger,
     registry: createModuleRegistry(),
     moduleCtx: {} as unknown as ModuleContext,
+    metadataProviders: {} as unknown as AppDeps['metadataProviders'],
     startedAt: 0,
     importLock: createImportLock(),
     enqueueJob: vi.fn(),
