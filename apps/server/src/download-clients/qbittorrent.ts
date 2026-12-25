@@ -207,18 +207,27 @@ function isVersionAtLeast(version: string, minimum: readonly number[]): boolean 
   return true;
 }
 
+/** The names qBittorrent gives its session cookie. */
+const SESSION_COOKIE_PATTERN = /^(?:SID|QBT_SID_[^=]*)=/;
+
+/** Splits joined Set-Cookie headers; the comma inside an Expires date is not followed by a name=. */
+const JOINED_COOKIE_SEPARATOR = /,(?=\s*[^\s;,=]+=)/;
+
 /**
- * Extracts the session cookie from a login response. The cookie name is
- * daemon-configurable, so the name=value pair goes back out under whatever
- * name the daemon chose.
+ * Extracts the session cookie from a login response, as the name=value pair
+ * to send back. A reverse proxy or auth layer may set cookies of its own
+ * (#387), so qBittorrent's names win; the first cookie is the fallback for
+ * a daemon that uses another name.
  */
 function sessionCookieFrom(res: FetchResponse): string | null {
-  const setCookie = res.headers.get('set-cookie');
-  if (!setCookie) {
-    return null;
-  }
-  const pair = setCookie.split(';')[0]?.trim();
-  return pair && pair.includes('=') ? pair : null;
+  const setCookies =
+    res.headers.getSetCookie?.() ??
+    res.headers.get('set-cookie')?.split(JOINED_COOKIE_SEPARATOR) ??
+    [];
+  const pairs = setCookies
+    .map((setCookie) => setCookie.split(';')[0]?.trim() ?? '')
+    .filter((pair) => pair.includes('='));
+  return pairs.find((pair) => SESSION_COOKIE_PATTERN.test(pair)) ?? pairs[0] ?? null;
 }
 
 /** Builds the multipart/form-data body the add endpoint expects. Field
