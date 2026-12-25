@@ -111,9 +111,19 @@ const RELEASE_FORMAT_PATTERN = new RegExp(`\\b(${MUSIC_QUALITY_FORMATS.join('|')
 export function parseMusicReleaseQuality(releaseTitle: string): MusicFileQuality | null {
   // Check bracketed release tags first so a title word like "Opus" in
   // "Eric Prydz - Opus (2016) [FLAC]" does not beat the real format tag (#300).
-  const bracketed = [...releaseTitle.matchAll(/\[([^\]]+)\]/g)]
-    .map((match) => match[1] ?? '')
-    .join(' ');
+  const bracketParts: string[] = [];
+  let searchFrom = 0;
+  while (searchFrom < releaseTitle.length) {
+    const open = releaseTitle.indexOf('[', searchFrom);
+    if (open === -1) break;
+    const close = releaseTitle.indexOf(']', open + 1);
+    if (close === -1) break;
+    if (close > open + 1) {
+      bracketParts.push(releaseTitle.slice(open + 1, close));
+    }
+    searchFrom = close + 1;
+  }
+  const bracketed = bracketParts.join(' ');
   const token = (
     (bracketed !== '' ? RELEASE_FORMAT_PATTERN.exec(bracketed)?.[1] : undefined) ??
     RELEASE_FORMAT_PATTERN.exec(releaseTitle)?.[1]
