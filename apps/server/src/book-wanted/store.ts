@@ -21,7 +21,8 @@ export interface BookWantedRow {
 
 export interface BookWantedStore {
   /**
-   * Missing books eligible for a search: monitored, not matched to a
+   * Missing books eligible for a search: monitored (author AND book, like
+   * TV's series and episode, #297), not matched to a
    * synced media-server item and carrying no file — the same missing
    * definition the movie sweep uses (#26's posture: media-item-linked rows
    * are managed by the sync/attribution flow, never auto-searched), lifted
@@ -65,6 +66,7 @@ export function createBookWantedStore(db: MediarrDb): BookWantedStore {
         .innerJoin(authors, eq(books.authorId, authors.id))
         .where(
           and(
+            eq(authors.monitored, true),
             eq(books.monitored, true),
             // The missing checks: no edition carries a file, and no edition
             // is linked to a synced media-server item (#26's posture).

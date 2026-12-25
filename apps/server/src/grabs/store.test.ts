@@ -99,6 +99,19 @@ describe('wanted stores — excluded ids (#294)', () => {
     expect(excluding?.params).toEqual(expect.arrayContaining([...IDS]));
     expect(plain?.sql).not.toContain('not in (');
   });
+
+  it('checks parent monitoring and excludes season 0 specials (#297)', async () => {
+    const { db, queries } = recordingDb();
+    await createTvWantedStore(db).listWanted(SINCE, SINCE, 40, NONE);
+    await createMusicWantedStore(db).listWanted(SINCE, 40, NONE);
+    await createBookWantedStore(db).listWanted(SINCE, 40, NONE);
+
+    const [tvQuery, musicQuery, bookQuery] = queries;
+    expect(tvQuery?.sql).toContain('"tv_seasons"."season_number" <>');
+    expect(tvQuery?.params).toContain(0);
+    expect(musicQuery?.sql).toContain('"music_artists"."monitored" =');
+    expect(bookQuery?.sql).toContain('"book_authors"."monitored" =');
+  });
 });
 
 describe('download grab store — scope attribution (#280)', () => {
