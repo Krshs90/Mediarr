@@ -89,7 +89,7 @@ across module pages:
 | Tab | Contents |
 |---|---|
 | **General** | account (change password), module visibility (#166) and About (version, API prefix) |
-| **Infrastructure** | media servers, libraries, root folders, indexers, download clients (placeholder until M10 lands) |
+| **Infrastructure** | media servers, libraries, root folders, indexers, download clients, download import |
 | **Users** | user management |
 | **One tab per module** | quality profiles and naming format — plus a series-attribution opt-in on the TV tab |
 
@@ -253,8 +253,8 @@ indexers are not category-filtered — a feed's configured URL and a
 scraper definition's per-media-type mapping decide what they search);
 results merge and dedupe, and a failing indexer degrades the response (its
 error is reported alongside) instead of failing the search. Search returns
-release metadata and download links — **grabbing (M10) pushes a release to
-a configured download client**.
+release metadata and download links; grabbing a result hands it to a
+[download client](#downloads).
 
 The scraper protocol's definitions are curated and code-reviewed: 1337x
 (routed through the solver), The Pirate Bay's public JSON API and Nyaa
@@ -267,6 +267,32 @@ configure its URL under Settings → Infrastructure and searches and health
 checks retry challenged requests through the solver, reported with distinct
 `solver_unreachable`/`solver_error` codes. Without a solver configured,
 every request stays direct — the integration is strictly additive.
+
+## Downloads
+
+Transmission and qBittorrent are supported as download clients. A download
+passes through three steps:
+
+1. **Grab.** An admin picks a release from a module's release search, or
+   auto-search picks one. Mediarr sends it to a download client, tagged with
+   the module's category, and records it in the item's grab history.
+2. **Download.** The client does the work. Every five minutes Mediarr checks
+   its clients for finished torrents.
+3. **Import.** Mediarr hardlinks the media files into the module's root
+   folder (or moves them, if you choose that mode), named with the module's
+   naming format. It then asks for a library sync, so the item gets its file.
+
+**Auto-search** runs every 15 minutes for each module. It searches up to 10
+missing, monitored items per run and waits at least six hours before it
+searches for the same item again. It only takes releases that match the item
+and its quality profile. It never replaces a file you already have.
+
+**Torrents you add yourself** are imported too, if their category in the
+client names a module: `tv`, `movies`, `music` or `books`, or the matching
+`sonarr`, `radarr`, `lidarr` or `readarr`.
+
+The server has to be able to read the client's download folder: see
+[Media & download paths](/operations/deployment#media-download-paths).
 
 ## Web UI
 
@@ -281,10 +307,9 @@ separate API.
 
 The roadmap (see the milestone table in the README) puts these further out:
 
-- **Download clients and grabbing** (Transmission, qBittorrent) — M10;
-  release search is search-only today.
-- **File renaming** — naming formats are configurable with live previews
-  today; actual renaming executes in M10.
+- **Renaming existing files** — naming formats apply to files that download
+  import places; files already in the library keep their names.
+- **Automatic upgrades** — auto-search looks for missing items only.
 - **Games module** — M8 was the research spike; the build is M15 (the nav
   shows a placeholder).
 - **Audiobooks, podcasts, subtitles** — M11–M13.

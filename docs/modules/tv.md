@@ -47,19 +47,22 @@ fallback whenever a profile assignment is missing. Editing, deleting, or
 reassigning a profile automatically enqueues a **regrade** job that
 re-parses stored episode qualities against the new rules.
 
-## Naming (preview)
+## Naming
 
-Per-module episode naming formats are configurable with a live **preview** —
-Mediarr shows you what filenames would look like. *Actually renaming files
-on disk arrives with milestone M10*; today the naming surface is preview-
-only.
+Episode naming formats are configurable with a live **preview**.
+[Download import](/architecture#downloads) names the files it places with
+this format. Files already in your library are never renamed.
 
-## Release search
+## Release search and grabbing
 
 The series detail page can search your configured indexers for releases of
-that series. Results are search-only: they carry release metadata and
-download links — **grab-and-download lands with the download-client
-milestone (M10)**.
+that series. Admins can **grab** a result, which sends it to a download
+client, and see the series' grab history on the same page.
+
+Monitored episodes that have aired and have no file are also searched for
+**automatically**, as long as their series is monitored. Rows that cover
+several episodes (`5-6`) are left to manual grabs. See
+[Downloads](/architecture#downloads) for how auto-search and import work.
 
 ## Library import
 
@@ -82,11 +85,11 @@ attribution is by provider ids, paths, and filenames only.
 | Route | What it shows |
 |---|---|
 | `/tv` | Series grid, calendar, missing episodes |
-| `/tv/series/:id` | Series detail: seasons/episodes, monitored toggle, identify, release search |
+| `/tv/series/:id` | Series detail: seasons/episodes, monitored toggle, identify, release search, grabs |
 | `/settings/tv` | TV settings tab: quality profiles, episode naming, series attribution |
 
 Reads are available to any signed-in user; imports, refresh, regrade,
-naming, identify, monitored toggles, and profile assignment are
+grabs, naming, identify, monitored toggles, and profile assignment are
 **admin-only** (the TV settings tab and series detail — module settings
 follow the [settings architecture](/architecture#settings-architecture)).
 
@@ -94,6 +97,6 @@ follow the [settings architecture](/architecture#settings-architecture)).
 
 - **TMDB only** for now — TVDB can be added behind the same provider
   interface later.
-- No grabbing/downloading and no file renaming yet (both M10).
+- Files already in your library are never renamed.
 - Import attributes from library metadata and filenames — it does not open
   episode files.
