@@ -12,8 +12,15 @@ export class RootFolderError extends Error {
   }
 }
 
+/**
+ * Save-time filesystem check (issue #337); throws RootFolderError with the
+ * static codes path_not_found / not_a_directory / path_not_writable.
+ */
+export type RootFolderProbe = (path: string) => Promise<void>;
+
 export interface RootFolderServiceDeps {
   store: RootFolderStore;
+  probePath: RootFolderProbe;
 }
 
 export interface RootFolderService {
@@ -35,8 +42,9 @@ function toDto(row: RootFolderRow): RootFolderDto {
 /**
  * Normalizes a root-folder path: absolute, no "." / ".." segments, no
  * control characters, redundant slashes collapsed and the trailing slash
- * removed. The filesystem is not touched — a folder may legitimately not
- * exist yet; the M3+ import pipelines create content inside it.
+ * removed. Normalization itself never touches the filesystem — the
+ * exists-and-writable check is the separate injected probe (issue #337),
+ * which the service runs on every save.
  */
 export function normalizeRootFolderPath(raw: string): string {
   const trimmed = raw.trim();
@@ -83,6 +91,19 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
     }
   }
 
+  /**
+   * Save-time exists-and-writable check (issue #337). Sonarr offers to
+   * create a missing root folder when it is saved; Mediarr deliberately
+   * does NOT auto-create: in a containerized deployment `mkdir -p` on a
+   * path whose host directory is not mounted would create a directory in
+   * the container's writable layer that silently vanishes on the next
+   * rebuild — content imported into it would be lost. Rejecting the save
+   * sends the operator to the mount instead of to a failed import later.
+   */
+  async function assertPathUsable(path: string): Promise<void> {
+    await deps.probePath(path);
+  }
+
   return {
     async list() {
       const rows = await deps.store.list();
@@ -92,6 +113,7 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
     async create(request) {
       const path = normalizeRootFolderPath(request.path);
       await assertNoConflict(path, null);
+      await assertPathUsable(path);
       const row = await deps.store.insert({ moduleId: request.moduleId, path });
       return toDto(row);
     },
@@ -105,6 +127,7 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
       // Keeping this folder's own path (or only changing the module) is not
       // a conflict with itself.
       await assertNoConflict(path, id);
+      await assertPathUsable(path);
       const row = await deps.store.update(id, { moduleId: request.moduleId, path });
       if (!row) {
         throw new RootFolderError(404, 'not_found');

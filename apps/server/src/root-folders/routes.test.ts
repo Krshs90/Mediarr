@@ -11,7 +11,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { rootFolderRoutes } from './routes.js';
-import type { RootFolderService } from './service.js';
+import { RootFolderError, type RootFolderService } from './service.js';
 
 const servers: Server[] = [];
 
@@ -59,5 +59,23 @@ describe('root-folder route id guards (issue #291)', () => {
 
     expect(update).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('root-folder save-time path errors (issue #337)', () => {
+  it('answers 400 with the static code when the service rejects the path', async () => {
+    const create = vi.fn(async () => {
+      throw new RootFolderError(400, 'path_not_found');
+    });
+    const url = await mount({ create } as unknown as RootFolderService);
+
+    const res = await fetch(`${url}/root-folders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ moduleId: 'tv', path: '/data/tv' }),
+    });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'path_not_found' });
+    expect(create).toHaveBeenCalledOnce();
   });
 });

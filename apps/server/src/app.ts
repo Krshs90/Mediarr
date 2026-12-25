@@ -75,6 +75,7 @@ import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-re
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
 import { createRootFolderStore } from './root-folders/store.js';
 import { createRootFolderService } from './root-folders/service.js';
+import { probeRootFolderPath } from './root-folders/path-probe.js';
 import { rootFolderRoutes } from './root-folders/routes.js';
 import { createQualityProfileModule } from './quality-profiles/module.js';
 import {
@@ -684,12 +685,18 @@ export function createApp(deps: AppDeps): Express {
     tvRegradeRoutes({ triggerRegrade: createTvRegradeTrigger(deps.enqueueJob) }),
   );
   // Root folders say where each module's content lives (issue #22) — likewise
-  // admin-only infrastructure configuration.
+  // admin-only infrastructure configuration. Saves verify the path exists and
+  // is writable from the server container (issue #337).
   app.use(
     `${API_PREFIX}/root-folders`,
     requireAuthMiddleware,
     requireAdmin,
-    rootFolderRoutes({ service: createRootFolderService({ store: createRootFolderStore(deps.db) }) }),
+    rootFolderRoutes({
+      service: createRootFolderService({
+        store: createRootFolderStore(deps.db),
+        probePath: probeRootFolderPath,
+      }),
+    }),
   );
   // Quality profiles (issue #205; TV management was #109): one shared
   // factory serves every module — admin-only infrastructure configuration,

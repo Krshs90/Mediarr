@@ -5,6 +5,7 @@ import {
   normalizeRootFolderPath,
   RootFolderError,
   rootFolderPathsOverlap,
+  type RootFolderProbe,
 } from './service.js';
 import type { RootFolderRow, RootFolderStore } from './store.js';
 
@@ -47,6 +48,15 @@ function createFakeStore(initial: RootFolderRow[] = []): RootFolderStore {
 
 function row(id: string, moduleId: RootFolderModule, path: string): RootFolderRow {
   return { id, moduleId, path, createdAt: new Date('2026-12-10T00:00:00Z') };
+}
+
+/** Accepts every path; the save-time check tests (issue #337) inject failures. */
+const acceptAll: RootFolderProbe = async () => {};
+
+function probeFailingWith(code: string): RootFolderProbe {
+  return async () => {
+    throw new RootFolderError(400, code);
+  };
 }
 
 async function expectError(promise: Promise<unknown>, status: number, code: string) {
@@ -117,6 +127,7 @@ describe('createRootFolderService', () => {
   it('lists rows as DTOs with ISO timestamps', async () => {
     const service = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: acceptAll,
     });
     expect(await service.list()).toEqual([
       { id: 'rf-1', moduleId: 'tv', path: '/media/tv', createdAt: '2026-12-10T00:00:00.000Z' },
@@ -124,7 +135,10 @@ describe('createRootFolderService', () => {
   });
 
   it('creates with the normalized path', async () => {
-    const service = createRootFolderService({ store: createFakeStore() });
+    const service = createRootFolderService({
+      store: createFakeStore(),
+      probePath: acceptAll,
+    });
     const created = await service.create({ moduleId: 'movies', path: '/media/movies/' });
     expect(created).toMatchObject({ moduleId: 'movies', path: '/media/movies' });
     expect(await service.list()).toHaveLength(1);
@@ -133,6 +147,7 @@ describe('createRootFolderService', () => {
   it('allows several root folders per module while paths stay disjoint', async () => {
     const service = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv-hd')]),
+      probePath: acceptAll,
     });
     await expect(
       service.create({ moduleId: 'tv', path: '/media/tv-sd' }),
@@ -142,6 +157,7 @@ describe('createRootFolderService', () => {
   it('rejects a duplicate path with 409 path_conflict', async () => {
     const service = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: acceptAll,
     });
     await expectError(
       service.create({ moduleId: 'movies', path: '/media/tv/' }),
@@ -153,6 +169,7 @@ describe('createRootFolderService', () => {
   it('rejects overlapping paths in both directions with 409 path_overlap', async () => {
     const existing = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: acceptAll,
     });
     await expectError(
       existing.create({ moduleId: 'tv', path: '/media/tv/shows' }),
@@ -161,6 +178,7 @@ describe('createRootFolderService', () => {
     );
     const nested = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv/shows')]),
+      probePath: acceptAll,
     });
     await expectError(
       nested.create({ moduleId: 'tv', path: '/media/tv' }),
@@ -172,6 +190,7 @@ describe('createRootFolderService', () => {
   it('updates module and path, and never conflicts with itself', async () => {
     const service = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: acceptAll,
     });
     const updated = await service.update('rf-1', { moduleId: 'movies', path: '/media/tv/' });
     expect(updated).toMatchObject({ id: 'rf-1', moduleId: 'movies', path: '/media/tv' });
@@ -186,6 +205,7 @@ describe('createRootFolderService', () => {
         row('rf-1', 'tv', '/media/tv'),
         row('rf-2', 'movies', '/media/movies'),
       ]),
+      probePath: acceptAll,
     });
     await expectError(
       service.update('rf-1', { moduleId: 'tv', path: '/media/movies/sub' }),
@@ -202,9 +222,69 @@ describe('createRootFolderService', () => {
   it('removes existing folders and 404s on unknown ids', async () => {
     const service = createRootFolderService({
       store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: acceptAll,
     });
     await service.remove('rf-1');
     expect(await service.list()).toHaveLength(0);
     await expectError(service.remove('rf-1'), 404, 'not_found');
+  });
+});
+
+describe('createRootFolderService save-time path check (issue #337)', () => {
+  it('rejects a create the probe finds missing or unwritable, storing nothing', async () => {
+    const missing = createRootFolderService({
+      store: createFakeStore(),
+      probePath: probeFailingWith('path_not_found'),
+    });
+    await expectError(missing.create({ moduleId: 'tv', path: '/media/tv' }), 400, 'path_not_found');
+    expect(await missing.list()).toHaveLength(0);
+
+    const unwritable = createRootFolderService({
+      store: createFakeStore(),
+      probePath: probeFailingWith('path_not_writable'),
+    });
+    await expectError(
+      unwritable.create({ moduleId: 'tv', path: '/media/tv' }),
+      400,
+      'path_not_writable',
+    );
+    expect(await unwritable.list()).toHaveLength(0);
+  });
+
+  it('rejects an update whose path the probe rejects', async () => {
+    const service = createRootFolderService({
+      store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: probeFailingWith('not_a_directory'),
+    });
+    await expectError(
+      service.update('rf-1', { moduleId: 'movies', path: '/media/movies' }),
+      400,
+      'not_a_directory',
+    );
+    // The stored row survives the rejected save.
+    expect(await service.list()).toEqual([
+      { id: 'rf-1', moduleId: 'tv', path: '/media/tv', createdAt: '2026-12-10T00:00:00.000Z' },
+    ]);
+  });
+
+  it('probes the normalized path, and only when no conflict rejected first', async () => {
+    const probed: string[] = [];
+    const service = createRootFolderService({
+      store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: async (path) => {
+        probed.push(path);
+      },
+    });
+    await service.create({ moduleId: 'movies', path: '/media/movies/' });
+    await service.update('rf-1', { moduleId: 'tv', path: '/media/tv-hd' });
+    expect(probed).toEqual(['/media/movies', '/media/tv-hd']);
+
+    // A duplicate path fails with 409 before the probe runs.
+    await expectError(
+      service.create({ moduleId: 'movies', path: '/media/movies' }),
+      409,
+      'path_conflict',
+    );
+    expect(probed).toHaveLength(2);
   });
 });

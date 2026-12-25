@@ -126,6 +126,12 @@ describe('rootFolderErrorText', () => {
     expect(rootFolderErrorText(apiError(409, 'path_overlap'))).toContain('overlaps');
   });
 
+  it('maps the save-time path check codes (issue #337)', () => {
+    expect(rootFolderErrorText(apiError(400, 'path_not_found'))).toContain('does not exist');
+    expect(rootFolderErrorText(apiError(400, 'not_a_directory'))).toContain('not a directory');
+    expect(rootFolderErrorText(apiError(400, 'path_not_writable'))).toContain('cannot write');
+  });
+
   it('falls back for unknown codes and non-errors', () => {
     expect(rootFolderErrorText(apiError(500, 'weird'))).toBe('Request failed (HTTP 500).');
     expect(rootFolderErrorText(undefined)).toBe('Something went wrong.');
