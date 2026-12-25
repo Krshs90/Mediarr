@@ -75,6 +75,7 @@ Compose, not by the server process.
 | `POSTGRES_PASSWORD` | yes | — | Password for the `mediarr` Postgres user. Compose fails fast when it is unset. |
 | `MEDIARR_PORT` | no | `8080` | Host port publishing the web UI (nginx serving the SPA and proxying `/api`). |
 | `MEDIARR_VERSION` | no | `latest` | The GHCR image tag to run. Release image tags carry **no `v` prefix** (`0.7.0`, not `v0.7.0`). Release images bake in the version they were built from, and `GET /api/v1/health` reports it. |
+| `MEDIARR_DATA_DIR` | for download → import | — | Shared host directory for downloads + media. Set it and uncomment the optional `volumes` block in `compose.yml` to mount it at `/data` in the server container; mount the same directory into your download client at the same path so hardlink import works. Must be writable by the container's `node` user (UID 1000). See the [deployment guide](/operations/deployment). |
 
 ## Validation behavior
 

@@ -31,8 +31,75 @@ web container — nginx :80          ← the ONLY published port
 | postgres | no | Postgres 18; the `pgdata` volume mounts `/var/lib/postgresql` so future major upgrades can use `pg_upgrade --link` |
 | redis | no | Redis 8 |
 
-The compose file never mounts your media library — the media files stay
-with Plex/Jellyfin, exactly where they are today.
+The compose file mounts no media or download paths by default — if you use
+download → import, wire a shared mount into the server container first
+(next section).
+
+## Media & download paths
+
+Since download & import landed (M10), the server reads finished downloads
+and writes library files into your root folders — so the server container
+has to see both trees. The stock `compose.yml` mounts neither. Wire one up
+before adding a download client, or imports fail late and far from the
+cause (`io_error` at import time).
+
+**One shared directory, the same path in every container.** Mount a single
+host directory into the server *and* your download client container:
+
+```yaml
+# compose.yml — server service
+    volumes:
+      - ${MEDIARR_DATA_DIR:?set MEDIARR_DATA_DIR in .env}:/data
+```
+
+Keep downloads and root folders inside it — e.g. a host directory
+`/srv/mediarr-data` holding `downloads/` and `media/`, mounted as `/data`
+in both containers. Root folders in Mediarr are then saved as the
+server-side paths the UI shows (`/data/media/tv`, …).
+
+**Your media server needs the media directory too.** Mediarr learns about
+imported files by syncing your Plex or Jellyfin library, so that library
+has to include the folder Mediarr imports into. Either add the shared
+`media/` directory to a Plex/Jellyfin library, or set `MEDIARR_DATA_DIR` to
+a parent directory that already contains your existing library. The media
+server may see it at a different path; it only has to be the same files.
+If it cannot see them, imports succeed but the items stay missing, and
+auto-search can download them again.
+
+**Why one shared mount:** the default import mode *hardlinks* each finished
+download into its root folder — instant, no extra disk use, and seeding
+continues from the original file. Hardlinks only work within a single
+filesystem: when the server sees the download and the root folder on
+different filesystems or through separate mounts, the import falls back to
+copying (a cross-device `EXDEV` error), which is slow and briefly doubles
+the download's disk use. Sharing one directory avoids the fallback.
+
+**Why the same path:** Mediarr looks for a finished download at exactly the
+path the client reports. If the client saves to `/downloads/…` and the
+server has those files under `/data/downloads/…`, the import does not fall
+back to copying — it fails with `io_error`. Remote path mappings for setups
+that cannot use identical paths (the client lives in someone else's stack,
+on a NAS, …) are planned (issue #336) but not shipped yet.
+
+**Ownership:** the server runs as the unprivileged `node` user (UID 1000).
+Create the host directory yourself and make it writable by that UID
+(`mkdir -p /srv/mediarr-data && chown -R 1000:1000 /srv/mediarr-data`) —
+Docker auto-creates a missing bind-mount source as a root-owned directory,
+which the server cannot write into.
+
+Run your download client with the same UID (1000). If it needs a different
+one, run it with GID 1000 and a umask of `002`, and make `downloads/`
+group-writable (`chmod g+w`), so that both can write there and the files the
+client creates are group-writable too. The directory alone is not enough:
+most Linux hosts (`fs.protected_hardlinks=1`) refuse to hardlink a file the
+server neither owns nor can both read and write, and the import then
+silently copies instead.
+
+**To enable:** set `MEDIARR_DATA_DIR` in `.env`, then uncomment the
+`volumes` block marked *optional* in the `server` service of `compose.yml`.
+The container path (`/data` above) is a convention, not a requirement —
+whatever you choose must be identical in the server and the download
+client.
 
 ## Reverse proxy and TLS
 
