@@ -286,6 +286,36 @@ describe('runMovieImport — TMDB id backfill (#357)', () => {
     expect(store.backfillMovieTmdbId).not.toHaveBeenCalled();
   });
 
+  it('never adopts the id of a same-titled movie from a different year', async () => {
+    // The lone title match is not proof of identity: the 1986 remake must
+    // not stamp its id onto the id-less 1995 row, where nothing would ever
+    // correct it.
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1986.mkv', providerIds: { Tmdb: 9999 } }, { title: 'Heat', year: 1986 }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(0);
+    expect(store.state.movies[0]?.tmdbId).toBeNull();
+    expect(store.backfillMovieTmdbId).not.toHaveBeenCalled();
+  });
+
+  it('backfills when the matched row has no year to contradict the item', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1995.mkv', providerIds: { Tmdb: 949 } }, { title: 'Heat', year: 1995 }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: null });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(1);
+    expect(store.state.movies[0]?.tmdbId).toBe(949);
+  });
+
   it('matches a second item to the backfilled row instead of backfilling twice', async () => {
     const store = fakeStore({
       items: [

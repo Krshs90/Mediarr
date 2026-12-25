@@ -147,8 +147,11 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
     // A library row that predates its provider id: this item carries a TMDB
     // id the row lacks (#357). The store backfills set-when-null with a
     // conflict skip, so a late id never overwrites an assignment and never
-    // collides with a row that already holds it.
-    if (tmdbId !== null && movie.tmdbId === null) {
+    // collides with a row that already holds it. A lone title match is not
+    // proof of identity: when both years are known and disagree (a remake),
+    // the id is not adopted, because nothing would ever correct it.
+    const yearsConflict = year !== null && movie.year !== null && year !== movie.year;
+    if (tmdbId !== null && movie.tmdbId === null && !yearsConflict) {
       if (await store.backfillMovieTmdbId(movie.id, tmdbId)) {
         moviesTmdbBackfilled += 1;
         // Keep the id cache fresh so a second item carrying the same id
