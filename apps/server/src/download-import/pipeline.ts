@@ -13,6 +13,7 @@ import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow, RootFolderStore } from '../root-folders/store.js';
 import type { Logger } from '../lib/logger.js';
+import type { BookGrabScope, MusicGrabScope } from './attribution.js';
 import { classifyCategory } from './categories.js';
 import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js';
 import { isRetryDue, selectExpiredSentGrabs, type SentGrab, type TrackedImport } from './failures.js';
@@ -39,6 +40,11 @@ import type { DownloadImportRow, DownloadImportStore } from './store.js';
  * grab record — the record's root-folder override steers placement when
  * it still applies, and the sweep stamps the record with its verdict so
  * the wanted-episode sweep's dedupe reflects reality.
+ *
+ * Grab-scope attribution (#280): a music or book download is placed under
+ * the album/book its grab recorded — the tracked names outrank the folder
+ * guesses, and books attribute within the torrent's own folder, so the
+ * download directory is never an artist or an author.
  */
 
 /**
@@ -98,7 +104,9 @@ export interface DownloadImportDeps {
   enqueueLibraryScan: (moduleIds: RootFolderModule[]) => Promise<unknown>;
   /**
    * Grab records (#29): the sweep reads the root-folder override a grab
-   * recorded for the torrent and stamps the grab with its verdict.
+   * recorded for the torrent and stamps the grab with its verdict. The
+   * scope lookups (#280) read the album/book a music or book grab
+   * recorded — attribution's authority for those downloads.
    */
   grabStore: Pick<
     DownloadGrabStore,
@@ -108,6 +116,8 @@ export interface DownloadImportDeps {
     | 'stampStatusByTorrent'
     | 'expireSentGrabs'
     | 'grabsWithFiledItem'
+    | 'findAlbumScope'
+    | 'findBookScope'
   >;
   /** Shared by the sweep and the manual retry: one import attempt at a time. */
   importLock: ImportLock;
@@ -137,6 +147,8 @@ interface TorrentImportContext {
   /** Resolved once per sweep — a settings change applies to the next sweep. */
   namingFormats: Record<RootFolderModule, string>;
   rootFolders: RootFolderRow[];
+  /** The grab-scope lookups (#280): the album/book names a grab recorded. */
+  grabStore: Pick<DownloadGrabStore, 'findAlbumScope' | 'findBookScope'>;
   logger: DownloadImportLogger;
 }
 
@@ -157,6 +169,12 @@ interface MediaFile {
    * this server's own mount are never an artist or an author.
    */
   clientPath: string;
+  /**
+   * The client-reported name relative to the torrent's save path — what
+   * the books attribution reads (#280), so the download directory itself
+   * is never mistaken for an author.
+   */
+  torrentPath: string;
   size: number;
 }
 
@@ -210,7 +228,12 @@ function selectMediaFiles(
   for (const file of files) {
     const clientPath = torrentFilePath(clientSavePath, file.name);
     if (clientPath !== null && file.complete && isMediaFile(moduleId, clientPath)) {
-      found.push({ path: joinPath(savePath, file.name), clientPath, size: file.size });
+      found.push({
+        path: joinPath(savePath, file.name),
+        clientPath,
+        torrentPath: file.name,
+        size: file.size,
+      });
     }
   }
   // Deterministic processing order: sorted by path.
@@ -380,13 +403,49 @@ async function importTorrent(
 
   // eslint-disable-next-line security/detect-object-injection -- moduleId comes from the RootFolderModule enum; namingFormats is a fixed per-module record
   const format = context.namingFormats[moduleId];
+
+  // Grab-scope attribution (#280): the album or book the grab recorded is
+  // the authority for music and books placement — the download folder's
+  // guesses lose to it. Best-effort like the grab lookup itself: a failed
+  // scope query degrades to folder attribution, never fails the import.
+  let musicScope: MusicGrabScope | null = null;
+  let bookScope: BookGrabScope | null = null;
+  if (grab !== null && moduleId === 'music' && grab.albumId !== null) {
+    try {
+      musicScope = await context.grabStore.findAlbumScope(grab.albumId);
+    } catch (error) {
+      context.logger.warn(
+        { clientId, torrentId: torrent.id, code: rpcErrorCode(error) },
+        'Grab album scope lookup failed',
+      );
+    }
+  } else if (grab !== null && moduleId === 'books' && grab.bookId !== null) {
+    try {
+      bookScope = await context.grabStore.findBookScope(grab.bookId);
+    } catch (error) {
+      context.logger.warn(
+        { clientId, torrentId: torrent.id, code: rpcErrorCode(error) },
+        'Grab book scope lookup failed',
+      );
+    }
+  }
+
   let filesImported = 0;
   let filesSkipped = 0;
   let duplicateSkips = 0;
 
   try {
     for (const file of files) {
-      const target = planTarget(moduleId, file.clientPath, rootFolder.path, format);
+      // Books attribute within the torrent's own folder (#280): the client
+      // path's leading segments are the download directory, never an
+      // author. Music and the video modules keep the client path — their
+      // rules read the torrent's own directories, and a scope-less
+      // single-folder music torrent parses exactly as it did before.
+      const attributionPath = moduleId === 'books' ? file.torrentPath : file.clientPath;
+      const target = planTarget(moduleId, attributionPath, rootFolder.path, format, {
+        musicScope,
+        bookScope,
+      });
       if (target === null) {
         // The layout can't attribute this file (a sample, a loose file):
         // skipped and counted, never guessed.
@@ -488,6 +547,7 @@ async function buildContext(
     settings,
     namingFormats,
     rootFolders,
+    grabStore: deps.grabStore,
     logger,
   };
 }
