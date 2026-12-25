@@ -39,7 +39,9 @@ export type FilenameParseResult =
  * one — documented trade-off.
  */
 const SEASON_EPISODE_PATTERN =
-  /(?:^|[^0-9a-z])s(\d{1,3})\s*e(\d{1,3})([e\s\d]*)(?![0-9a-z])/gi;
+  /(?:^|[^0-9a-z])s(\d{1,3})\s*e(\d{1,4})((?:\s*-\s*e?\d{1,4}|[e\s]+\d{1,4})*)(?![0-9a-z])/gi;
+
+const MAX_EPISODE_RANGE_SPAN = 50;
 
 /** 1x02 shorthand; the lookbehind keeps "1080x1920"-style resolutions out. */
 const SHORTHAND_PATTERN = /(?<![0-9])(\d{1,3})x(\d{1,3})(?![0-9a-z])/gi;
@@ -62,19 +64,38 @@ function normalize(name: string): string {
   return stripExtension(name).toLowerCase().replaceAll(/[._+-]+/g, ' ').trim();
 }
 
+/** Release separators (. _ +) become spaces while keeping hyphens for episode ranges. */
+function normalizeForEpisodes(name: string): string {
+  return stripExtension(name).toLowerCase().replaceAll(/[._+]+/g, ' ').trim();
+}
+
 function collectEpisodes(continuation: string, first: number): number[] {
   const episodes = [first];
-  for (const match of continuation.matchAll(/\d{1,3}/g)) {
-    const value = Number(match[0]);
-    if (!episodes.includes(value)) {
-      episodes.push(value);
+  const push = (value: number) => {
+    if (!episodes.includes(value)) episodes.push(value);
+  };
+  for (const match of continuation.matchAll(/(-\s*)?(e)?(\d{1,4})/gi)) {
+    const isRange = match[1] !== undefined;
+    const hasPrefix = match[2] !== undefined;
+    const digits = match[3]!;
+    const value = Number(digits);
+    if (isRange) {
+      const start = episodes[episodes.length - 1]!;
+      if (value > start && value - start <= MAX_EPISODE_RANGE_SPAN) {
+        for (let ep = start + 1; ep <= value; ep++) push(ep);
+      }
+      continue;
     }
+    // Skip bare 4-digit numbers (such as release years: "S01E05.2024.1080p")
+    // unless explicitly prefixed with "e".
+    if (!hasPrefix && digits.length >= 4) continue;
+    push(value);
   }
   return episodes;
 }
 
 export function parseEpisodePath(path: string): FilenameParseResult {
-  const text = normalize(baseName(path));
+  const text = normalizeForEpisodes(baseName(path));
 
   const seasonTokens = [...text.matchAll(SEASON_EPISODE_PATTERN)];
   const shorthandTokens = [...text.matchAll(SHORTHAND_PATTERN)];

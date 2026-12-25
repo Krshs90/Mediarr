@@ -82,6 +82,12 @@ describe('parseMovieYear', () => {
     expect(parseMovieYear('Sequel 1999 part 2000.mkv')).toBe(1999);
   });
 
+  it('prefers the release year when a year is part of the title', () => {
+    expect(parseMovieYear('Blade.Runner.2049.2017.1080p.mkv')).toBe(2017);
+    expect(parseMovieYear('Wonder.Woman.1984.2020.WEB-DL.mkv')).toBe(2020);
+    expect(parseMovieYear('Blade Runner 2049 (2017).mkv')).toBe(2017);
+  });
+
   it('handles Windows-style paths', () => {
     expect(parseMovieYear('C:\\movies\\Some Movie 1998.mkv')).toBe(1998);
   });
@@ -108,6 +114,12 @@ describe('parseMovieTitle (#32 download import)', () => {
 
   it('keeps a title that IS the year', () => {
     expect(parseMovieTitle('2012.mkv')).toBe('2012');
+  });
+
+  it('keeps a year that is part of the title when followed by a release year', () => {
+    expect(parseMovieTitle('Blade.Runner.2049.2017.1080p.mkv')).toBe('Blade Runner 2049');
+    expect(parseMovieTitle('Wonder.Woman.1984.2020.WEB-DL.mkv')).toBe('Wonder Woman 1984');
+    expect(parseMovieTitle('Blade Runner 2049 (2017).mkv')).toBe('Blade Runner 2049');
   });
 
   it('preserves original case', () => {

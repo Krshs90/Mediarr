@@ -21,8 +21,15 @@ describe('parseEpisodePath — parsed patterns', () => {
     ['show.s00e05.special.mkv', 0, [5]],
     // Windows paths.
     ['C:\\tv\\Show\\Season 1\\Show S01E04.mkv', 1, [4]],
-    // Three-digit numbers.
+    // Three- and four-digit episode numbers.
     ['Show.S01E103.mkv', 1, [103]],
+    ['One.Piece.S01E1071.1080p.mkv', 1, [1071]],
+    // Hyphenated multi-episode ranges expand intermediate episodes.
+    ['Show.S01E01-E03.mkv', 1, [1, 2, 3]],
+    ['Show.S01E01-03.mkv', 1, [1, 2, 3]],
+    // Bare 4-digit years after the episode token are ignored, not split.
+    ['Show.S01E05.2024.1080p.mkv', 1, [5]],
+    ['Show.S01E01-2024.mkv', 1, [1]],
     // Leading punctuation/brackets around the token.
     ['[Group] Show (S03E07) [1080p].mkv', 3, [7]],
   ];
