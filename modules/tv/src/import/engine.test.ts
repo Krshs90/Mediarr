@@ -127,6 +127,24 @@ describe('runTvImport — attribution', () => {
     expect(summary.parseSuccessRate).toBe(1);
   });
 
+  it('expands multi-episode walker ranges via episodeNumberEnd', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Breaking Bad S01E01-E02.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          episodeNumberEnd: 2,
+          seriesTitle: 'Breaking Bad',
+        }),
+      ],
+    });
+    const summary = await runTvImport(store);
+
+    expect(store.state.episodes.map((row) => row.episodeNumber)).toEqual(['1', '2']);
+    expect(summary.episodesWritten).toBe(2);
+  });
+
   it('prefers walker numbering over the filename', async () => {
     const store = fakeStore({
       items: [
