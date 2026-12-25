@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
 import type { BookGrabScope, MusicGrabScope } from '../download-import/attribution.js';
@@ -77,6 +77,8 @@ export interface DownloadGrabStore {
   /**
    * Records a grab and its episode scope (the wanted sweep's in-flight
    * markers) atomically — a grab without its scope would be re-searched.
+   * Episodes deleted since the caller read them are left out of the scope:
+   * the torrent is already with the client, so the grab must be recorded.
    */
   insert(row: DownloadGrabNewRow, episodeIds: string[]): Promise<DownloadGrabRow>;
   /** Newest first — the per-series history surface. */
@@ -173,9 +175,21 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
           throw new Error('Grab insert returned no row');
         }
         if (episodeIds.length > 0) {
-          await tx.insert(grabEpisodes).values(
-            episodeIds.map((episodeId) => ({ grabId: created.id, episodeId })),
-          );
+          // The metadata refresh can purge an episode while its release is
+          // being sent (#359); linking it would fail the foreign key and
+          // roll the grab back. The lock keeps the rest from being purged
+          // before this commits, in the id order the purge locks them in.
+          const existing = await tx
+            .select({ id: schema.tvEpisodes.id })
+            .from(schema.tvEpisodes)
+            .where(inArray(schema.tvEpisodes.id, episodeIds))
+            .orderBy(asc(schema.tvEpisodes.id))
+            .for('key share');
+          if (existing.length > 0) {
+            await tx
+              .insert(grabEpisodes)
+              .values(existing.map(({ id }) => ({ grabId: created.id, episodeId: id })));
+          }
         }
         return created;
       });

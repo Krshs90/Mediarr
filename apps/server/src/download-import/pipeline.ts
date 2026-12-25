@@ -7,7 +7,12 @@ import type {
   TorrentDto,
 } from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
-import { indexLooseTrackNumbers, musicFolderKey, parseMusicQuality } from '@mediarr/module-music';
+import {
+  discFolderNumber,
+  indexLooseTrackNumbers,
+  musicFolderKey,
+  parseMusicQuality,
+} from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
@@ -248,12 +253,17 @@ function selectMediaFiles(
 }
 
 /**
- * Whether the file sits directly in the torrent's top folder. Only there
- * is the folder above it the download directory; deeper down it is one of
- * the torrent's own ("Pink Floyd/The Wall - Live/").
+ * Whether the file sits directly in the torrent's top folder, or in a disc
+ * folder of it ("Pink Floyd - The Wall/CD1/"). Only there is the folder
+ * above the album the download directory; deeper down it is one of the
+ * torrent's own ("Pink Floyd/The Wall - Live/").
  */
 function isInTopFolder(file: MediaFile): boolean {
-  return file.torrentPath.split('/').length === 2;
+  const folders = file.torrentPath.split('/').slice(0, -1);
+  if (folders.length > 1 && discFolderNumber(folders[folders.length - 1] ?? '') !== null) {
+    folders.pop();
+  }
+  return folders.length === 1;
 }
 
 /**

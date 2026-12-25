@@ -4,7 +4,7 @@ import {
   parseSeriesTitle,
   type FilenameParseReason,
 } from './filename.js';
-import type { TvImportStore } from './store.js';
+import type { TvImportItemRow, TvImportStore } from './store.js';
 
 /**
  * TV library import engine (issue #88): turns synced media-server episode
@@ -20,6 +20,8 @@ import type { TvImportStore } from './store.js';
  *      attribution (#98), a filename-derived title is tried before a bare
  *      create when the server reported no series.
  *   2. numbering — walker seasonNumber/episodeNumber first, then filename.
+ *      A walker range (episodeNumberEnd, #285) covers every number in it,
+ *      unless the filename lists its episodes one by one ("S01E01E03").
  * Items that can't be attributed are reported with a static reason code,
  * never guessed and never silently dropped.
  *
@@ -53,6 +55,8 @@ export interface TvImportSummary {
   seriesIdRepaired: number;
   /** Rows written (multi-episode files write one row per episode number). */
   episodesWritten: number;
+  /** Rows whose file link was cleared: their item no longer covers them (#285). */
+  episodesUnlinked: number;
   /** Written rows whose filename yielded a parseable quality (issue #110). */
   episodesGraded: number;
   /** Items whose series came from the filename fallback (#98, opt-in). */
@@ -94,6 +98,46 @@ function providerTmdbId(details: Record<string, unknown>): number | null {
   return asIdNumber((providerIds as Record<string, unknown>).Tmdb);
 }
 
+/** An attributed item, held back until every item's episodes are known. */
+interface ResolvedItem {
+  item: TvImportItemRow;
+  filePath: string;
+  seasonId: string;
+  episodes: number[];
+}
+
+function episodeKey(seasonId: string, episode: number | string): string {
+  return `${seasonId}:${episode}`;
+}
+
+/**
+ * The episodes a walker range covers (#285). Jellyfin reports only the
+ * first and last number, so "S01E01E03" arrives as 1–3 although episode 2
+ * isn't in the file. The filename tells a list from a range, so when it
+ * agrees with the server on season, first and last, its numbers are used.
+ */
+function expandWalkerRange(
+  filePath: string,
+  season: number,
+  first: number,
+  last: number,
+): number[] {
+  const parsed = parseEpisodePath(filePath);
+  if (
+    parsed.kind === 'parsed' &&
+    parsed.seasonNumber === season &&
+    parsed.episodes[0] === first &&
+    parsed.episodes.at(-1) === last
+  ) {
+    return parsed.episodes;
+  }
+  const episodes: number[] = [];
+  for (let episode = first; episode <= last; episode++) {
+    episodes.push(episode);
+  }
+  return episodes;
+}
+
 export async function runTvImport(
   store: TvImportStore,
   options: TvImportOptions = {},
@@ -123,6 +167,7 @@ export async function runTvImport(
   let seriesAttributedFromFilename = 0;
   let attributed = 0;
   const unparsed: TvImportSummary['unparsed'] = [];
+  const resolved: ResolvedItem[] = [];
 
   // Lookahead caches keep re-imports of the same series/season to one query.
   const seriesByTmdb = new Map<number, string | null>();
@@ -175,10 +220,7 @@ export async function runTvImport(
         walkerEpisodeEnd > walkerEpisode &&
         walkerEpisodeEnd - walkerEpisode <= 50
       ) {
-        episodes = [];
-        for (let ep = walkerEpisode; ep <= walkerEpisodeEnd; ep++) {
-          episodes.push(ep);
-        }
+        episodes = expandWalkerRange(filePath, walkerSeason, walkerEpisode, walkerEpisodeEnd);
       } else {
         episodes = [walkerEpisode];
       }
@@ -232,17 +274,46 @@ export async function runTvImport(
       continue;
     }
 
+    resolved.push({ item, filePath, seasonId, episodes });
+    attributed += 1;
+    if (attributedFromFilename) {
+      seriesAttributedFromFilename += 1;
+    }
+  }
+
+  // An episode with a file of its own belongs to that file: a multi-episode
+  // file that also covers it must not take the row over (#285).
+  const ownFile = new Set<string>();
+  for (const { seasonId, episodes } of resolved) {
+    const [only] = episodes;
+    if (episodes.length === 1 && only !== undefined) {
+      ownFile.add(episodeKey(seasonId, only));
+    }
+  }
+
+  const coveredByItem = new Map<string, Set<string>>();
+  for (const { item, filePath, seasonId, episodes } of resolved) {
+    const covered = new Set<string>();
+    coveredByItem.set(item.id, covered);
+
     // Quality is file-level (issue #110): every row from one file shares
     // the parsed result. Unparseable filenames write null — never guessed.
     const quality = parseQuality(filePath);
 
     // Multi-episode files write one row per episode number, all linked to
     // the same file.
-    for (const episode of episodes) {
+    for (const [index, episode] of episodes.entries()) {
+      const key = episodeKey(seasonId, episode);
+      if (episodes.length > 1 && ownFile.has(key)) {
+        continue;
+      }
+      covered.add(key);
       await store.upsertEpisode({
         seasonId,
         episodeNumber: String(episode),
-        title: item.title,
+        // The item has one title, the first episode's; the others keep
+        // theirs, or get it from the metadata refresh.
+        title: index === 0 ? item.title : null,
         mediaItemId: item.id,
         filePath,
         quality,
@@ -252,11 +323,18 @@ export async function runTvImport(
         episodesGraded += 1;
       }
     }
-    attributed += 1;
-    if (attributedFromFilename) {
-      seriesAttributedFromFilename += 1;
-    }
   }
+
+  // A corrected numbering leaves rows of the old one linked to the item;
+  // they would look downloaded forever (#285). Items this run couldn't
+  // attribute are left alone. This runs before the id repair below, which
+  // purges a wrong match's episodes only when they have no file.
+  const stale = (await store.listEpisodeLinks()).filter((row) => {
+    const covered = coveredByItem.get(row.mediaItemId);
+    return covered !== undefined && !covered.has(episodeKey(row.seasonId, row.episodeNumber));
+  });
+  await store.clearEpisodeFiles(stale.map((row) => row.id));
+  const episodesUnlinked = stale.length;
 
   // Repair (issue #278): rows the old engine created carry the TMDB id of
   // one of their episodes. That id showing up on the title's episode items
@@ -285,6 +363,7 @@ export async function runTvImport(
     seriesMatched,
     seriesIdRepaired,
     episodesWritten,
+    episodesUnlinked,
     episodesGraded,
     seriesAttributedFromFilename,
     unparsed,

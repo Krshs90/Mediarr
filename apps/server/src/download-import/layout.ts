@@ -188,6 +188,7 @@ export function renderMusicTarget(
     artist: string;
     album: string;
     albumYear: number | null;
+    discNumber: number | null;
     trackNumber: number | null;
     title: string | null;
   },
@@ -200,7 +201,13 @@ export function renderMusicTarget(
     attribution.albumYear === null
       ? attribution.album
       : `${attribution.album} (${attribution.albumYear})`;
-  const directory = `${joinPath(rootPath, artist)}/${safeSegment(albumFolder, filePath)}`;
+  const albumDirectory = `${joinPath(rootPath, artist)}/${safeSegment(albumFolder, filePath)}`;
+  // Discs keep a folder each: the naming format has no disc placeholder, so
+  // "01 - Intro" of two discs would land on the same name.
+  const directory =
+    attribution.discNumber === null
+      ? albumDirectory
+      : `${albumDirectory}/CD${attribution.discNumber}`;
   const stem = finalStem(
     renderMusicTrackFileName(format, {
       artist: attribution.artist,

@@ -66,6 +66,7 @@ describe('attributeMusicFile', () => {
       artist: 'The Beatles',
       album: 'Please Please Me',
       albumYear: null,
+      discNumber: null,
       trackNumber: 1,
       title: 'Love Me Do',
     });
@@ -79,6 +80,7 @@ describe('attributeMusicFile', () => {
       artist: 'Daft Punk',
       album: 'Discovery',
       albumYear: 2001,
+      discNumber: null,
       trackNumber: 1,
       title: 'One More Time',
     });
@@ -90,6 +92,7 @@ describe('attributeMusicFile', () => {
       artist: 'Artist',
       album: 'Album',
       albumYear: null,
+      discNumber: null,
       trackNumber: null,
       title: null,
     });
@@ -138,6 +141,7 @@ describe('attributeMusicFile — grab scope (#280)', () => {
       artist: 'Radiohead',
       album: 'OK Computer',
       albumYear: 1997,
+      discNumber: null,
       trackNumber: 1,
       title: 'Airbag',
     });
@@ -155,6 +159,7 @@ describe('attributeMusicFile — grab scope (#280)', () => {
       artist: 'Some Artist',
       album: 'Some Album',
       albumYear: null,
+      discNumber: null,
       trackNumber: 2,
       title: 'Track Two',
     });
