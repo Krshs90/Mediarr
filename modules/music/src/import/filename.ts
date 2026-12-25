@@ -109,7 +109,15 @@ export function parseMusicQuality(filePath: string): MusicFileQuality | null {
 const RELEASE_FORMAT_PATTERN = new RegExp(`\\b(${MUSIC_QUALITY_FORMATS.join('|')})\\b`, 'i');
 
 export function parseMusicReleaseQuality(releaseTitle: string): MusicFileQuality | null {
-  const token = RELEASE_FORMAT_PATTERN.exec(releaseTitle)?.[1]?.toLowerCase();
+  // Check bracketed release tags first so a title word like "Opus" in
+  // "Eric Prydz - Opus (2016) [FLAC]" does not beat the real format tag (#300).
+  const bracketed = [...releaseTitle.matchAll(/\[([^\]]+)\]/g)]
+    .map((match) => match[1] ?? '')
+    .join(' ');
+  const token = (
+    (bracketed !== '' ? RELEASE_FORMAT_PATTERN.exec(bracketed)?.[1] : undefined) ??
+    RELEASE_FORMAT_PATTERN.exec(releaseTitle)?.[1]
+  )?.toLowerCase();
   const format = MUSIC_QUALITY_FORMATS.find((value) => value === token) ?? null;
   if (format === null) {
     return null;
@@ -190,6 +198,9 @@ const RELEASE_TAG_UNIT_PATTERN = /^\d{2,4}(?:\.\d)?(?:kbps|bit|khz)$/;
 
 /** "Artist - Album" folder convention used by single-folder music torrents. */
 const ARTIST_ALBUM_DIR_PATTERN = /^(?<artist>.+?) - (?<album>.+)$/;
+
+/** Disc subfolder ("CD1", "Disc 2", "Disk 01") nested under an album folder. */
+const DISC_DIR_PATTERN = /^(?:cd|disc|disk)\s*\d{1,2}$/i;
 
 /** Trailing "(1999)" on an album directory — the 18/19/20 prefix keeps
  *  arbitrary bracketed noise out, mirroring the movie year rules. */
@@ -304,8 +315,12 @@ export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}
   // filename wins on whatever it carried; directories fill the holes.
   // BOTH directory levels are required — a file sitting directly under a
   // single directory is never attributed to that folder's name.
-  const albumDirRaw = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
-  const artistDir = directories.length > 1 ? (directories[directories.length - 2] ?? '') : '';
+  const effectiveDirs =
+    directories.length > 2 && DISC_DIR_PATTERN.test(directories[directories.length - 1] ?? '')
+      ? directories.slice(0, -1)
+      : directories;
+  const albumDirRaw = effectiveDirs.length > 1 ? (effectiveDirs[effectiveDirs.length - 1] ?? '') : '';
+  const artistDir = effectiveDirs.length > 1 ? (effectiveDirs[effectiveDirs.length - 2] ?? '') : '';
   const albumDirClean = stripReleaseTags(albumDirRaw);
   const yearMatch = YEAR_SUFFIX_PATTERN.exec(albumDirClean);
   const albumDirBase =

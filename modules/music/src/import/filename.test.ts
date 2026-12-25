@@ -210,6 +210,16 @@ describe('parseMusicTrackPath — directories', () => {
     expect(parseMusicTrackPath('/m/Artist/Album (1985)/01 - Song.mp3').albumYear).toBe(1985);
   });
 
+  it('skips disc subfolders like CD1 when resolving artist and album (#300)', () => {
+    expect(parseMusicTrackPath('/music/Pink Floyd/The Wall (1979)/CD1/01 - In the Flesh.flac')).toEqual({
+      artist: 'Pink Floyd',
+      album: 'The Wall',
+      albumYear: 1979,
+      trackNumber: 1,
+      title: 'In the Flesh',
+    });
+  });
+
   it('handles Windows-style paths', () => {
     expect(
       parseMusicTrackPath('C:\\music\\Daft Punk\\Discovery (2001)\\01 - One More Time.mp3'),
@@ -311,5 +321,9 @@ describe('parseMusicReleaseQuality (#161 wanted album sweep)', () => {
   it('stays null for titles without a format token — the sweep never guesses', () => {
     expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997)')).toBeNull();
     expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997) [REMASTERED]')).toBeNull();
+  });
+
+  it('prefers bracketed format tags over matching words in the album title (#300)', () => {
+    expect(parseMusicReleaseQuality('Eric Prydz - Opus (2016) [FLAC]')?.format).toBe('flac');
   });
 });

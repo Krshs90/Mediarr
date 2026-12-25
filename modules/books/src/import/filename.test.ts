@@ -80,6 +80,14 @@ describe('parseBookPath', () => {
     expect(parsed.author).toBe('Rick Riordan');
   });
 
+  it('swaps Title - Author filenames when the author folder matches the second token (#300)', () => {
+    expect(parseBookPath('/books/Frank Herbert/Dune (12)/Dune - Frank Herbert.epub')).toEqual({
+      author: 'Frank Herbert',
+      bookYear: null,
+      title: 'Dune',
+    });
+  });
+
   it('does not choke on control characters inside the title segment', () => {
     // Real library data: one item's title carries a DEL byte where an
     // apostrophe belongs ("The Tyrant\x7Fs Tomb") — parsing is byte-safe.

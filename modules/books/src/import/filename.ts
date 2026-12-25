@@ -190,12 +190,24 @@ export function parseBookPath(path: string): BookPathParse {
   // single directory is never attributed to that folder's name.
   const bookDir = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
   const authorDir = directories.length > 1 ? (directories[directories.length - 2] ?? '') : '';
+  const authorDirClean = trimToNull(authorDir);
+  // Swap "Title - Author" filenames when the enclosing author folder matches
+  // the second token instead of the first (e.g. "Frank Herbert/Dune/Dune - Frank Herbert.epub").
+  if (
+    author !== null &&
+    title !== null &&
+    authorDirClean !== null &&
+    author.toLowerCase() !== authorDirClean.toLowerCase() &&
+    title.toLowerCase() === authorDirClean.toLowerCase()
+  ) {
+    [author, title] = [title, author];
+  }
   const yearMatch = YEAR_SUFFIX_PATTERN.exec(bookDir);
   if (yearMatch !== null) {
     bookYear = Number(yearMatch[1]);
   }
   if (author === null) {
-    author = trimToNull(authorDir);
+    author = authorDirClean;
   }
   // The book directory doubles as the title when the filename carries no
   // two-token shape ("Author/Book Title (2020)/file.epub").
