@@ -46,6 +46,7 @@ export {
   type MusicTrackWrite,
 } from './import/store.js';
 export {
+  discFolderNumber,
   indexLooseTrackNumbers,
   musicFolderKey,
   parseMusicQuality,

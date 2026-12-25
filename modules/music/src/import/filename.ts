@@ -31,6 +31,8 @@ export interface MusicPathParse {
   albumYear: number | null;
   /** Track position from a leading number token; null when absent. */
   trackNumber: number | null;
+  /** Disc from a skipped "CD2" folder; null when the path names none. */
+  discNumber: number | null;
   /**
    * Track title from the filename token (#32 download import): the title
    * group of the four-token shape, or of "<NN> - <title>". Null when the
@@ -210,7 +212,13 @@ const RELEASE_TAG_UNIT_PATTERN = /^\d{2,4}(?:\.\d)?(?:kbps|bit|khz)$/;
 const ARTIST_ALBUM_DIR_PATTERN = /^(?<artist>.+?) - (?<album>.+)$/;
 
 /** Disc subfolder ("CD1", "Disc 2", "Disk 01") nested under an album folder. */
-const DISC_DIR_PATTERN = /^(?:cd|disc|disk)\s*\d{1,2}$/i;
+const DISC_DIR_PATTERN = /^(?:cd|disc|disk)\s*(\d{1,2})$/i;
+
+/** The disc a folder name stands for ("CD2" is 2); null for any other folder. */
+export function discFolderNumber(folder: string): number | null {
+  const match = DISC_DIR_PATTERN.exec(folder);
+  return match === null ? null : Number(match[1]);
+}
 
 /** Trailing "(1999)" on an album directory — the 18/19/20 prefix keeps
  *  arbitrary bracketed noise out, mirroring the movie year rules. */
@@ -227,6 +235,12 @@ export interface MusicPathOptions {
   releaseFolder?: boolean;
   /** This folder's entry of indexLooseTrackNumbers. */
   folderNumbers?: ReadonlySet<number> | undefined;
+  /**
+   * The folders of the library the file belongs to. They tell
+   * "<artist>/CD1", an album of that name, from "<artist>/<album>/CD1":
+   * the path alone can't say where the library ends and the artist begins.
+   */
+  libraryRoots?: readonly string[] | undefined;
 }
 
 /** The folder of a path, in the form indexLooseTrackNumbers keys by. */
@@ -290,6 +304,18 @@ function stripReleaseTags(folder: string): string {
   }
 }
 
+/** How many of a file's folders lie inside its library; all of them when no root holds it. */
+function libraryDepth(directories: readonly string[], roots: readonly string[]): number {
+  let rootDepth = 0;
+  for (const root of roots) {
+    const segments = splitPath(root);
+    if (segments.every((segment, index) => segment === directories.at(index))) {
+      rootDepth = Math.max(rootDepth, segments.length);
+    }
+  }
+  return directories.length - rootDepth;
+}
+
 export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}): MusicPathParse {
   const segments = splitPath(path);
   const fileName = stripExtension(segments[segments.length - 1] ?? '');
@@ -299,6 +325,7 @@ export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}
   let album: string | null = null;
   let albumYear: number | null = null;
   let trackNumber: number | null = null;
+  let discNumber: number | null = null;
   let title: string | null = null;
 
   const fourToken = FOUR_TOKEN_PATTERN.exec(fileName);
@@ -325,10 +352,11 @@ export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}
   // filename wins on whatever it carried; directories fill the holes.
   // BOTH directory levels are required — a file sitting directly under a
   // single directory is never attributed to that folder's name.
-  const effectiveDirs =
-    directories.length > 2 && DISC_DIR_PATTERN.test(directories[directories.length - 1] ?? '')
-      ? directories.slice(0, -1)
-      : directories;
+  // A disc folder is only skipped with an artist AND an album above it.
+  if (libraryDepth(directories, options.libraryRoots ?? []) > 2) {
+    discNumber = discFolderNumber(directories[directories.length - 1] ?? '');
+  }
+  const effectiveDirs = discNumber === null ? directories : directories.slice(0, -1);
   const albumDirRaw = effectiveDirs.length > 1 ? (effectiveDirs[effectiveDirs.length - 1] ?? '') : '';
   const artistDir = effectiveDirs.length > 1 ? (effectiveDirs[effectiveDirs.length - 2] ?? '') : '';
   const albumDirClean = stripReleaseTags(albumDirRaw);
@@ -356,7 +384,7 @@ export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}
     }
   }
 
-  return { artist, album, albumYear, trackNumber, title };
+  return { artist, album, albumYear, trackNumber, discNumber, title };
 }
 
 function trimToNull(value: string | undefined): string | null {

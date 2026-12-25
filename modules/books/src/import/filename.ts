@@ -169,6 +169,9 @@ const TWO_TOKEN_PATTERN = /^(?<author>.+?) - (?<title>.+)$/;
  *  arbitrary bracketed noise out, mirroring the music/movie year rules. */
 const YEAR_SUFFIX_PATTERN = /\s\(((?:18|19|20)\d{2})\)$/;
 
+/** Any trailing "(...)" on a book directory: a year, or an id ("Dune (12)"). */
+const PAREN_SUFFIX_PATTERN = /\s\([^()]*\)$/;
+
 export function parseBookPath(path: string): BookPathParse {
   const segments = splitPath(path);
   const fileName = stripExtension(segments[segments.length - 1] ?? '');
@@ -191,16 +194,20 @@ export function parseBookPath(path: string): BookPathParse {
   const bookDir = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
   const authorDir = directories.length > 1 ? (directories[directories.length - 2] ?? '') : '';
   const authorDirClean = trimToNull(authorDir);
-  // Swap "Title - Author" filenames when the enclosing author folder matches
-  // the second token instead of the first (e.g. "Frank Herbert/Dune/Dune - Frank Herbert.epub").
+  // Swap "Title - Author" filenames when BOTH folders say so
+  // ("Frank Herbert/Dune (12)/Dune - Frank Herbert.epub"). The author folder
+  // alone proves nothing: a series folder is named like the title too
+  // ("Dune/Dune (1965)/Frank Herbert - Dune.epub"). The folder's spelling of
+  // the author wins, because authors are matched by exact name.
   if (
     author !== null &&
     title !== null &&
     authorDirClean !== null &&
-    author.toLowerCase() !== authorDirClean.toLowerCase() &&
-    title.toLowerCase() === authorDirClean.toLowerCase()
+    title.toLowerCase() === authorDirClean.toLowerCase() &&
+    author.toLowerCase() === bookDir.replace(PAREN_SUFFIX_PATTERN, '').trim().toLowerCase()
   ) {
-    [author, title] = [title, author];
+    title = author;
+    author = authorDirClean;
   }
   const yearMatch = YEAR_SUFFIX_PATTERN.exec(bookDir);
   if (yearMatch !== null) {

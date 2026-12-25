@@ -88,6 +88,19 @@ describe('parseBookPath', () => {
     });
   });
 
+  it.each([
+    '/books/Dune/Dune (1965)/Frank Herbert - Dune.epub',
+    '/books/Dune/EPUB/Frank Herbert - Dune.epub',
+  ])('keeps "Author - Title" when a folder above is named like the title: %s', (path) => {
+    expect(parseBookPath(path)).toMatchObject({ author: 'Frank Herbert', title: 'Dune' });
+  });
+
+  it('spells a swapped author like the author folder', () => {
+    expect(
+      parseBookPath('/books/Frank Herbert/Dune (1965)/dune - FRANK HERBERT.epub'),
+    ).toEqual({ author: 'Frank Herbert', bookYear: 1965, title: 'dune' });
+  });
+
   it('does not choke on control characters inside the title segment', () => {
     // Real library data: one item's title carries a DEL byte where an
     // apostrophe belongs ("The Tyrant\x7Fs Tomb") — parsing is byte-safe.
