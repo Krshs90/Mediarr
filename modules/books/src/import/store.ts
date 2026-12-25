@@ -1,4 +1,5 @@
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { BookFileQuality } from '@mediarr/shared';
 
@@ -76,17 +77,18 @@ export interface BooksImportStore {
   countEditionsForBook(bookId: string): Promise<number>;
   /**
    * Deletes a book row (#293); its editions go with it via the FK cascade
-   * — the engine only calls this for books a re-link just emptied.
+   * — the engine only calls this for books the run just emptied.
    */
   deleteBook(id: string): Promise<boolean>;
   /**
-   * Deletes dead edition shells (#293): rows with neither a media-item
-   * link nor an OpenLibrary editionKey. Import is the only writer of
-   * edition rows and always writes a link, so an unlinked, keyless row is
-   * the corpse of a past sync — keeping it duplicates the book's editions
-   * when the item comes back under a new id.
+   * Deletes superseded edition shells (#293): rows with neither a
+   * media-item link nor an OpenLibrary editionKey that a linked edition
+   * replaces — one of the same book, or one at the same file path. Returns
+   * the book of each deleted row, one entry per row. A shell nothing
+   * replaces stays: its file path is what keeps the wanted sweep from
+   * re-downloading the book after a server is removed or a file renamed.
    */
-  deleteDeadEditionShells(): Promise<number>;
+  deleteSupersededEditionShells(): Promise<string[]>;
 }
 
 export function createBooksImportStore(db: MediarrDb): BooksImportStore {
@@ -264,20 +266,32 @@ export function createBooksImportStore(db: MediarrDb): BooksImportStore {
       return deleted.length > 0;
     },
 
-    async deleteDeadEditionShells() {
-      // #293: unlinked AND keyless — import always writes a link, and an
-      // OpenLibrary-tracked edition always carries its key. Both null means
-      // the row is the corpse of a past sync, never a tracked edition.
+    async deleteSupersededEditionShells() {
+      const linked = alias(schema.bookEditions, 'linked_editions');
       const deleted = await db
         .delete(schema.bookEditions)
         .where(
           and(
             isNull(schema.bookEditions.mediaItemId),
             isNull(schema.bookEditions.editionKey),
+            exists(
+              db
+                .select({ id: linked.id })
+                .from(linked)
+                .where(
+                  and(
+                    isNotNull(linked.mediaItemId),
+                    or(
+                      eq(linked.bookId, schema.bookEditions.bookId),
+                      eq(linked.filePath, schema.bookEditions.filePath),
+                    ),
+                  ),
+                ),
+            ),
           ),
         )
-        .returning({ id: schema.bookEditions.id });
-      return deleted.length;
+        .returning({ bookId: schema.bookEditions.bookId });
+      return deleted.map((row) => row.bookId);
     },
   };
 }

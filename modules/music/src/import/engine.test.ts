@@ -165,19 +165,25 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
       async (mediaItemId: string, albumId: string, discNumber: number, trackNumber: number) => {
         // Mirrors the real store: rows linked to the item whose tuple no
         // longer matches the item's current attribution are stale (#293).
-        const before = full.tracks.length;
-        full.tracks = full.tracks.filter(
+        const stale = full.tracks.filter(
           (track) =>
-            !(
-              track.mediaItemId === mediaItemId &&
-              (track.albumId !== albumId ||
-                track.discNumber !== discNumber ||
-                track.trackNumber !== trackNumber)
-            ),
+            track.mediaItemId === mediaItemId &&
+            (track.albumId !== albumId ||
+              track.discNumber !== discNumber ||
+              track.trackNumber !== trackNumber),
         );
-        return before - full.tracks.length;
+        full.tracks = full.tracks.filter((track) => !stale.includes(track));
+        return stale.map((track) => track.albumId);
       },
     ),
+    deleteAlbumIfEmpty: vi.fn(async (albumId: string) => {
+      if (full.tracks.some((track) => track.albumId === albumId)) {
+        return false;
+      }
+      const before = full.albums.length;
+      full.albums = full.albums.filter((album) => album.id !== albumId);
+      return full.albums.length < before;
+    }),
   };
   return store;
 }
@@ -243,6 +249,7 @@ describe('runMusicImport — attribution', () => {
       tracksWritten: 1,
       tracksGraded: 1,
       staleTracksRemoved: 0,
+      albumsPruned: 0,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -517,6 +524,7 @@ describe('runMusicImport — durations and summary', () => {
       tracksWritten: 0,
       tracksGraded: 0,
       staleTracksRemoved: 0,
+      albumsPruned: 0,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: null,
@@ -957,11 +965,46 @@ describe('runMusicImport — stale-track reconciliation (#293)', () => {
     // the track upserts under it; the old row is stale and goes.
     expect(summary.albumsCreated).toBe(1);
     expect(summary.staleTracksRemoved).toBe(1);
+    // The emptied album goes too: with no tracks the wanted sweep would
+    // download it again.
+    expect(summary.albumsPruned).toBe(1);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['Revolver']);
     expect(store.state.tracks).toHaveLength(1);
     // The surviving row hangs off the newly created album, not the old one.
     const newAlbum = store.state.albums.find((album) => album.title === 'Revolver');
     expect(store.state.tracks[0]?.albumId).toBe(newAlbum?.id);
     expect(store.state.tracks[0]?.mediaItemId).toBe('mi-1');
+  });
+
+  it('keeps the old album while another track still carries it', async () => {
+    const track = (trackNumber: number, title: string, mediaItemId: string): FakeTrack => ({
+      albumId: 'album-seed',
+      discNumber: 1,
+      trackNumber,
+      title,
+      durationMs: null,
+      quality: null,
+      mediaItemId,
+      filePath: `/data/media/music/The Beatles - Please Please Me - 0${trackNumber} - ${title}.mp3`,
+    });
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Revolver - 01 - Taxman.mp3',
+          episodeNumber: 1,
+        }, { title: 'Taxman' }),
+      ],
+      artists: [{ id: 'artist-1', name: 'The Beatles', artistMbid: null }],
+      albums: [
+        { id: 'album-seed', artistId: 'artist-1', title: 'Please Please Me', year: null, releaseGroupId: null },
+      ],
+      tracks: [track(1, 'Taxman', 'mi-1'), track(2, 'Misery', 'mi-2')],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.staleTracksRemoved).toBe(1);
+    expect(summary.albumsPruned).toBe(0);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['Please Please Me', 'Revolver']);
   });
 
   it('converges on one row per file across repeated imports', async () => {

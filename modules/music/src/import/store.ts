@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MusicFileQuality } from '@mediarr/shared';
 
@@ -109,13 +109,20 @@ export interface MusicImportStore {
    * the item whose (album, disc, track) tuple no longer matches the item's
    * current attribution. A moved or renumbered track upserts under its new
    * tuple and would leave its old row behind — one file owns one row.
+   * Returns the album of each deleted row, one entry per row.
    */
   deleteStaleTracksForItem(
     mediaItemId: string,
     albumId: string,
     discNumber: number,
     trackNumber: number,
-  ): Promise<number>;
+  ): Promise<string[]>;
+  /**
+   * Deletes an album that has no track rows left (#293); true when it was
+   * deleted. The engine only calls this for albums whose stale tracks it
+   * just removed: an empty album reads as missing to the wanted sweep.
+   */
+  deleteAlbumIfEmpty(albumId: string): Promise<boolean>;
 }
 
 export function createMusicImportStore(db: MediarrDb): MusicImportStore {
@@ -346,8 +353,26 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
             ),
           ),
         )
-        .returning({ id: schema.musicTracks.id });
-      return deleted.length;
+        .returning({ albumId: schema.musicTracks.albumId });
+      return deleted.map((row) => row.albumId);
+    },
+
+    async deleteAlbumIfEmpty(albumId) {
+      const deleted = await db
+        .delete(schema.musicAlbums)
+        .where(
+          and(
+            eq(schema.musicAlbums.id, albumId),
+            notExists(
+              db
+                .select({ id: schema.musicTracks.id })
+                .from(schema.musicTracks)
+                .where(eq(schema.musicTracks.albumId, albumId)),
+            ),
+          ),
+        )
+        .returning({ id: schema.musicAlbums.id });
+      return deleted.length > 0;
     },
   };
 }

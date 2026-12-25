@@ -80,6 +80,8 @@ export interface MusicImportSummary {
   tracksGraded: number;
   /** Stale track rows a move/renumber left behind and removed (#293). */
   staleTracksRemoved: number;
+  /** Albums that stale-track removal emptied and the run pruned (#293). */
+  albumsPruned: number;
   /** Created album rows whose year came from the path (server had none). */
   albumsYearFromPath: number;
   /** Static reason codes only — item ids, never paths or filenames. */
@@ -208,6 +210,8 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   let tracksWritten = 0;
   let tracksGraded = 0;
   let staleTracksRemoved = 0;
+  // #293: albums that lost a stale track — pruned after the loop if empty.
+  const staleTrackAlbums = new Set<string>();
   let albumsYearFromPath = 0;
   let attributed = 0;
   const unparsed: MusicImportSummary['unparsed'] = [];
@@ -431,13 +435,27 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // item's row at the old tuple (if any) no longer matches and goes —
     // one file owns one row. Tuple-keyed upserts make swaps and re-adds
     // converge on their own; this removes only the leftovers.
-    staleTracksRemoved += await store.deleteStaleTracksForItem(
+    const staleAlbumIds = await store.deleteStaleTracksForItem(
       item.id,
       album.id,
       discNumber,
       trackNumber,
     );
+    staleTracksRemoved += staleAlbumIds.length;
+    for (const albumId of staleAlbumIds) {
+      staleTrackAlbums.add(albumId);
+    }
     attributed += 1;
+  }
+
+  // #293: an album whose last track moved away would read as missing and be
+  // downloaded again. After the loop, so an album a later item re-fills
+  // survives.
+  let albumsPruned = 0;
+  for (const albumId of staleTrackAlbums) {
+    if (await store.deleteAlbumIfEmpty(albumId)) {
+      albumsPruned += 1;
+    }
   }
 
   return {
@@ -453,6 +471,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     tracksWritten,
     tracksGraded,
     staleTracksRemoved,
+    albumsPruned,
     albumsYearFromPath,
     unparsed,
     parseSuccessRate:

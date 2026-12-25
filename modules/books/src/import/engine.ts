@@ -63,9 +63,9 @@ export interface BooksImportSummary {
   editionsGraded: number;
   /** Created book rows whose year came from the path (server had none). */
   booksYearFromPath: number;
-  /** Books a re-link emptied and the reconciliation pruned (#293). */
+  /** Books the reconciliation emptied and pruned (#293). */
   booksPruned: number;
-  /** Dead edition shells removed (unlinked, keyless — #293). */
+  /** Unlinked edition shells removed because a linked edition replaced them (#293). */
   editionShellsRemoved: number;
   /** Static reason codes only — item ids, never paths or filenames. */
   unparsed: Array<{ itemId: string; reason: BooksUnparsedReason }>;
@@ -287,16 +287,16 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
     attributed += 1;
   }
 
-  // #293 reconciliation, after every upsert of the run: dead shells first
-  // (import is the only edition writer and always links, so an unlinked,
-  // keyless row is a corpse — and it must be gone before the prune gate
-  // counts), then the books a re-link just emptied. A book that gained an
-  // edition later in the run counts above zero and survives; only rows the
-  // engine itself populated are ever deleted, never tracked-but-fileless
-  // books (those are the wanted sweep's input).
-  const editionShellsRemoved = await store.deleteDeadEditionShells();
+  // #293 reconciliation, after every upsert of the run: shells a linked
+  // edition replaced go first, so the prune gate doesn't count them; then
+  // the books that a re-link or a removed shell just emptied. A book that
+  // gained an edition later in the run counts above zero and survives, and
+  // tracked-but-fileless books are never candidates (those are the wanted
+  // sweep's input).
+  const shellBookIds = await store.deleteSupersededEditionShells();
+  const editionShellsRemoved = shellBookIds.length;
   let booksPruned = 0;
-  for (const bookId of relinkedFromBooks) {
+  for (const bookId of new Set([...relinkedFromBooks, ...shellBookIds])) {
     if ((await store.countEditionsForBook(bookId)) === 0) {
       if (await store.deleteBook(bookId)) {
         booksPruned += 1;
