@@ -311,7 +311,7 @@ export const TV_NAMING: NamingConfig<TvMissingResponse> = {
     loadLibrary: api.tvMissing,
     firstEntityId: (library) => library.episodes[0]?.episodeId ?? null,
     loadingText: 'Loading a tracked episode…',
-    emptyText: 'No tracked episodes yet — import a TV library to see a live preview.',
+    emptyText: 'No missing episodes to preview right now.',
     noFolderText: 'The series has no folder assigned — it previews as the bare filename.',
   },
 };

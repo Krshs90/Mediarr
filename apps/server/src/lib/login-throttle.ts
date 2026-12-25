@@ -94,7 +94,10 @@ export interface LoginIdentity {
 
 export interface ThrottleDecision {
   allowed: boolean;
-  /** Seconds the client should wait; surfaced as the Retry-After header. */
+  /**
+   * Seconds until an attempt can be accepted again; surfaced as the
+   * Retry-After header.
+   */
   retryAfterSeconds?: number;
   /** Which counter tripped; for logging only. */
   scope?: 'ip' | 'username';
@@ -124,6 +127,19 @@ export function lockoutSeconds(options: LoginThrottleOptions, attemptsBeyondLimi
   return Math.min(seconds, options.lockoutMaxSeconds);
 }
 
+/**
+ * How long a locked-out username really has to wait. The lock can lapse while
+ * the counter's window is still running, and an attempt made then is refused
+ * and doubles the lock, so the wait is whichever of the two ends last.
+ */
+async function usernameWaitSeconds(
+  store: LoginThrottleStore,
+  username: string,
+  lockSeconds: number,
+): Promise<number> {
+  return Math.max(lockSeconds, await store.ttl(userKey(username)));
+}
+
 export async function checkLoginThrottle(
   store: LoginThrottleStore,
   options: LoginThrottleOptions,
@@ -134,7 +150,11 @@ export async function checkLoginThrottle(
     return {
       allowed: false,
       scope: 'username',
-      retryAfterSeconds: lockedTtl > 0 ? lockedTtl : options.lockoutMaxSeconds,
+      retryAfterSeconds: await usernameWaitSeconds(
+        store,
+        identity.username,
+        lockedTtl > 0 ? lockedTtl : options.lockoutMaxSeconds,
+      ),
     };
   }
 
@@ -152,7 +172,11 @@ export async function checkLoginThrottle(
   if (userAttempts > options.maxAttempts) {
     const seconds = lockoutSeconds(options, userAttempts - options.maxAttempts);
     await store.set(lockKey(identity.username), '1', seconds);
-    return { allowed: false, scope: 'username', retryAfterSeconds: seconds };
+    return {
+      allowed: false,
+      scope: 'username',
+      retryAfterSeconds: await usernameWaitSeconds(store, identity.username, seconds),
+    };
   }
 
   return { allowed: true };

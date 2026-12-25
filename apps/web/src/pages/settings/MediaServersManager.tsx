@@ -221,6 +221,15 @@ function ServerForm({
   const testMutation = useMutation({
     mutationFn: (body: MediaServerRequest) => api.testMediaServerConfig(body),
   });
+  const testSavedMutation = useMutation({
+    mutationFn: (id: string) => api.testMediaServer(id),
+    // The test result is persisted server-side; refetch so the row's health
+    // line follows it. Set here, not on mutate(), so it still runs when the
+    // form closes before the probe ends.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['media-servers'] });
+    },
+  });
 
   // Empty credential fields are omitted: on create the server rejects with
   // credential_required; on edit the stored credential is kept.
@@ -248,6 +257,21 @@ function ServerForm({
 
   function handleTest() {
     setError(null);
+    const hasNewCredential =
+      Boolean(token) || (type === 'jellyfin' && (Boolean(username) || Boolean(password)));
+    const unchangedTarget = initial !== null && initial.type === type && initial.url === url;
+    // Only reuse the stored credential when URL and type are unchanged so it
+    // can never be sent to a different host (#295).
+    if (unchangedTarget && !hasNewCredential) {
+      testSavedMutation.mutate(initial.id, {
+        onSuccess: (result) => setTestResult(result),
+        onError: (err) => {
+          setTestResult(null);
+          setError(apiErrorText(err));
+        },
+      });
+      return;
+    }
     testMutation.mutate(buildRequest(), {
       onSuccess: (result) => setTestResult(result),
       onError: (err) => {
@@ -390,7 +414,7 @@ function ServerForm({
         <button
           type="button"
           className={secondaryButtonClass}
-          disabled={testMutation.isPending}
+          disabled={testMutation.isPending || testSavedMutation.isPending}
           onClick={handleTest}
         >
           Test connection

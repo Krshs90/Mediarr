@@ -286,10 +286,10 @@ function IndexerForm({
       setError('Pick a site definition.');
       return;
     }
-    // Scraper rows carry no categories (#244): the hidden field is skipped
-    // entirely so stale text can't leak into the request.
+    // Scraper (#244) and RSS (#243) rows carry no categories: skip the hidden
+    // field so stale text can't leak into the request or block saving.
     let categories: number[] = [];
-    if (!isScraper) {
+    if (!isScraper && !isRss) {
       const parsed = parseIndexerCategories(categoriesInput);
       if (!parsed.ok) {
         setError('Category ids must be positive integers, separated by commas.');

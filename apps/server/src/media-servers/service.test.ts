@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { MediaServerRequest } from '@mediarr/shared';
 import type { MediaServerRow, MediaServerStore } from './store.js';
@@ -42,9 +42,18 @@ function fakeStore(seed: MediaServerRow[] = []): MediaServerStore & { rows: Medi
       rows.splice(index, 1);
       return true;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
       const row = rows.find((candidate) => candidate.id === id);
-      if (row) row.health = health;
+      if (!row) return;
+      if (
+        probed !== undefined &&
+        (row.type !== probed.type ||
+          row.url !== probed.url ||
+          row.credential !== probed.credential)
+      ) {
+        return;
+      }
+      row.health = health;
     },
   };
 }
@@ -362,6 +371,25 @@ describe('createMediaServerService — health persistence', () => {
     await service.create(plexRequest());
     await service.test('id-1');
     expect(store.rows[0]!.health).toMatchObject({ ok: false, message: 'unauthorized' });
+  });
+
+  it('drops the outcome of a probe that an edit overtook', async () => {
+    const store = fakeStore();
+    let failProbe: (error: Error) => void = () => {};
+    const fetchImpl: HttpFetch = () =>
+      new Promise((_resolve, reject) => {
+        failProbe = reject;
+      });
+    const service = createMediaServerService({ store, credentialKey: KEY, fetchImpl });
+    await service.create(plexRequest());
+
+    const probe = service.test('id-1');
+    await vi.waitFor(() => expect(failProbe.length).toBe(1));
+    await service.update('id-1', plexRequest({ url: 'http://fixed.local:32400' }));
+    failProbe(new Error('connect ECONNREFUSED'));
+
+    expect(await probe).toMatchObject({ ok: false });
+    expect(store.rows[0]!.health).toBeNull();
   });
 
   it('clears health when the server configuration changes', async () => {

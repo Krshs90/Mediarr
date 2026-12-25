@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MediaServerHealth, MediaServerType } from '@mediarr/shared';
 
@@ -32,10 +32,27 @@ export interface MediaServerStore {
     id: string,
     patch: { name?: string; type?: MediaServerType; url?: string; credential?: string | null },
   ): Promise<MediaServerRow | null>;
+  /**
+   * Removes a media server row; its libraries and items go with it via the
+   * FK cascades. The linked module rows deliberately keep file_path/quality
+   * (#277): disconnecting a server says nothing about the files on disk, and
+   * clearing them would make the wanted sweeps re-download owned media.
+   */
   remove(id: string): Promise<boolean>;
-  /** Persists (or clears, with null) the last health-check outcome. */
-  setHealth(id: string, health: MediaServerHealth | null): Promise<void>;
+  /**
+   * Persists (or clears, with null) the last health-check outcome. With
+   * `probed`, only while the row still holds that configuration: a probe can
+   * outlive an edit, and its outcome must not land on the new settings.
+   */
+  setHealth(
+    id: string,
+    health: MediaServerHealth | null,
+    probed?: ProbedMediaServer,
+  ): Promise<void>;
 }
+
+/** The fields a probe depends on. */
+export type ProbedMediaServer = Pick<MediaServerRow, 'type' | 'url' | 'credential'>;
 
 export function createMediaServerStore(db: MediarrDb): MediaServerStore {
   return {
@@ -72,11 +89,25 @@ export function createMediaServerStore(db: MediarrDb): MediaServerStore {
         .returning();
       return deleted.length > 0;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
+      const { mediaServers } = schema;
       await db
-        .update(schema.mediaServers)
+        .update(mediaServers)
         .set({ health })
-        .where(eq(schema.mediaServers.id, id));
+        .where(
+          and(
+            eq(mediaServers.id, id),
+            ...(probed === undefined
+              ? []
+              : [
+                  eq(mediaServers.type, probed.type),
+                  eq(mediaServers.url, probed.url),
+                  probed.credential === null
+                    ? isNull(mediaServers.credential)
+                    : eq(mediaServers.credential, probed.credential),
+                ]),
+          ),
+        );
     },
   };
 }

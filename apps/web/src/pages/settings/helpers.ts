@@ -83,6 +83,8 @@ export function syncErrorText(code: string | null): string {
       return 'Mediarr has no CREDENTIAL_KEY configured, so credentials cannot be read.';
     case 'malformed_payload':
       return 'The media server returned an unexpected payload.';
+    case 'empty_listing':
+      return 'The media server listed this library as empty, so its items were kept. Check that its drive is mounted.';
     case 'not_found':
       return 'The library or its media server no longer exists.';
     case 'internal_error':

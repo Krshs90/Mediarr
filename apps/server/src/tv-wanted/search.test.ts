@@ -140,6 +140,8 @@ function makeGrabRow(
 
 interface HarnessOptions {
   wanted?: TvWantedEpisodeRow[];
+  /** File-less episodes beyond the wanted fetch (cooldown, budget); defaults to `wanted`. */
+  missing?: TvWantedEpisodeRow[];
   indexers?: IndexerRow[];
   /** Static result list, or a per-query function. */
   searchResults?: IndexerRelease[] | ((query: string) => IndexerRelease[]);
@@ -170,6 +172,16 @@ function createHarness(options: HarnessOptions = {}) {
         listWantedLimits.push(limit);
         // Like the store: excluded first, then limited.
         return (options.wanted ?? []).filter((row) => !excludeIds.has(row.episodeId)).slice(0, limit);
+      },
+      async missingEpisodeIds(seriesId, seasonNumber, episodeNumbers) {
+        return (options.missing ?? options.wanted ?? [])
+          .filter(
+            (row) =>
+              row.seriesId === seriesId &&
+              row.seasonNumber === seasonNumber &&
+              episodeNumbers.map(String).includes(row.episodeNumber),
+          )
+          .map((row) => row.episodeId);
       },
       async markSearched(episodeIds) {
         markSearchedCalls.push([...episodeIds]);
@@ -397,6 +409,44 @@ describe('runTvWantedSearch — release filtering', () => {
     // The sweep's episode scope is what marks the grab in-flight.
     expect(episodeIds).toEqual(['ep-target']);
     expect(h.markSearchedCalls).toEqual([['ep-target']]);
+  });
+
+  it('grabs a pack once and records every missing episode it covers', async () => {
+    const episodes = Array.from({ length: 5 }, (_, index) =>
+      episodeRow({ episodeId: `ep-${index + 1}`, episodeNumber: String(index + 1) }),
+    );
+    const outside = episodeRow({ episodeId: 'ep-9', episodeNumber: '9' });
+    const h = createHarness({
+      // Episode 5 is missing too, but this sweep does not search it.
+      wanted: [...episodes.slice(0, 4), outside],
+      missing: [...episodes, outside],
+      // Two packs, no guid: nothing but the coverage stops a second grab.
+      searchResults: [
+        release({ title: 'Abbott.Elementary.S01E01-E05.1080p.WEB-DL.x264', guid: null, seeders: 9 }),
+        release({ title: 'Abbott.Elementary.S01E01-E05.1080p.WEB-DL.EVO', guid: null }),
+      ],
+    });
+    const summary = await runTvWantedSearch(h.deps, logger);
+    expect(h.grabCalls).toHaveLength(1);
+    expect(h.grabCalls[0]!.episodeIds).toEqual(['ep-1', 'ep-2', 'ep-3', 'ep-4', 'ep-5']);
+    // The covered episodes are left alone; the one outside is still searched.
+    expect(h.searchQueries).toEqual(['Abbott Elementary S01E01', 'Abbott Elementary S01E09']);
+    expect(h.markSearchedCalls).toEqual([['ep-1', 'ep-9']]);
+    expect(summary).toMatchObject({ candidates: 5, searched: 2, grabbed: 1, errors: 0 });
+  });
+
+  it('still searches the covered episodes when the pack grab fails', async () => {
+    const h = createHarness({
+      wanted: [
+        episodeRow({ episodeId: 'ep-1', episodeNumber: '1' }),
+        episodeRow({ episodeId: 'ep-2', episodeNumber: '2' }),
+      ],
+      searchResults: [release({ title: 'Abbott.Elementary.S01E01-E05.1080p.WEB-DL.x264' })],
+      grabError: new Error('client down'),
+    });
+    const summary = await runTvWantedSearch(h.deps, logger);
+    expect(h.searchQueries).toHaveLength(2);
+    expect(summary).toMatchObject({ grabbed: 0, errors: 2 });
   });
 
   it('skips releases that are not grabbable links', async () => {
