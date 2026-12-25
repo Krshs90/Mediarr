@@ -5,6 +5,7 @@ import {
   MOVIE_NAMING_DEFAULT_FORMAT,
   MUSIC_NAMING_DEFAULT_FORMAT,
 } from '@mediarr/shared';
+import { attributeTvFile } from './attribution.js';
 import {
   effectiveFormat,
   extensionOf,
@@ -64,6 +65,26 @@ describe('renderTvTarget', () => {
       '/dl/Show.S01E02E03.mkv',
     );
     expect(target.fileName).toBe('Show - S01E02E03.mkv');
+  });
+
+  it('renders long runs as a range the parser reads back', () => {
+    const render = (episodes: number[]) =>
+      renderTvTarget(
+        { ...attribution, episodes },
+        '/library',
+        EPISODE_NAMING_DEFAULT_FORMAT,
+        '/dl/x.mkv',
+      ).fileName;
+    const run = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => from + index);
+
+    expect(render(run(1, 3))).toBe('Show - S01E01E02E03.mkv');
+    expect(render(run(1, 10))).toBe('Show - S01E01-E10.mkv');
+    expect(render([...run(1, 4), 6])).toBe('Show - S01E01-E04E06.mkv');
+    expect(render(run(1000, 1050))).toBe('Show - S01E1000-E1050.mkv');
+    for (const episodes of [run(1, 10), [...run(1, 4), 6], [2, ...run(5, 9)], run(1000, 1050)]) {
+      expect(attributeTvFile(render(episodes))).toMatchObject({ kind: 'parsed', episodes });
+    }
   });
 
   it('follows a configured format', () => {

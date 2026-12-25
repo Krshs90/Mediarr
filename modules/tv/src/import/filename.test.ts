@@ -30,6 +30,23 @@ describe('parseEpisodePath — parsed patterns', () => {
     // Bare 4-digit years after the episode token are ignored, not split.
     ['Show.S01E05.2024.1080p.mkv', 1, [5]],
     ['Show.S01E01-2024.mkv', 1, [1]],
+    // Hyphenated season and episode halves.
+    ['Show.S01-E02.mkv', 1, [2]],
+    ['Show - S01 - E02 - Pilot.mkv', 1, [2]],
+    // A spaced hyphen needs the "e" to be a range; without it a number
+    // starts the episode title.
+    ['Show - S01E01 - E03.mkv', 1, [1, 2, 3]],
+    ['Show - S01E05 - 24 Hours.mkv', 1, [5]],
+    ['Show - S01E05 - 1984.mkv', 1, [5]],
+    ['Show.S01E05-10bit.mkv', 1, [5]],
+    // An air date ends the numbering — its month and day are no range.
+    ['Show.S01E05.2024-01-15.mkv', 1, [5]],
+    ['Show - S01E05 - 2024-01-15 - Title.mkv', 1, [5]],
+    ['Show.S01E05-2024-01-15.mkv', 1, [5]],
+    // Explicit ends too far apart to expand keep both ends.
+    ['Show.S01E01-E60.mkv', 1, [1, 60]],
+    // Ranges and single episodes combine.
+    ['Show.S01E01-E04E06.mkv', 1, [1, 2, 3, 4, 6]],
     // Leading punctuation/brackets around the token.
     ['[Group] Show (S03E07) [1080p].mkv', 3, [7]],
   ];
@@ -85,6 +102,15 @@ describe('parseEpisodePath — unparsed reporting', () => {
       seasonNumber: 1,
       episodes: [2],
     });
+  });
+
+  it('stays fast on hostile input (#100)', () => {
+    const started = performance.now();
+    for (const filler of [' ', '-', '- ', 'e', '9', ' 1', '-1']) {
+      parseEpisodePath(`Show S01E02${filler.repeat(20_000)}p.mkv`);
+      parseEpisodePath(`Show S01${filler.repeat(20_000)}p.mkv`);
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('handles empty and dotless names gracefully', () => {
@@ -181,6 +207,8 @@ describe('parseSeriesTitle — filename→series fallback (issue #98)', () => {
     ['Show_1x02_epic.mkv', 'Show'],
     // Multi-episode tokens.
     ['Show.S01E02E03.mkv', 'Show'],
+    // Hyphenated season and episode halves.
+    ['Show - S01 - E02.mkv', 'Show'],
     // Original case is preserved for exact-title matching.
     ['breaking bad.S01E01.mkv', 'breaking bad'],
     ['Breaking Bad S01E01.mkv', 'Breaking Bad'],

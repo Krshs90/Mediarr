@@ -88,6 +88,16 @@ describe('parseMovieYear', () => {
     expect(parseMovieYear('Blade Runner 2049 (2017).mkv')).toBe(2017);
   });
 
+  it('keeps the release year ahead of a remaster year or a range end', () => {
+    expect(parseMovieYear('Movie (1999) - 2019 Remaster.mkv')).toBe(1999);
+    expect(parseMovieYear('Movie (1999) (2019 Remaster).mkv')).toBe(1999);
+    expect(parseMovieYear('Movie.1999.2019.Remastered.1080p.mkv')).toBe(1999);
+    expect(parseMovieYear('The Dark Knight Trilogy (2005-2012).mkv')).toBe(2005);
+    expect(parseMovieYear('Nirvana.Live.1989-1994.1080p.mkv')).toBe(1989);
+    // A remaster with a single year still has that year.
+    expect(parseMovieYear('Movie.1999.Remastered.mkv')).toBe(1999);
+  });
+
   it('handles Windows-style paths', () => {
     expect(parseMovieYear('C:\\movies\\Some Movie 1998.mkv')).toBe(1998);
   });
@@ -120,6 +130,16 @@ describe('parseMovieTitle (#32 download import)', () => {
     expect(parseMovieTitle('Blade.Runner.2049.2017.1080p.mkv')).toBe('Blade Runner 2049');
     expect(parseMovieTitle('Wonder.Woman.1984.2020.WEB-DL.mkv')).toBe('Wonder Woman 1984');
     expect(parseMovieTitle('Blade Runner 2049 (2017).mkv')).toBe('Blade Runner 2049');
+  });
+
+  it('drops remaster years and year ranges from the title', () => {
+    expect(parseMovieTitle('Movie (1999) - 2019 Remaster.mkv')).toBe('Movie');
+    expect(parseMovieTitle('Movie (1999) (2019 Remaster).mkv')).toBe('Movie');
+    expect(parseMovieTitle('Movie.1999.2019.Remastered.1080p.mkv')).toBe('Movie');
+    expect(parseMovieTitle('The Dark Knight Trilogy (2005-2012).mkv')).toBe(
+      'The Dark Knight Trilogy',
+    );
+    expect(parseMovieTitle('Nirvana.Live.1989-1994.1080p.mkv')).toBe('Nirvana Live');
   });
 
   it('preserves original case', () => {

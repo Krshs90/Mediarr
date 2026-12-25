@@ -100,40 +100,57 @@ export function parseMovieQuality(path: string): MovieFileQuality | null {
  * "The.Matrix.1999.1080p" both yield 1999, while quality tokens ("1080p",
  * "2160p") and pixel counts ("1920x1080") never do: the 18/19/20 prefix
  * keeps resolutions out, and the lookahead keeps "1080x1920"-style digits
- * out. The first match wins — a deterministic tie-break.
+ * out. findReleaseYear settles names that carry several years.
  *
  * The year is informational (naming and title-ambiguity tie-breaks),
  * never identity: a movie whose title is a year ("2012") simply carries
  * 2012 in the year column.
  */
-const YEAR_PATTERN = /(?<![\da-z])((?:18|19|20)\d{2})(?![\da-z])/g;
+const YEAR_PATTERN = /(?<![\da-z])((?:18|19|20)\d{2})(?![\da-z])/gi;
+
+/** A year alone in parentheses — "The Matrix (1999)" — is explicit. */
+const PARENTHESIZED_YEAR_PATTERN = /\(((?:18|19|20)\d{2})\)/;
 
 /**
- * Finds the release-year token in `text`. The first match wins unless it is
- * immediately followed by another year separated only by punctuation/whitespace
- * (e.g. "Blade.Runner.2049.2017" or "Wonder Woman 1984 (2020)"), in which case
- * the earlier year belongs to the title and the last year in that adjacent run
- * is the release year.
+ * What may sit between a year in the title and the release year. No hyphen
+ * ("1989-1994" is a range) and no closing parenthesis.
+ */
+const ADJACENT_YEARS_SEPARATOR = /^[\s._+([]+$/;
+
+/** Words that make the year in front of them a reissue's, not the movie's. */
+const REISSUE_PATTERN = /^[\s._-]*(?:remaster|restored|restoration|reissue|re-?release)/i;
+
+/**
+ * Finds the release-year token in a raw base name (separators intact — they
+ * carry the meaning here). A parenthesized year wins. Otherwise the first
+ * year does, unless another year follows directly ("Blade.Runner.2049.2017"):
+ * then the earlier one belongs to the title and the last of the run is the
+ * release year.
  */
 function findReleaseYear(text: string): { year: number; index: number } | null {
-  const matches = [...text.matchAll(YEAR_PATTERN)];
-  if (matches.length === 0) return null;
-  let chosen = matches[0]!;
-  for (let i = 1; i < matches.length; i++) {
-    const prev = matches[i - 1]!;
-    const current = matches[i]!;
-    const between = text.slice(prev.index! + prev[0].length, current.index!);
-    if (/^[\s._()+[\]-]*$/.test(between)) {
-      chosen = current;
-    } else {
+  const explicit = PARENTHESIZED_YEAR_PATTERN.exec(text);
+  if (explicit !== null) {
+    return { year: Number(explicit[1]), index: explicit.index + 1 };
+  }
+  let chosen: { year: number; index: number } | null = null;
+  let end = 0;
+  for (const match of text.matchAll(YEAR_PATTERN)) {
+    const nextEnd = match.index + match[0].length;
+    if (
+      chosen !== null &&
+      (!ADJACENT_YEARS_SEPARATOR.test(text.slice(end, match.index)) ||
+        REISSUE_PATTERN.test(text.slice(nextEnd)))
+    ) {
       break;
     }
+    chosen = { year: Number(match[1]), index: match.index };
+    end = nextEnd;
   }
-  return { year: Number(chosen[1]), index: chosen.index! };
+  return chosen;
 }
 
 export function parseMovieYear(path: string): number | null {
-  return findReleaseYear(normalize(baseName(path)))?.year ?? null;
+  return findReleaseYear(stripExtension(baseName(path)))?.year ?? null;
 }
 
 /**
@@ -203,9 +220,9 @@ export function parseMovieTitle(path: string): string | null {
   const raw = stripExtension(baseName(path));
 
   // Cut at the release-year token; the digit/letter boundary guards keep
-  // quality tokens and pixel counts from posing as years, and adjacent years
-  // (like "Blade.Runner.2049.2017") keep the earlier one in the title. A match
-  // at position 0 is the title itself and is never cut.
+  // quality tokens and pixel counts from posing as years, and a year inside
+  // the title ("Blade.Runner.2049.2017") stays in it. A match at position 0
+  // is the title itself and is never cut.
   const yearMatch = findReleaseYear(raw);
   const head = yearMatch !== null && yearMatch.index > 0 ? raw.slice(0, yearMatch.index) : raw;
 
