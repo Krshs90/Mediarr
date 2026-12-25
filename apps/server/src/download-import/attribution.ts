@@ -1,6 +1,6 @@
 import { parseEpisodePath, parseSeriesTitle } from '@mediarr/module-tv';
 import { parseMovieTitle, parseMovieYear } from '@mediarr/module-movies';
-import { parseMusicTrackPath } from '@mediarr/module-music';
+import { parseMusicTrackPath, type MusicPathOptions } from '@mediarr/module-music';
 import { parseBookPath } from '@mediarr/module-books';
 
 /**
@@ -125,8 +125,9 @@ export function attributeMovieFile(filePath: string): MovieAttribution {
 export function attributeMusicFile(
   filePath: string,
   scope?: MusicGrabScope | null,
+  options?: MusicPathOptions,
 ): MusicAttribution {
-  const parsed = parseMusicTrackPath(filePath);
+  const parsed = parseMusicTrackPath(filePath, options);
   const grabScope = scope ?? null;
   if (grabScope !== null) {
     // The grab's recorded album wins (#280): the download folder carries

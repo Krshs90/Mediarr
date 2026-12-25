@@ -8,7 +8,7 @@ import {
 import { renderBookEditionFileName } from '@mediarr/module-books';
 import { renderEpisodeFileName } from '@mediarr/module-tv';
 import { renderMovieFileName } from '@mediarr/module-movies';
-import { renderMusicTrackFileName } from '@mediarr/module-music';
+import { renderMusicTrackFileName, type MusicPathOptions } from '@mediarr/module-music';
 import {
   attributeBookFile,
   attributeMovieFile,
@@ -201,13 +201,16 @@ export function renderBookTarget(
 }
 
 /**
- * The per-torrent attribution context (#280): the album/book names a grab
- * recorded. Absent or null = nothing recorded — the folder parse stands
- * alone. The video modules ignore it.
+ * What the pipeline knows about a file that its path doesn't say. The
+ * scopes (#280) are the album/book names a grab recorded: absent or null =
+ * nothing recorded — the folder parse stands alone. The video modules
+ * ignore all of it.
  */
 export interface PlanContext {
   musicScope?: MusicGrabScope | null;
   bookScope?: BookGrabScope | null;
+  /** How to read a music path; the scope outranks the names it yields. */
+  musicPath?: MusicPathOptions;
 }
 
 /**
@@ -237,7 +240,11 @@ export function planTarget(
         : null;
     }
     case 'music': {
-      const attribution = attributeMusicFile(filePath, context?.musicScope ?? null);
+      const attribution = attributeMusicFile(
+        filePath,
+        context?.musicScope ?? null,
+        context?.musicPath,
+      );
       return attribution.kind === 'parsed'
         ? renderMusicTarget(attribution, rootPath, format, filePath)
         : null;
