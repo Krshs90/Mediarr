@@ -16,6 +16,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: 'Please Please Me',
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'Love Me Do',
     });
   });
@@ -26,6 +27,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: '1975',
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'The 1975',
     });
   });
@@ -36,6 +38,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'One More Time',
     });
     expect(parseMusicTrackPath('01. Airbag.flac')).toEqual({
@@ -43,6 +46,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'Airbag',
     });
     expect(parseMusicTrackPath('01 Airbag.flac')).toEqual({
@@ -50,6 +54,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'Airbag',
     });
   });
@@ -60,6 +65,7 @@ describe('parseMusicTrackPath — filenames', () => {
       album: null,
       albumYear: null,
       trackNumber: null,
+      discNumber: null,
       title: null,
     });
   });
@@ -122,6 +128,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Discovery',
       albumYear: 2001,
       trackNumber: 1,
+      discNumber: null,
       title: 'One More Time',
     });
   });
@@ -137,6 +144,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'OK Computer',
       albumYear: 1997,
       trackNumber: 1,
+      discNumber: null,
       title: 'Airbag',
     });
   });
@@ -170,6 +178,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'OK Computer',
       albumYear: null,
       trackNumber: 3,
+      discNumber: null,
       title: 'Airbag',
     });
   });
@@ -184,6 +193,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Some Album',
       albumYear: null,
       trackNumber: 12,
+      discNumber: null,
       title: 'Track',
     });
   });
@@ -194,6 +204,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: null,
       albumYear: null,
       trackNumber: 1,
+      discNumber: null,
       title: 'Song',
     });
   });
@@ -210,6 +221,45 @@ describe('parseMusicTrackPath — directories', () => {
     expect(parseMusicTrackPath('/m/Artist/Album (1985)/01 - Song.mp3').albumYear).toBe(1985);
   });
 
+  it('skips disc subfolders like CD1 when resolving artist and album (#300)', () => {
+    expect(parseMusicTrackPath('/music/Pink Floyd/The Wall (1979)/CD1/01 - In the Flesh.flac')).toEqual({
+      artist: 'Pink Floyd',
+      album: 'The Wall',
+      albumYear: 1979,
+      trackNumber: 1,
+      discNumber: 1,
+      title: 'In the Flesh',
+    });
+  });
+
+  it('keeps the number of the disc folder it skips', () => {
+    for (const [folder, discNumber] of [['CD2', 2], ['Disc 3', 3], ['disk 01', 1]] as const) {
+      expect(
+        parseMusicTrackPath(`/music/Pink Floyd/The Wall (1979)/${folder}/01 - Hey You.flac`),
+      ).toMatchObject({ artist: 'Pink Floyd', album: 'The Wall', discNumber });
+    }
+  });
+
+  it('takes an album named "CD1" for the album when the library root says so', () => {
+    const libraryRoots = ['/data', '/data/media/music/'];
+    expect(
+      parseMusicTrackPath('/data/media/music/Pink Floyd/CD1/01 - Time.flac', { libraryRoots }),
+    ).toMatchObject({ artist: 'Pink Floyd', album: 'CD1', discNumber: null });
+    expect(
+      parseMusicTrackPath('/data/media/music/Pink Floyd/The Wall/CD1/01 - Time.flac', {
+        libraryRoots,
+      }),
+    ).toMatchObject({ artist: 'Pink Floyd', album: 'The Wall', discNumber: 1 });
+  });
+
+  it('ignores library roots that do not hold the file', () => {
+    expect(
+      parseMusicTrackPath('/music/Pink Floyd/The Wall/CD1/01 - Time.flac', {
+        libraryRoots: ['/mus', '/other/music/Pink Floyd'],
+      }),
+    ).toMatchObject({ artist: 'Pink Floyd', album: 'The Wall', discNumber: 1 });
+  });
+
   it('handles Windows-style paths', () => {
     expect(
       parseMusicTrackPath('C:\\music\\Daft Punk\\Discovery (2001)\\01 - One More Time.mp3'),
@@ -218,6 +268,7 @@ describe('parseMusicTrackPath — directories', () => {
       album: 'Discovery',
       albumYear: 2001,
       trackNumber: 1,
+      discNumber: null,
       title: 'One More Time',
     });
   });
@@ -311,5 +362,9 @@ describe('parseMusicReleaseQuality (#161 wanted album sweep)', () => {
   it('stays null for titles without a format token — the sweep never guesses', () => {
     expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997)')).toBeNull();
     expect(parseMusicReleaseQuality('Radiohead - Ok Computer (1997) [REMASTERED]')).toBeNull();
+  });
+
+  it('prefers bracketed format tags over matching words in the album title (#300)', () => {
+    expect(parseMusicReleaseQuality('Eric Prydz - Opus (2016) [FLAC]')?.format).toBe('flac');
   });
 });

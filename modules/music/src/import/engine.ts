@@ -201,10 +201,13 @@ function durationFromTicks(value: unknown): number | null {
 
 /**
  * Identifies the album folder a track sits in. Artist and album are part of
- * the key because a flat folder can hold several albums.
+ * the key because a flat folder can hold several albums. The discs of one
+ * album share a key: "The Wall/CD1" and "The Wall/CD2" are one folder here.
  */
 function albumFolderKey(filePath: string, parsed: MusicPathParse): string {
-  return JSON.stringify([musicFolderKey(filePath), parsed.artist, parsed.album]);
+  const folder = musicFolderKey(filePath);
+  const albumFolder = parsed.discNumber === null ? folder : musicFolderKey(folder);
+  return JSON.stringify([albumFolder, parsed.artist, parsed.album]);
 }
 
 /**
@@ -237,8 +240,14 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   );
 
   // No releaseFolder: in a library the parent folder is the artist.
-  const parsePath = (filePath: string): MusicPathParse =>
-    parseMusicTrackPath(filePath, { folderNumbers: looseNumbers.get(musicFolderKey(filePath)) });
+  const parsePath = (
+    filePath: string,
+    libraryRoots: readonly string[] | undefined,
+  ): MusicPathParse =>
+    parseMusicTrackPath(filePath, {
+      folderNumbers: looseNumbers.get(musicFolderKey(filePath)),
+      libraryRoots,
+    });
 
   // Every year an album folder is known by: its "(YYYY)" suffix and its
   // tracks' server years. Track years are per song, so a compilation carries
@@ -251,7 +260,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     if (filePath === null) {
       continue;
     }
-    const parsed = parsePath(filePath);
+    const parsed = parsePath(filePath, item.libraryRoots);
     const key = albumFolderKey(filePath, parsed);
     const years = folderYears.get(key) ?? new Set<number>();
     for (const year of [parsed.albumYear, item.year]) {
@@ -302,14 +311,15 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
       unparsed.push({ itemId: item.id, reason: 'no_file' });
       continue;
     }
-    const parsed = parsePath(filePath);
+    const parsed = parsePath(filePath, item.libraryRoots);
 
     // Numbering: server-reported data wins (walker contract: IndexNumber
     // → episodeNumber, ParentIndexNumber → seasonNumber); the filename is
     // the fallback. A null track number can't form an upsert key, so the
     // item is reported — never guessed.
     const walkerTrack = typeof details.episodeNumber === 'number' ? details.episodeNumber : null;
-    const discNumber = typeof details.seasonNumber === 'number' ? details.seasonNumber : 1;
+    const discNumber =
+      typeof details.seasonNumber === 'number' ? details.seasonNumber : (parsed.discNumber ?? 1);
     const trackNumber = walkerTrack ?? parsed.trackNumber;
     if (trackNumber === null) {
       unparsed.push({ itemId: item.id, reason: 'no_track_number' });

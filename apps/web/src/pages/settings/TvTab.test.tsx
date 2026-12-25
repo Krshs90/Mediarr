@@ -98,7 +98,12 @@ describe('TvTab', () => {
     expect(
       screen.getByText('No missing episodes to preview right now.'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('switch', { checked: false })).toBeInTheDocument();
+    expect(
+      screen.getByRole('switch', {
+        name: 'Use filename as series attribution fallback',
+        checked: false,
+      }),
+    ).toBeInTheDocument();
   });
 
   it('shows the admin gating for non-admins', async () => {
