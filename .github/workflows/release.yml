@@ -338,9 +338,9 @@ jobs:
           REPO_LC: ${{ needs.context.outputs.repo_lc }}
           SUFFIX: ${{ needs.context.outputs.suffix }}
         run: |
-          # $GITHUB_* env vars, not ${{ }} expressions: GitHub substitutes
-          # expressions before the shell runs, and a branch name may contain
-          # $(...) — that would execute here (issue #326).
+          # $GITHUB_* env vars, not GitHub expression syntax: expressions
+          # are substituted before the shell runs, and a branch name may
+          # contain $(...) — that would execute here (issue #326).
           echo "Dry run complete: signed + attested ghcr.io/$REPO_LC-server:$SUFFIX and ghcr.io/$REPO_LC-web:$SUFFIX (no latest, no GitHub Release)."
           echo "Verify like a third party would (see RELEASE.md):"
           echo "cosign verify ghcr.io/$REPO_LC-server:$SUFFIX --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/$GITHUB_REF_NAME$'"
