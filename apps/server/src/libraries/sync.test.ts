@@ -305,6 +305,50 @@ describe('syncServer (Plex)', () => {
     expect(cursors?.get('10')?.changeKey).toBeNull();
   });
 
+  it('keeps every item when a populated library is suddenly listed empty (#277)', async () => {
+    let itemsXml = PAGE_10_11;
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      { pattern: '/library/sections', spec: () => ({ xml: SECTIONS_MOVIES_ONLY }) },
+      { pattern: '/library/sections/1/all', spec: () => ({ xml: itemsXml }) },
+    ]);
+    const deps = plexDeps(store, fn);
+    await syncServer('server-1', deps, logger);
+    const movies = findLibrary(store, '1');
+    const syncedAt = movies.lastSyncAt;
+
+    // The drive behind the section is not mounted: the section is still
+    // there, its listing is a valid but empty page.
+    itemsXml = '<MediaContainer totalSize="0"></MediaContainer>';
+    const result = await syncServer('server-1', deps, logger);
+
+    expect(result).toMatchObject({ synced: 0, errors: 1 });
+    expect(store.deleteItems).not.toHaveBeenCalled();
+    expect([...(store.items.get(movies.id)?.keys() ?? [])].sort()).toEqual(['10', '11']);
+    expect(movies).toMatchObject({ syncState: 'error', lastError: 'empty_listing', itemCount: 2 });
+    expect(movies.lastSyncAt).toBe(syncedAt);
+
+    // The drive is back, one movie really is gone: normal pruning resumes.
+    itemsXml = PAGE_10V2_12_13;
+    await syncServer('server-1', deps, logger);
+    expect(store.deleteItems).toHaveBeenCalledWith(movies.id, ['11']);
+    expect(movies).toMatchObject({ syncState: 'idle', lastError: null, itemCount: 3 });
+  });
+
+  it('syncs a library that never had items without an error', async () => {
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      { pattern: '/library/sections', spec: () => ({ xml: SECTIONS_MOVIES_ONLY }) },
+      {
+        pattern: '/library/sections/1/all',
+        spec: () => ({ xml: '<MediaContainer totalSize="0"></MediaContainer>' }),
+      },
+    ]);
+    const result = await syncServer('server-1', plexDeps(store, fn), logger);
+    expect(result).toMatchObject({ synced: 1, errors: 0 });
+    expect(findLibrary(store, '1')).toMatchObject({ syncState: 'idle', lastError: null, itemCount: 0 });
+  });
+
   it('an unchanged re-sync writes no item rows at all', async () => {
     const { store } = createFakeLibraryStore();
     const { fn } = fakeFetch([

@@ -12,7 +12,10 @@ import type { LibraryRow, LibraryStore } from './store.js';
  * Incremental library sync (issue #63). Every pass is a full walk of the
  * library; only rows whose server-side state changed (or that are new) get
  * written, and rows whose externalId vanished from the walk get pruned —
- * which is only safe because the walk is full.
+ * which is only safe because the walk is full. The one exception: a library
+ * that had items and is suddenly listed empty is treated as a failed walk
+ * (`empty_listing`, #277), because an unmounted drive looks exactly like that
+ * and pruning would mark everything in it missing and re-download it.
  *
  * Change detection has two signals (issue #97):
  * - a server mtime (DateModified on Jellyfin 10.x, updatedAt on Plex) —
@@ -146,6 +149,9 @@ async function syncLibraryRow(
       if (isItemChanged(item, cursors.get(item.externalId))) {
         changed.set(item.externalId, item);
       }
+    }
+    if (discoveredIds.size === 0 && cursors.size > 0) {
+      throw new LibraryFetchError('empty_listing');
     }
     const removed = [...cursors.keys()].filter((externalId) => !discoveredIds.has(externalId));
 
