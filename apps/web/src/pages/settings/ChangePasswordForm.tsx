@@ -89,9 +89,13 @@ export function ChangePasswordForm() {
           />
         </div>
       </div>
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
       {saved && (
-        <p className="text-sm text-emerald-400">
+        <p role="status" className="text-sm text-emerald-400">
           Password changed — other devices have been signed out.
         </p>
       )}
