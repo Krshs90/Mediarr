@@ -1,4 +1,9 @@
-import { parseMusicQuality, parseMusicTrackPath } from './filename.js';
+import {
+  indexLooseTrackNumbers,
+  musicFolderKey,
+  parseMusicQuality,
+  parseMusicTrackPath,
+} from './filename.js';
 import type { MusicAlbumRow, MusicArtistRow, MusicImportStore } from './store.js';
 
 /**
@@ -198,6 +203,10 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   const containers = await store.listMusicContainerItems();
   const artistContainers = containers.filter((c) => c.contentType === 'musicartist');
   const albumContainers = containers.filter((c) => c.contentType === 'musicalbum');
+  // Tells "10 Airbag" from "99 Problems" by the other files of the folder.
+  const looseNumbers = indexLooseTrackNumbers(
+    items.flatMap((item) => asString(item.details?.filePath) ?? []),
+  );
 
   let artistsCreated = 0;
   let artistsMatched = 0;
@@ -239,7 +248,10 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
       unparsed.push({ itemId: item.id, reason: 'no_file' });
       continue;
     }
-    const parsed = parseMusicTrackPath(filePath);
+    // No releaseFolder: in a library the parent folder is the artist.
+    const parsed = parseMusicTrackPath(filePath, {
+      folderNumbers: looseNumbers.get(musicFolderKey(filePath)),
+    });
 
     // Numbering: server-reported data wins (walker contract: IndexNumber
     // → episodeNumber, ParentIndexNumber → seasonNumber); the filename is

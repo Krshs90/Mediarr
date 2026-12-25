@@ -316,6 +316,26 @@ describe('walkJellyfinItems', () => {
     });
   });
 
+  it('captures IndexNumberEnd for multi-episode items', async () => {
+    const episode = {
+      Id: 'e12',
+      Name: 'Pilot / Cat',
+      Type: 'Episode',
+      ParentIndexNumber: 1,
+      IndexNumber: 1,
+      IndexNumberEnd: 2,
+      Path: '/data/tv/Breaking Bad S01E01-E02.mkv',
+      SeriesName: 'Breaking Bad',
+    };
+    const { fn } = fakeFetch([{ body: { Items: [episode], TotalRecordCount: 1 } }]);
+    const [item] = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-2', fn);
+    expect(item?.details).toMatchObject({
+      seasonNumber: 1,
+      episodeNumber: 1,
+      episodeNumberEnd: 2,
+    });
+  });
+
   it('stops on an empty page even when the server overstates the total', async () => {
     const { fn, calls } = fakeFetch([{ body: { Items: [], TotalRecordCount: 999 } }]);
     const items = await walkJellyfinItems('http://jf.local:8096', 'api-key', 'folder-1', fn);
