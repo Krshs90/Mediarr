@@ -154,6 +154,19 @@ describe('walkPlexItems', () => {
     });
   });
 
+  it('decodes numeric character references in titles and file paths', async () => {
+    const escaped =
+      '<Video ratingKey="12" title="Schindler&#39;s List" type="movie">' +
+      '<Media id="9"><Part file="/data/movies/Schindler&#39;s List &amp; More (1993).mkv" /></Media>' +
+      '</Video>';
+    const { fn } = fakeFetch([{ xml: itemsPage(1, [escaped]) }]);
+    const [item] = await walkPlexItems('http://plex.local:32400', '1', 'movie', 'plex-token', fn);
+    expect(item?.title).toBe("Schindler's List");
+    expect(item?.details).toMatchObject({
+      filePath: "/data/movies/Schindler's List & More (1993).mkv",
+    });
+  });
+
   it('pages through a section with container pagination', async () => {
     const { fn, calls } = fakeFetch([
       { xml: itemsPage(3, [VIDEO_SHAWSHANK, VIDEO_FIGHT_CLUB]) },

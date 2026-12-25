@@ -80,6 +80,10 @@ const xmlParser = new XMLParser({
   // explicitly via asNumeric.
   parseAttributeValue: false,
   parseTagValue: true,
+  // Plex escapes apostrophes and other characters as numeric references
+  // ("Schindler&#39;s List"), which the parser only decodes with this on.
+  // Undecoded, they would end up in titles and file paths.
+  htmlEntities: true,
 });
 
 interface PlexNode {
