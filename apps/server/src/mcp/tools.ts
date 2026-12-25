@@ -25,17 +25,18 @@ import {
   BOOK_BOOK_DETAIL_DTO,
   BOOK_LIBRARY_DETAIL_DTO,
   BOOK_METADATA_SEARCH_HIT,
-  INDEXER_SEARCH_RESPONSE,
   LIBRARY_SEARCH_RESPONSE,
+  MCP_CALENDAR_RESPONSE,
+  MCP_MISSING_RESPONSE,
+  MCP_RELEASE_SEARCH_RESPONSE,
   MOVIE_LIBRARY_DETAIL_DTO,
   MOVIE_METADATA_SEARCH_HIT,
   MUSIC_ALBUM_DETAIL_DTO,
   MUSIC_LIBRARY_DETAIL_DTO,
   MUSIC_METADATA_SEARCH_HIT,
-  TV_CALENDAR_RESPONSE_DTO,
   TV_METADATA_SEARCH_HIT,
-  TV_MISSING_RESPONSE_DTO,
   TV_SERIES_DETAIL_DTO,
+  type IndexerRelease,
 } from '@mediarr/shared';
 import {
   parseCalendarWindow,
@@ -176,6 +177,13 @@ const METADATA_QUERY_SCHEMA = z.string().trim().min(1).max(100);
 const RELEASE_QUERY_SCHEMA = z.string().trim().min(1).max(200);
 const RELEASE_LIMIT_SCHEMA = z.coerce.number().int().positive().max(100);
 
+// A tool answer lands in the agent's context whole, so every episode list is
+// paged: a library with a large backlog has thousands of missing episodes.
+const EPISODE_PAGE_SHAPE = {
+  limit: z.coerce.number().int().positive().max(500).optional(),
+  offset: z.coerce.number().int().nonnegative().optional(),
+};
+
 const SEARCH_LIBRARY_INPUT = z.object({
   query: RELEASE_QUERY_SCHEMA,
   module: MODULE_SCHEMA.optional(),
@@ -188,7 +196,9 @@ const GET_ITEM_INPUT = z.object({
 const GET_CALENDAR_INPUT = z.object({
   start: z.string().optional(),
   end: z.string().optional(),
+  ...EPISODE_PAGE_SHAPE,
 });
+const GET_MISSING_INPUT = z.object(EPISODE_PAGE_SHAPE);
 const SEARCH_METADATA_INPUT = z.object({
   module: MODULE_SCHEMA,
   query: METADATA_QUERY_SCHEMA,
@@ -201,9 +211,34 @@ const SEARCH_RELEASES_INPUT = z.object({
 
 /** Default search_library cap per entity type; the REST grids paginate none. */
 const SEARCH_LIMIT_DEFAULT = 25;
+/** Default get_calendar / get_missing page size. */
+const EPISODE_LIMIT_DEFAULT = 100;
+/** Default search_releases cap over the merged fan-out. */
+const RELEASE_LIMIT_DEFAULT = 50;
 const MS_PER_DAY = 86_400_000;
 /** A missing calendar end defaults to 30 days past the start — Sonarr-like. */
 const CALENDAR_DEFAULT_WINDOW_DAYS = 30;
+
+/** One page of a full list, with the facts an agent needs to ask for the rest. */
+function page<T>(
+  items: readonly T[],
+  input: { limit?: number; offset?: number },
+): { items: T[]; total: number; truncated: boolean } {
+  const offset = input.offset ?? 0;
+  const end = offset + (input.limit ?? EPISODE_LIMIT_DEFAULT);
+  return { items: items.slice(offset, end), total: items.length, truncated: items.length > end };
+}
+
+/**
+ * Best availability first: seeded torrents by seeder count, then releases
+ * without a swarm (usenet, feeds that report none), then dead torrents. The
+ * fan-out merges in indexer order, so capping it unsorted would show the
+ * first indexer's releases and drop everyone else's.
+ */
+function byAvailability(a: IndexerRelease, b: IndexerRelease): number {
+  const score = (release: IndexerRelease): number => release.seeders ?? 0.5;
+  return score(b) - score(a);
+}
 
 export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
   const definitions: McpToolDefinition[] = [
@@ -212,16 +247,17 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
       description:
         'Text search across the tracked libraries — TV series, movies, music artists and albums, ' +
         'book authors and books. Each hit carries the library id that get_item consumes; pass module ' +
-        'to narrow to one media type. Every entity type contributes at most limit hits (default 25).',
+        'to narrow to one media type. Every entity type contributes at most limit hits (default 25), ' +
+        'best title matches first; truncated is true when more matched.',
       inputSchema: SEARCH_LIBRARY_INPUT.shape,
       run: async (args) => {
         const input = SEARCH_LIBRARY_INPUT.parse(args);
-        const results = await deps.librarySearch.search({
+        const response = await deps.librarySearch.search({
           query: input.query,
           module: input.module,
           limit: input.limit ?? SEARCH_LIMIT_DEFAULT,
         });
-        return toolResult(LIBRARY_SEARCH_RESPONSE.parse({ results }));
+        return toolResult(LIBRARY_SEARCH_RESPONSE.parse(response));
       },
     },
     {
@@ -291,8 +327,10 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
       name: 'get_calendar',
       description:
         'TV episodes airing inside a date window over the tracked library. Bounds accept YYYY-MM-DD ' +
-        'or full ISO-8601 timestamps; a missing start defaults to today and a missing end to 30 days ' +
-        'after the start (or after today when the start is missing too). Windows are capped at 366 days.',
+        'or full ISO-8601 timestamps and are read as UTC. A missing start defaults to yesterday in UTC, ' +
+        'so the current day is covered in every timezone; a missing end defaults to 30 days after the ' +
+        'start (or after today when the start is missing too). Windows are capped at 366 days. Answers ' +
+        'at most limit episodes (default 100) by air date; when truncated is true, pass offset for more.',
       inputSchema: GET_CALENDAR_INPUT.shape,
       run: async (args) => {
         const input = GET_CALENDAR_INPUT.parse(args);
@@ -303,9 +341,12 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
         const base = startProvided ? new Date(input.start?.trim() ?? '') : new Date();
         const baseTime = Number.isNaN(base.getTime()) ? Date.now() : base.getTime();
         const parsed = parseCalendarWindow({
+          // Air dates are stored as midnight UTC of the calendar day. In the
+          // evening west of UTC the UTC date is already tomorrow, so
+          // starting at it would leave out tonight's episodes.
           start: startProvided
             ? input.start?.trim()
-            : new Date().toISOString().slice(0, 10),
+            : new Date(baseTime - MS_PER_DAY).toISOString().slice(0, 10),
           end: endProvided
             ? input.end?.trim()
             : new Date(baseTime + CALENDAR_DEFAULT_WINDOW_DAYS * MS_PER_DAY)
@@ -316,11 +357,14 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
           return toolError(parsed.error);
         }
         const episodes = await deps.tvCalendarStore.listEpisodesInWindow(parsed.start, parsed.end);
+        const { items, total, truncated } = page(episodes, input);
         return toolResult(
-          TV_CALENDAR_RESPONSE_DTO.parse({
+          MCP_CALENDAR_RESPONSE.parse({
             start: parsed.startEcho,
             end: parsed.endEcho,
-            episodes: episodes.map(toCalendarEpisodeDto),
+            episodes: items.map(toCalendarEpisodeDto),
+            total,
+            truncated,
           }),
         );
       },
@@ -328,11 +372,21 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
     {
       name: 'get_missing',
       description:
-        'The tracked TV episodes that are monitored, past their air date, and still missing a file.',
-      // No input: the view takes no parameters.
-      run: async () => {
+        'The tracked TV episodes that are monitored, past their air date, and still missing a file, ' +
+        'oldest first. Answers at most limit episodes (default 100); total counts them all, and when ' +
+        'truncated is true, pass offset for more.',
+      inputSchema: GET_MISSING_INPUT.shape,
+      run: async (args) => {
+        const input = GET_MISSING_INPUT.parse(args);
         const episodes = await deps.tvCalendarStore.listMissingEpisodes(new Date());
-        return toolResult(TV_MISSING_RESPONSE_DTO.parse({ episodes: episodes.map(toCalendarEpisodeDto) }));
+        const { items, total, truncated } = page(episodes, input);
+        return toolResult(
+          MCP_MISSING_RESPONSE.parse({
+            episodes: items.map(toCalendarEpisodeDto),
+            total,
+            truncated,
+          }),
+        );
       },
     },
     {
@@ -374,8 +428,9 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
       name: 'search_releases',
       description:
         'Search the configured indexers for releases of a media module — the same fan-out the ' +
-        'module release-search routes use. Answers indexer_search_unavailable when the server has ' +
-        'no indexer search wired.',
+        'module release-search routes use. Answers at most limit releases (default 50), best seeded ' +
+        'first; total counts them all. Download links are left out because they can carry indexer ' +
+        'credentials. Answers indexer_search_unavailable when the server has no indexer search wired.',
       inputSchema: SEARCH_RELEASES_INPUT.shape,
       run: async (args) => {
         const input = SEARCH_RELEASES_INPUT.parse(args);
@@ -386,9 +441,19 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
         const response = await indexerSearch.search({
           query: input.query,
           mediaType: input.module,
-          limit: input.limit,
         });
-        return toolResult(INDEXER_SEARCH_RESPONSE.parse(response));
+        const { items, total, truncated } = page([...response.results].sort(byAvailability), {
+          limit: input.limit ?? RELEASE_LIMIT_DEFAULT,
+        });
+        // The parse is what drops downloadUrl and guid (see MCP_RELEASE).
+        return toolResult(
+          MCP_RELEASE_SEARCH_RESPONSE.parse({
+            results: items,
+            errors: response.errors,
+            total,
+            truncated,
+          }),
+        );
       },
     },
   ];

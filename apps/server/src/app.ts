@@ -3,14 +3,10 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { API_PREFIX } from '@mediarr/shared';
 import { JOB_NAMES, type JobName } from '@mediarr/queue';
-import {
-  createTmdbClient,
-  createTvCalendarStore,
-  createTvSeriesStore,
-} from '@mediarr/module-tv';
-import { createMovieLibraryStore, createTmdbMovieClient } from '@mediarr/module-movies';
-import { createMusicBrainzClient, createMusicLibraryStore } from '@mediarr/module-music';
-import { createBooksLibraryStore, createOpenLibraryClient } from '@mediarr/module-books';
+import { createTvCalendarStore, createTvSeriesStore } from '@mediarr/module-tv';
+import { createMovieLibraryStore } from '@mediarr/module-movies';
+import { createMusicLibraryStore } from '@mediarr/module-music';
+import { createBooksLibraryStore } from '@mediarr/module-books';
 import type { Logger } from './lib/logger.js';
 import { authRoutes } from './auth/routes.js';
 import { requireAdmin, requireAuth } from './auth/middleware.js';
@@ -130,6 +126,19 @@ export interface AppDeps {
   logger: Logger;
   registry: ModuleRegistry;
   moduleCtx: ModuleContext;
+  /**
+   * The metadata clients the MCP tools search with. Each client throttles
+   * and caches per instance, so these must be the process's existing
+   * instances — a second one would double the request rate the anonymous
+   * providers allow.
+   */
+  metadataProviders: Pick<
+    McpToolDeps,
+    | 'tvMetadataProvider'
+    | 'movieMetadataProvider'
+    | 'musicMetadataProvider'
+    | 'booksMetadataProvider'
+  >;
   startedAt: number;
   /** The worker's import lock: the manual retry (#281) must not overlap the sweep. */
   importLock: ImportLock;
@@ -241,11 +250,10 @@ export function createApp(deps: AppDeps): Express {
   // bodies, which the SDK transport consumes through its documented
   // pre-parsed-body path, so no raw-body middleware is needed on this
   // mount. The read tools (slice C) consume the deps bundle below: module
-  // stores over the db, metadata providers from config — the same posture
-  // the module routers take, TMDB gated on the API key, the anonymous
-  // providers always built — and the indexer fan-out the module context
-  // already carries. Built once; the endpoint's per-request servers
-  // register the same stateless tools against them.
+  // stores over the db, the process's shared metadata clients, and the
+  // indexer fan-out the module context already carries. Built once; the
+  // endpoint's per-request servers register the same stateless tools
+  // against them.
   const mcpToolDeps: McpToolDeps = {
     librarySearch: createDbLibrarySearch(deps.db),
     tvSeriesStore: createTvSeriesStore(deps.db),
@@ -253,14 +261,7 @@ export function createApp(deps: AppDeps): Express {
     movieLibraryStore: createMovieLibraryStore(deps.db),
     musicLibraryStore: createMusicLibraryStore(deps.db),
     booksLibraryStore: createBooksLibraryStore(deps.db),
-    tvMetadataProvider: deps.config.tmdbApiKey
-      ? createTmdbClient({ apiKey: deps.config.tmdbApiKey })
-      : null,
-    movieMetadataProvider: deps.config.tmdbApiKey
-      ? createTmdbMovieClient({ apiKey: deps.config.tmdbApiKey })
-      : null,
-    musicMetadataProvider: createMusicBrainzClient(),
-    booksMetadataProvider: createOpenLibraryClient(),
+    ...deps.metadataProviders,
     indexerSearch: deps.moduleCtx.indexerSearch,
     logger: deps.logger,
   };

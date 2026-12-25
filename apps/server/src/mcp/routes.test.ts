@@ -64,7 +64,7 @@ function fakeSessionStore(): SessionStore {
  */
 function stubToolDeps(): McpToolDeps {
   return {
-    librarySearch: { search: async () => [] },
+    librarySearch: { search: async () => ({ results: [], truncated: false }) },
     tvSeriesStore: { getSeriesDetail: async () => null },
     tvCalendarStore: {
       listEpisodesInWindow: async () => [],
@@ -202,7 +202,7 @@ describe('MCP endpoint (issue #216)', () => {
 
     // The bearer path reaches real tool execution end to end.
     const missing = await client.callTool({ name: 'get_missing', arguments: {} });
-    expect(jsonText(missing)).toEqual({ episodes: [] });
+    expect(jsonText(missing)).toEqual({ episodes: [], total: 0, truncated: false });
 
     await client.close();
   });
@@ -225,7 +225,7 @@ describe('MCP endpoint (issue #216)', () => {
     await client.connect(transport);
 
     const missing = await client.callTool({ name: 'get_missing', arguments: {} });
-    expect(jsonText(missing)).toEqual({ episodes: [] });
+    expect(jsonText(missing)).toEqual({ episodes: [], total: 0, truncated: false });
 
     await client.close();
   });

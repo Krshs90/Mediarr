@@ -233,7 +233,7 @@ const indexerRelease = {
  * behaviour tests override exactly what they assert on. */
 function stubDeps(overrides: Partial<McpToolDeps> = {}): McpToolDeps {
   return {
-    librarySearch: { search: async () => [] },
+    librarySearch: { search: async () => ({ results: [], truncated: false }) },
     tvSeriesStore: { getSeriesDetail: async () => null },
     tvCalendarStore: {
       listEpisodesInWindow: async () => [],
@@ -304,22 +304,22 @@ describe('MCP read tools (issue #217)', () => {
       }
     });
 
-    it('exposes the input shapes, minus the zero-argument get_missing', () => {
+    it('exposes the input shapes', () => {
       const tools = createMcpTools(stubDeps());
       const shapeOf = (name: string): string[] =>
         Object.keys(tools.find((t) => t.name === name)?.inputSchema ?? {});
       expect(shapeOf('search_library')).toEqual(['query', 'module', 'limit']);
       expect(shapeOf('get_item')).toEqual(['module', 'id']);
-      expect(shapeOf('get_calendar')).toEqual(['start', 'end']);
+      expect(shapeOf('get_calendar')).toEqual(['start', 'end', 'limit', 'offset']);
+      expect(shapeOf('get_missing')).toEqual(['limit', 'offset']);
       expect(shapeOf('search_metadata')).toEqual(['module', 'query']);
       expect(shapeOf('search_releases')).toEqual(['query', 'module', 'limit']);
-      expect(tools.find((t) => t.name === 'get_missing')?.inputSchema).toBeUndefined();
     });
   });
 
   describe('search_library', () => {
     it('passes the query, module filter and limit to the library search', async () => {
-      const search = vi.fn(async () => [libraryHit]);
+      const search = vi.fn(async () => ({ results: [libraryHit], truncated: true }));
       const deps = stubDeps({ librarySearch: { search } });
 
       const result = await tool(deps, 'search_library').run({
@@ -330,11 +330,11 @@ describe('MCP read tools (issue #217)', () => {
 
       expect(search).toHaveBeenCalledWith({ query: 'severance', module: 'tv', limit: 5 });
       expect(result.isError).toBeUndefined();
-      expect(payload(result)).toEqual({ results: [libraryHit] });
+      expect(payload(result)).toEqual({ results: [libraryHit], truncated: true });
     });
 
     it('defaults the per-entity-type limit to 25', async () => {
-      const search = vi.fn(async () => []);
+      const search = vi.fn(async () => ({ results: [], truncated: false }));
       const deps = stubDeps({ librarySearch: { search } });
 
       await tool(deps, 'search_library').run({ query: 'severance' });
@@ -460,7 +460,7 @@ describe('MCP read tools (issue #217)', () => {
   });
 
   describe('get_calendar', () => {
-    it('defaults a bare call to today through 30 days out', async () => {
+    it('defaults a bare call to yesterday through 30 days out', async () => {
       const listEpisodesInWindow = vi.fn(async () => []);
       const deps = stubDeps({
         tvCalendarStore: { listEpisodesInWindow, listMissingEpisodes: async () => [] },
@@ -468,13 +468,51 @@ describe('MCP read tools (issue #217)', () => {
 
       await tool(deps, 'get_calendar').run({});
 
-      const startMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+      const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
       // The default end is a date-only bound 30 days out, expanded to the
       // end of that UTC day by parseCalendarWindow.
       expect(listEpisodesInWindow).toHaveBeenCalledWith(
-        new Date(startMs),
-        new Date(startMs + 30 * 86_400_000 + 86_399_999),
+        new Date(todayMs - 86_400_000),
+        new Date(todayMs + 30 * 86_400_000 + 86_399_999),
       );
+    });
+
+    it('covers tonight by default when the UTC date is already tomorrow', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-26T01:00:00.000Z') });
+      try {
+        const listEpisodesInWindow = vi.fn(async () => []);
+        const deps = stubDeps({
+          tvCalendarStore: { listEpisodesInWindow, listMissingEpisodes: async () => [] },
+        });
+
+        // 20:00 on 25 December in New York.
+        await tool(deps, 'get_calendar').run({});
+
+        expect(listEpisodesInWindow).toHaveBeenCalledWith(
+          new Date('2026-12-25T00:00:00.000Z'),
+          new Date('2027-01-25T23:59:59.999Z'),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('pages a crowded window', async () => {
+      const rows = [1, 2, 3].map((n) => calendarEpisode({ episodeNumber: String(n) }));
+      const deps = stubDeps({
+        tvCalendarStore: {
+          listEpisodesInWindow: async () => rows,
+          listMissingEpisodes: async () => [],
+        },
+      });
+
+      const result = await tool(deps, 'get_calendar').run({ limit: 1, offset: 1 });
+
+      expect(payload(result)).toMatchObject({
+        episodes: [{ episodeNumber: '2' }],
+        total: 3,
+        truncated: true,
+      });
     });
 
     it('maps an explicit window through the shared calendar DTO', async () => {
@@ -510,6 +548,8 @@ describe('MCP read tools (issue #217)', () => {
             quality: null,
           },
         ],
+        total: 1,
+        truncated: false,
       });
     });
 
@@ -558,7 +598,34 @@ describe('MCP read tools (issue #217)', () => {
             quality: null,
           },
         ],
+        total: 1,
+        truncated: false,
       });
+    });
+
+    it('caps a large backlog at 100 episodes and pages through the rest', async () => {
+      const rows = Array.from({ length: 120 }, (_, index) =>
+        calendarEpisode({ episodeNumber: String(index + 1) }),
+      );
+      const deps = stubDeps({
+        tvCalendarStore: {
+          listEpisodesInWindow: async () => [],
+          listMissingEpisodes: async () => rows,
+        },
+      });
+      const numbers = (result: CallToolResult): string[] =>
+        (payload(result) as { episodes: { episodeNumber: string }[] }).episodes.map(
+          (episode) => episode.episodeNumber,
+        );
+
+      const first = await tool(deps, 'get_missing').run({});
+      expect(payload(first)).toMatchObject({ total: 120, truncated: true });
+      expect(numbers(first)).toHaveLength(100);
+
+      const rest = await tool(deps, 'get_missing').run({ offset: 100 });
+      expect(payload(rest)).toMatchObject({ total: 120, truncated: false });
+      expect(numbers(rest)).toHaveLength(20);
+      expect(numbers(rest)[0]).toBe('101');
     });
   });
 
@@ -681,18 +748,89 @@ describe('MCP read tools (issue #217)', () => {
     it('delegates to the indexer fan-out with the module as mediaType', async () => {
       const search = vi.fn(async () => ({
         results: [indexerRelease],
-        errors: [],
+        errors: [{ indexerId: 'idx-1', code: 'timeout' }],
       }));
       const deps = stubDeps({ indexerSearch: { search } });
 
       const result = await tool(deps, 'search_releases').run({
         query: 'severance',
         module: 'tv',
-        limit: 10,
       });
 
-      expect(search).toHaveBeenCalledWith({ query: 'severance', mediaType: 'tv', limit: 10 });
-      expect(payload(result)).toEqual({ results: [indexerRelease], errors: [] });
+      expect(search).toHaveBeenCalledWith({ query: 'severance', mediaType: 'tv' });
+      expect(payload(result)).toEqual({
+        results: [
+          {
+            title: 'Severance S01E04 1080p',
+            size: 1_234_567,
+            seeders: 4,
+            leechers: 0,
+            category: 5040,
+          },
+        ],
+        errors: [{ indexerId: 'idx-1', code: 'timeout' }],
+        total: 1,
+        truncated: false,
+      });
+    });
+
+    it('never shows credentials carried by download links or guids', async () => {
+      const deps = stubDeps({
+        indexerSearch: {
+          search: async () => ({
+            results: [
+              {
+                ...indexerRelease,
+                downloadUrl: 'https://indexer.example/api?t=get&id=1&apikey=fixture-secret',
+                guid: 'https://indexer.example/dl/1?passkey=fixture-secret',
+              },
+            ],
+            errors: [],
+          }),
+        },
+      });
+
+      const result = await tool(deps, 'search_releases').run({ query: 'x', module: 'tv' });
+
+      expect(result.isError).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('fixture-secret');
+    });
+
+    it('caps across all indexers, best seeded first and dead torrents last', async () => {
+      const release = (title: string, seeders: number | null) => ({
+        ...indexerRelease,
+        title,
+        seeders,
+      });
+      const deps = stubDeps({
+        indexerSearch: {
+          search: async () => ({
+            results: [
+              release('dead', 0),
+              release('weak', 1),
+              release('usenet', null),
+              release('strong', 90),
+            ],
+            errors: [],
+          }),
+        },
+      });
+      const titles = async (args: Record<string, unknown>) => {
+        const result = payload(
+          await tool(deps, 'search_releases').run({ query: 'x', module: 'tv', ...args }),
+        ) as { results: { title: string }[]; total: number; truncated: boolean };
+        return { ...result, results: result.results.map((entry) => entry.title) };
+      };
+
+      expect(await titles({})).toMatchObject({
+        results: ['strong', 'weak', 'usenet', 'dead'],
+        truncated: false,
+      });
+      expect(await titles({ limit: 2 })).toMatchObject({
+        results: ['strong', 'weak'],
+        total: 4,
+        truncated: true,
+      });
     });
 
     it('answers indexer_search_unavailable when no fan-out is wired', async () => {

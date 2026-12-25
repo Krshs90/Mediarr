@@ -1790,12 +1790,47 @@ export type LibrarySearchHit = z.infer<typeof LIBRARY_SEARCH_HIT>;
 
 /**
  * Library search outcome: hits grouped by module and entity type, each
- * group ordered by title. The MCP search_library tool's output shape.
+ * group ordered exact title match first, then prefix matches, then the
+ * rest by title. `truncated` is true when any group had more matches than
+ * the limit. The MCP search_library tool's output shape.
  */
 export const LIBRARY_SEARCH_RESPONSE = z.object({
   results: z.array(LIBRARY_SEARCH_HIT),
+  truncated: z.boolean(),
 });
 export type LibrarySearchResponse = z.infer<typeof LIBRARY_SEARCH_RESPONSE>;
+
+/**
+ * The size facts every capped MCP list carries (issue #217): how many items
+ * exist in total, and whether this answer leaves any of them out.
+ */
+const MCP_PAGE_FIELDS = {
+  total: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+};
+
+/** The MCP get_calendar output: one page of the REST calendar response. */
+export const MCP_CALENDAR_RESPONSE = TV_CALENDAR_RESPONSE_DTO.extend(MCP_PAGE_FIELDS);
+export type McpCalendarResponse = z.infer<typeof MCP_CALENDAR_RESPONSE>;
+
+/** The MCP get_missing output: one page of the REST missing response. */
+export const MCP_MISSING_RESPONSE = TV_MISSING_RESPONSE_DTO.extend(MCP_PAGE_FIELDS);
+export type McpMissingResponse = z.infer<typeof MCP_MISSING_RESPONSE>;
+
+/**
+ * A release as the MCP search_releases tool shows it. Private indexers and
+ * proxies sign download links — and guids, which are often links too — with
+ * the account's API key or passkey, and tool output ends up with a model
+ * provider, so neither field leaves the server here.
+ */
+export const MCP_RELEASE = INDEXER_RELEASE.omit({ downloadUrl: true, guid: true });
+export type McpRelease = z.infer<typeof MCP_RELEASE>;
+
+export const MCP_RELEASE_SEARCH_RESPONSE = INDEXER_SEARCH_RESPONSE.extend({
+  results: z.array(MCP_RELEASE),
+  ...MCP_PAGE_FIELDS,
+});
+export type McpReleaseSearchResponse = z.infer<typeof MCP_RELEASE_SEARCH_RESPONSE>;
 
 /**
  * A tracked music artist (M6, issue #40). Artists anchor the Lidarr-parity
