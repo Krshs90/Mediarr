@@ -100,6 +100,31 @@ function fakeStore(state: Partial<FakeState> = {}): TvRefreshStore & { state: Fa
         providerCreated: row.providerCreated,
       });
     }),
+    purgeStaleProviderEpisodes: vi.fn(
+      async (seriesId: string, keepBySeason: ReadonlyMap<number, ReadonlySet<string>>) => {
+        const seasonNumbers = new Map(
+          full.seasons
+            .filter((s) => s.seriesId === seriesId)
+            .map((s) => [s.id, s.seasonNumber]),
+        );
+        const stale = new Set(
+          full.episodes
+            .filter((ep) => {
+              const seasonNumber = seasonNumbers.get(ep.seasonId);
+              return (
+                seasonNumber !== undefined &&
+                ep.providerCreated === true &&
+                ep.mediaItemId === null &&
+                ep.filePath === null &&
+                keepBySeason.get(seasonNumber)?.has(ep.episodeNumber) !== true
+              );
+            })
+            .map((ep) => ep.id),
+        );
+        full.episodes = full.episodes.filter((ep) => !stale.has(ep.id));
+        return stale.size;
+      },
+    ),
     updateSeriesMetadata: vi.fn(async (id: string, values: TvSeriesMetadataValues) => {
       full.seriesUpdates.push({ id, values });
     }),
@@ -196,6 +221,7 @@ describe('runTvMetadataRefresh', () => {
       episodesCreated: 2,
       episodesUpdated: 0,
       episodesSkipped: 0,
+      episodesPurged: 0,
     });
     expect(store.state.episodes).toEqual([
       {
@@ -252,6 +278,125 @@ describe('runTvMetadataRefresh', () => {
     expect(summary.episodesUpdated).toBe(0);
     expect(summary.episodesCreated).toBe(0);
     expect(store.state.updates).toEqual([]);
+    expect(store.state.episodes).toHaveLength(1);
+  });
+
+  it('purges file-less provider-created episodes absent from the current match (#359)', async () => {
+    const store = fakeStore();
+    const seriesId = trackedSeries(store.state, 'series-1', 200);
+    store.state.seasons.push(
+      { id: 'season-1', seriesId, seasonNumber: 1 },
+      { id: 'season-2', seriesId, seasonNumber: 2 },
+    );
+    store.state.episodes.push(
+      // Kept: still present in the new match.
+      {
+        id: 'ep-keep-match',
+        seasonId: 'season-1',
+        episodeNumber: '1',
+        title: 'Old Match Ep 1',
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: null,
+        filePath: null,
+        providerCreated: true,
+      },
+      // Purged: absent from season 1 of the new match, no file.
+      {
+        id: 'ep-stale-s1',
+        seasonId: 'season-1',
+        episodeNumber: '9',
+        title: 'Old Match Extra',
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: null,
+        filePath: null,
+        providerCreated: true,
+      },
+      // Purged: season 2 does not exist in the new match, no file.
+      {
+        id: 'ep-stale-s2',
+        seasonId: 'season-2',
+        episodeNumber: '1',
+        title: 'Old Match S2E1',
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: null,
+        filePath: null,
+        providerCreated: true,
+      },
+      // Kept: provider-created row that gained a file.
+      {
+        id: 'ep-keep-file',
+        seasonId: 'season-2',
+        episodeNumber: '2',
+        title: 'Linked Ep',
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: 'mi-2',
+        filePath: '/tv/show/s02e02.mkv',
+        providerCreated: true,
+      },
+      // Kept: user/import-tracked row (not providerCreated).
+      {
+        id: 'ep-keep-local',
+        seasonId: 'season-2',
+        episodeNumber: '3',
+        title: 'Local Ep',
+        airDate: null,
+        stillUrl: null,
+        mediaItemId: null,
+        filePath: null,
+        providerCreated: false,
+      },
+    );
+    const provider = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(
+        metadataSeries({ tmdbId: 200, seasons: [{ seasonNumber: 1, episodeCount: 1 }] }),
+      ),
+      getSeasonEpisodes: vi.fn().mockResolvedValue([
+        metadataEpisode({ seasonNumber: 1, episodeNumber: 1, title: 'New Match Ep 1' }),
+      ]),
+    });
+
+    const summary = await runTvMetadataRefresh(store, provider);
+
+    expect(summary.episodesPurged).toBe(2);
+    expect(store.state.episodes.map((ep) => ep.id).sort()).toEqual([
+      'ep-keep-file',
+      'ep-keep-local',
+      'ep-keep-match',
+    ]);
+  });
+
+  it('does not purge when a season fetch fails or returns no seasons (#359)', async () => {
+    const store = fakeStore();
+    const seriesId = trackedSeries(store.state, 'series-1', 200);
+    store.state.seasons.push({ id: 'season-1', seriesId, seasonNumber: 1 });
+    store.state.episodes.push({
+      id: 'ep-1',
+      seasonId: 'season-1',
+      episodeNumber: '1',
+      title: 'Keep',
+      airDate: null,
+      stillUrl: null,
+      mediaItemId: null,
+      filePath: null,
+      providerCreated: true,
+    });
+
+    const failing = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(metadataSeries({ tmdbId: 200 })),
+      getSeasonEpisodes: vi.fn().mockRejectedValue(new TvMetadataError('upstream')),
+    });
+    await runTvMetadataRefresh(store, failing);
+    expect(store.purgeStaleProviderEpisodes).not.toHaveBeenCalled();
+
+    const empty = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(metadataSeries({ tmdbId: 200, seasons: [] })),
+    });
+    await runTvMetadataRefresh(store, empty);
+    expect(store.purgeStaleProviderEpisodes).not.toHaveBeenCalled();
     expect(store.state.episodes).toHaveLength(1);
   });
 
@@ -412,6 +557,7 @@ describe('runTvMetadataRefresh', () => {
       episodesCreated: 0,
       episodesUpdated: 0,
       episodesSkipped: 0,
+      episodesPurged: 0,
     });
     expect(provider.searchSeries).not.toHaveBeenCalled();
     expect(provider.getSeries).not.toHaveBeenCalled();

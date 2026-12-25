@@ -13,6 +13,7 @@ function fakeStore(): TvRefreshStore {
     listEpisodes: vi.fn().mockResolvedValue([]),
     updateEpisodeMetadata: vi.fn().mockResolvedValue(undefined),
     insertEpisode: vi.fn().mockResolvedValue(undefined),
+    purgeStaleProviderEpisodes: vi.fn().mockResolvedValue(0),
     updateSeriesMetadata: vi.fn().mockResolvedValue(undefined),
   };
 }

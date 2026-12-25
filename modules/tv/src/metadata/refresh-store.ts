@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -83,6 +83,16 @@ export interface TvRefreshStore {
   ): Promise<void>;
   /** Creates a tracked episode the provider knows about but no file matches yet. */
   insertEpisode(row: TvEpisodeMetadataWrite): Promise<void>;
+  /**
+   * Removes file-less provider-created episodes belonging to a previous match
+   * (#359) once every season of the current match has been fetched. Mirrors
+   * replaceSeriesTmdbId (#131/#278): file-linked and non-provider rows are
+   * never deleted.
+   */
+  purgeStaleProviderEpisodes(
+    seriesId: string,
+    keepBySeason: ReadonlyMap<number, ReadonlySet<string>>,
+  ): Promise<number>;
   /**
    * Backfills the series-level metadata columns (issue #123) for a matched
    * series. Write-through, never destructive: only keys present in `values`
@@ -185,6 +195,38 @@ export function createTvRefreshStore(db: MediarrDb): TvRefreshStore {
         stillUrl: row.stillUrl,
         providerCreated: row.providerCreated,
       });
+    },
+
+    async purgeStaleProviderEpisodes(seriesId, keepBySeason) {
+      const rows = await db
+        .select({
+          id: schema.tvEpisodes.id,
+          seasonNumber: schema.tvSeasons.seasonNumber,
+          episodeNumber: schema.tvEpisodes.episodeNumber,
+          mediaItemId: schema.tvEpisodes.mediaItemId,
+          filePath: schema.tvEpisodes.filePath,
+        })
+        .from(schema.tvEpisodes)
+        .innerJoin(schema.tvSeasons, eq(schema.tvEpisodes.seasonId, schema.tvSeasons.id))
+        .where(
+          and(
+            eq(schema.tvSeasons.seriesId, seriesId),
+            eq(schema.tvEpisodes.providerCreated, true),
+          ),
+        );
+      const staleIds = rows
+        .filter(
+          (row) =>
+            row.mediaItemId === null &&
+            row.filePath === null &&
+            keepBySeason.get(row.seasonNumber)?.has(row.episodeNumber) !== true,
+        )
+        .map((row) => row.id);
+      if (staleIds.length === 0) {
+        return 0;
+      }
+      await db.delete(schema.tvEpisodes).where(inArray(schema.tvEpisodes.id, staleIds));
+      return staleIds.length;
     },
 
     async updateSeriesMetadata(id, values) {

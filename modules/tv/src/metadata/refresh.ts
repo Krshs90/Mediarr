@@ -54,6 +54,8 @@ export interface TvMetadataRefreshSummary {
   episodesUpdated: number;
   /** Provider episodes whose local row is a range that covers them. */
   episodesSkipped: number;
+  /** File-less provider-created episodes purged because the current match omits them (#359). */
+  episodesPurged: number;
 }
 
 /**
@@ -120,6 +122,7 @@ export async function runTvMetadataRefresh(
     episodesCreated: 0,
     episodesUpdated: 0,
     episodesSkipped: 0,
+    episodesPurged: 0,
   };
 
   // Phase 1 (issue #107): resolve title-only monitored series first, so an
@@ -169,6 +172,7 @@ export async function runTvMetadataRefresh(
         await store.updateSeriesMetadata(tracked.id, seriesValues);
         summary.seriesMetadataUpdated += 1;
       }
+      const keepBySeason = new Map<number, Set<string>>();
       for (const seasonRef of meta.seasons) {
         let season = await store.findSeason(tracked.id, seasonRef.seasonNumber);
         if (season === null) {
@@ -176,6 +180,8 @@ export async function runTvMetadataRefresh(
           summary.seasonsCreated += 1;
         }
         const episodes = await provider.getSeasonEpisodes(tracked.tmdbId, seasonRef.seasonNumber);
+        const keepNumbers = new Set<string>();
+        keepBySeason.set(seasonRef.seasonNumber, keepNumbers);
         const local = await store.listEpisodes(season.id);
         const localByNumber = new Map(local.map((row) => [row.episodeNumber, row]));
         // Array, not a live iterator: coveredByRange runs per episode and a
@@ -184,6 +190,7 @@ export async function runTvMetadataRefresh(
 
         for (const episode of episodes) {
           const episodeNumber = String(episode.episodeNumber);
+          keepNumbers.add(episodeNumber);
           const airDate = toAirDate(episode.airDate);
           const existing = localByNumber.get(episodeNumber);
           if (existing !== undefined) {
@@ -213,6 +220,12 @@ export async function runTvMetadataRefresh(
           });
           summary.episodesCreated += 1;
         }
+      }
+      // Every season fetched cleanly: drop file-less provider-created rows
+      // from a previous match that are absent from the current one (#359).
+      // Guard on meta.seasons.length > 0 so an empty response never wipes rows.
+      if (meta.seasons.length > 0) {
+        summary.episodesPurged += await store.purgeStaleProviderEpisodes(tracked.id, keepBySeason);
       }
       summary.seriesRefreshed += 1;
     } catch (error) {
