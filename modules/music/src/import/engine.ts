@@ -78,6 +78,8 @@ export interface MusicImportSummary {
   tracksWritten: number;
   /** Written tracks whose file extension graded a quality (issue #41). */
   tracksGraded: number;
+  /** Stale track rows a move/renumber left behind and removed (#293). */
+  staleTracksRemoved: number;
   /** Created album rows whose year came from the path (server had none). */
   albumsYearFromPath: number;
   /** Static reason codes only — item ids, never paths or filenames. */
@@ -205,6 +207,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
   let albumsMbidBackfilled = 0;
   let tracksWritten = 0;
   let tracksGraded = 0;
+  let staleTracksRemoved = 0;
   let albumsYearFromPath = 0;
   let attributed = 0;
   const unparsed: MusicImportSummary['unparsed'] = [];
@@ -424,6 +427,16 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     if (quality !== null) {
       tracksGraded += 1;
     }
+    // #293: a moved or renumbered track upserts under its new tuple; the
+    // item's row at the old tuple (if any) no longer matches and goes —
+    // one file owns one row. Tuple-keyed upserts make swaps and re-adds
+    // converge on their own; this removes only the leftovers.
+    staleTracksRemoved += await store.deleteStaleTracksForItem(
+      item.id,
+      album.id,
+      discNumber,
+      trackNumber,
+    );
     attributed += 1;
   }
 
@@ -439,6 +452,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     albumsMbidBackfilled,
     tracksWritten,
     tracksGraded,
+    staleTracksRemoved,
     albumsYearFromPath,
     unparsed,
     parseSuccessRate:

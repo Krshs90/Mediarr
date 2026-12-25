@@ -1,4 +1,4 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { BookFileQuality } from '@mediarr/shared';
 
@@ -65,6 +65,28 @@ export interface BooksImportStore {
   /** Insert-or-refresh the edition linked to one media item; re-imports
    *  update the same row instead of duplicating. */
   upsertEdition(write: BookEditionWrite): Promise<void>;
+  /**
+   * The edition currently linked to one media item, with its book (#293):
+   * the engine reads this BEFORE upserting, so a re-link that moves an
+   * edition from one book to another is visible — the old book may end up
+   * empty and gets pruned after the run.
+   */
+  findEditionByMediaItem(mediaItemId: string): Promise<{ id: string; bookId: string } | null>;
+  /** How many editions a book still carries (#293) — the prune gate. */
+  countEditionsForBook(bookId: string): Promise<number>;
+  /**
+   * Deletes a book row (#293); its editions go with it via the FK cascade
+   * — the engine only calls this for books a re-link just emptied.
+   */
+  deleteBook(id: string): Promise<boolean>;
+  /**
+   * Deletes dead edition shells (#293): rows with neither a media-item
+   * link nor an OpenLibrary editionKey. Import is the only writer of
+   * edition rows and always writes a link, so an unlinked, keyless row is
+   * the corpse of a past sync — keeping it duplicates the book's editions
+   * when the item comes back under a new id.
+   */
+  deleteDeadEditionShells(): Promise<number>;
 }
 
 export function createBooksImportStore(db: MediarrDb): BooksImportStore {
@@ -215,6 +237,47 @@ export function createBooksImportStore(db: MediarrDb): BooksImportStore {
         // existing rows, like music's #41).
         quality: write.quality,
       });
+    },
+
+    async findEditionByMediaItem(mediaItemId) {
+      const [row] = await db
+        .select({ id: schema.bookEditions.id, bookId: schema.bookEditions.bookId })
+        .from(schema.bookEditions)
+        .where(eq(schema.bookEditions.mediaItemId, mediaItemId))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async countEditionsForBook(bookId) {
+      const rows = await db
+        .select({ id: schema.bookEditions.id })
+        .from(schema.bookEditions)
+        .where(eq(schema.bookEditions.bookId, bookId));
+      return rows.length;
+    },
+
+    async deleteBook(id) {
+      const deleted = await db
+        .delete(schema.bookBooks)
+        .where(eq(schema.bookBooks.id, id))
+        .returning({ id: schema.bookBooks.id });
+      return deleted.length > 0;
+    },
+
+    async deleteDeadEditionShells() {
+      // #293: unlinked AND keyless — import always writes a link, and an
+      // OpenLibrary-tracked edition always carries its key. Both null means
+      // the row is the corpse of a past sync, never a tracked edition.
+      const deleted = await db
+        .delete(schema.bookEditions)
+        .where(
+          and(
+            isNull(schema.bookEditions.mediaItemId),
+            isNull(schema.bookEditions.editionKey),
+          ),
+        )
+        .returning({ id: schema.bookEditions.id });
+      return deleted.length;
     },
   };
 }

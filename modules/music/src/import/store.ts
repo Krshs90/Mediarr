@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MusicFileQuality } from '@mediarr/shared';
 
@@ -104,6 +104,18 @@ export interface MusicImportStore {
   /** Insert-or-update by (albumId, discNumber, trackNumber); re-imports
    *  refresh the file link instead of duplicating rows. */
   upsertTrack(write: MusicTrackWrite): Promise<void>;
+  /**
+   * Deletes the stale track rows of one media item (#293): rows linked to
+   * the item whose (album, disc, track) tuple no longer matches the item's
+   * current attribution. A moved or renumbered track upserts under its new
+   * tuple and would leave its old row behind — one file owns one row.
+   */
+  deleteStaleTracksForItem(
+    mediaItemId: string,
+    albumId: string,
+    discNumber: number,
+    trackNumber: number,
+  ): Promise<number>;
 }
 
 export function createMusicImportStore(db: MediarrDb): MusicImportStore {
@@ -317,6 +329,25 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
             filePath: write.filePath,
           },
         });
+    },
+
+    async deleteStaleTracksForItem(mediaItemId, albumId, discNumber, trackNumber) {
+      const deleted = await db
+        .delete(schema.musicTracks)
+        .where(
+          and(
+            eq(schema.musicTracks.mediaItemId, mediaItemId),
+            or(
+              ne(schema.musicTracks.albumId, albumId),
+              ne(schema.musicTracks.discNumber, discNumber),
+              // track_number is nullable — = / <> would silently skip the
+              // nulls instead of treating them as mismatches.
+              sql`${schema.musicTracks.trackNumber} IS DISTINCT FROM ${trackNumber}`,
+            ),
+          ),
+        )
+        .returning({ id: schema.musicTracks.id });
+      return deleted.length;
     },
   };
 }
