@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import type { HealthResponse } from '@mediarr/shared';
+import { ApiError, api } from '../lib/api';
 
 // The milestone each registered module shipped in; games joins with M15.
 const MODULE_MILESTONES: Record<string, string> = {
@@ -34,6 +35,20 @@ export default function Home() {
     (mod) => !visibility.data?.hidden.includes(mod.id),
   );
 
+  const degradedHealth =
+    health.error instanceof ApiError &&
+    typeof health.error.body === 'object' &&
+    health.error.body !== null &&
+    'checks' in health.error.body
+      ? (health.error.body as HealthResponse)
+      : undefined;
+  const healthData = health.data ?? degradedHealth;
+  const downServices = healthData
+    ? (['database', 'redis'] as const)
+        .filter((key) => healthData.checks[key] === 'down')
+        .map((key) => (key === 'database' ? 'Database' : 'Redis'))
+    : [];
+
   return (
     <div className="space-y-8">
       <header>
@@ -44,23 +59,27 @@ export default function Home() {
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">System health</h2>
-          {health.data && (
+          {healthData && (
             <span className="text-xs text-zinc-500">
-              v{health.data.version} · uptime {health.data.uptimeSeconds}s
+              v{healthData.version} · uptime {healthData.uptimeSeconds}s
             </span>
           )}
         </div>
         <div className="flex flex-wrap gap-2">
           <StatusPill
             label="API"
-            state={health.isLoading ? 'unknown' : health.data?.status === 'ok' ? 'up' : 'down'}
+            state={health.isLoading ? 'unknown' : healthData ? 'up' : 'down'}
           />
-          <StatusPill label="Database" state={health.data?.checks.database ?? 'unknown'} />
-          <StatusPill label="Redis" state={health.data?.checks.redis ?? 'unknown'} />
+          <StatusPill label="Database" state={healthData?.checks.database ?? 'unknown'} />
+          <StatusPill label="Redis" state={healthData?.checks.redis ?? 'unknown'} />
         </div>
-        {health.isError && (
+        {downServices.length > 0 ? (
+          <p className="mt-3 text-sm text-red-400">
+            {downServices.join(' and ')} {downServices.length === 1 ? 'is' : 'are'} down.
+          </p>
+        ) : health.isError ? (
           <p className="mt-3 text-sm text-red-400">Could not reach the API.</p>
-        )}
+        ) : null}
       </section>
 
       <section>

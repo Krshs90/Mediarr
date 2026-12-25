@@ -3,7 +3,7 @@
 // and its settings tab. Hiding is presentational (direct URLs, module APIs
 // and background jobs keep working) and the setting is global — stored
 // server-side and applied to every user, per the issue's decision.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ModuleVisibilityRequest } from '@mediarr/shared';
 import { api } from '../../lib/api';
@@ -25,6 +25,8 @@ export function ModuleVisibilityManager() {
   });
 
   const hidden = visibility.data?.hidden ?? [];
+  const latestHiddenRef = useRef<string[] | null>(null);
+  const currentHidden = latestHiddenRef.current ?? hidden;
   // The registry says which modules exist; any web-only stubs (none since
   // #213 removed the games stub) join the list so the setting can hide
   // them too — an id the registry already knows never appears twice.
@@ -34,18 +36,25 @@ export function ModuleVisibilityManager() {
 
   function handleToggle(moduleId: string) {
     setError(null);
-    const next = hidden.includes(moduleId)
-      ? hidden.filter((id) => id !== moduleId)
-      : [...hidden, moduleId];
+    const base = latestHiddenRef.current ?? hidden;
+    const next = base.includes(moduleId)
+      ? base.filter((id) => id !== moduleId)
+      : [...base, moduleId];
+    latestHiddenRef.current = next;
     saveMutation.mutate(
       { hidden: next },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
+          latestHiddenRef.current = saved.hidden;
+          queryClient.setQueryData(['module-visibility'], saved);
           // The nav, the dashboard cards and the settings tabs all read
           // this key — one invalidation refreshes every surface.
           queryClient.invalidateQueries({ queryKey: ['module-visibility'] });
         },
-        onError: (err) => setError(moduleVisibilityErrorText(err)),
+        onError: (err) => {
+          latestHiddenRef.current = null;
+          setError(moduleVisibilityErrorText(err));
+        },
       },
     );
   }
@@ -71,7 +80,7 @@ export function ModuleVisibilityManager() {
       {loading && <p className="text-sm text-zinc-500">Loading modules…</p>}
       <ul className="max-w-md space-y-2">
         {rows.map((row) => {
-          const visible = !hidden.includes(row.id);
+          const visible = !currentHidden.includes(row.id);
           return (
             <li key={row.id} className="flex items-center justify-between gap-3">
               <span className="text-sm font-medium text-zinc-200">{row.name}</span>
