@@ -51,6 +51,12 @@ describe('parseEpisodePath — parsed patterns', () => {
     ['[Group] Show (S03E07) [1080p].mkv', 3, [7]],
     // Extensionless release names containing dots must not be truncated (#286).
     ['Mr. Robot S01E05 1080p WEB-DL x264-GRP', 1, [5]],
+    // The codec behind an audio format is not 1x02 shorthand.
+    ['Show.S01E05.1080p.WEB-DL.DD5.1x264-GRP', 1, [5]],
+    ['Show.S01E05.1080p.WEB-DL.AAC2.0x265-GRP.mkv', 1, [5]],
+    ['Show.1x05.1080p.WEB-DL.DD5.1x264-GRP', 1, [5]],
+    // On its own it still is: long-running shows do reach episode 264.
+    ['Show 1x264.mkv', 1, [264]],
   ];
   it.each(cases)('parses %s', (path, seasonNumber, episodes) => {
     expect(parseEpisodePath(path)).toEqual({ kind: 'parsed', seasonNumber, episodes });

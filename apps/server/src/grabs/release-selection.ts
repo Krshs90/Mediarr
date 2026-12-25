@@ -12,32 +12,81 @@ import type { GrabVerdict } from './store.js';
  * releaseCarriesNames instead of exact title comparison.
  */
 
+/** Everything a title may use as an apostrophe, once NFKD has folded it. */
+const APOSTROPHES = /['’‘`ʼ]/g;
+
+/**
+ * Marks to drop: accents on Latin, Greek and Cyrillic letters, which
+ * releases often leave out, and marks on no letter at all (the emoji
+ * selector in "I ❤️ …"). Elsewhere a mark makes a different letter — パ is
+ * not ハ, दि is not द — so those stay.
+ */
+const OPTIONAL_MARKS =
+  /(^|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]|[^\p{L}\p{M}])\p{M}+/gu;
+
 /**
  * Title comparison for release matching: accent-, case-, and
  * punctuation-insensitive while preserving Unicode letters/digits so
- * non-Latin titles never collapse to empty strings.
+ * non-Latin titles never collapse to empty strings. Releases disagree on
+ * what an apostrophe and an "&" become, so the caller picks; titleForms
+ * lists the combinations.
  */
-export function normalizeTitle(value: string): string {
+export function normalizeTitle(value: string, apostrophe = '', ampersand = ' and '): string {
   return value
+    .replace(/[™℠®©]/g, ' ') // NFKD would spell ™ out as "tm"
+    .replace(/´/g, "'") // NFKD would split it into a space and an accent
     .normalize('NFKD')
-    .replace(/\p{M}+/gu, '')
+    .replace(OPTIONAL_MARKS, '$1')
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/['’‘`]/g, '')
-    .replace(/&/g, ' and ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(APOSTROPHES, apostrophe)
+    .replace(/&/g, ampersand)
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
 }
 
 /**
- * A parsed release title matches the tracked entity's title when both
- * normalize to the same non-empty string; a release the parser couldn't
+ * The ways a title may be written in a release name: an apostrophe dropped
+ * or turned into a separator ("Greys", "Grey.s"), an "&" spelled out or
+ * dropped ("Law.and.Order", "Law.Order"). Forms that reduce to nothing are
+ * left out, so they never match.
+ */
+function titleForms(value: string): Set<string> {
+  const forms = new Set<string>();
+  for (const apostrophe of ['', ' ']) {
+    for (const ampersand of [' and ', ' ']) {
+      forms.add(normalizeTitle(value, apostrophe, ampersand));
+    }
+  }
+  forms.delete('');
+  return forms;
+}
+
+/**
+ * A release's forms, plus each one's Latin part when it names the title in
+ * two scripts ("鬼灭之刃.Demon.Slayer"). The part needs a Latin letter: a
+ * number left over from a non-Latin title ("鬼滅の刃 24") names nothing.
+ */
+function releaseForms(value: string): Set<string> {
+  const forms = titleForms(value);
+  for (const form of [...forms]) {
+    const latin = form.replace(/[^\p{Script=Latin}\p{N}]+/gu, ' ').trim();
+    if (/\p{Script=Latin}/u.test(latin)) {
+      forms.add(latin);
+    }
+  }
+  return forms;
+}
+
+/**
+ * A parsed release title matches the tracked entity's title when one of
+ * its forms equals one of the title's; a release the parser couldn't
  * title (or one that reduces to empty) never matches.
  */
 export function titlesMatch(candidate: string | null, trackedTitle: string): boolean {
   if (candidate === null) return false;
-  const left = normalizeTitle(candidate);
-  const right = normalizeTitle(trackedTitle);
-  return left !== '' && left === right;
+  const tracked = titleForms(trackedTitle);
+  return [...releaseForms(candidate)].some((form) => tracked.has(form));
 }
 
 /**
@@ -52,11 +101,12 @@ export function titlesMatch(candidate: string | null, trackedTitle: string): boo
  * one entity (or neither) never matches.
  */
 export function releaseCarriesNames(releaseTitle: string, names: string[]): boolean {
-  const haystack = ` ${normalizeTitle(releaseTitle)} `;
-  return names.every((name) => {
-    const needle = normalizeTitle(name);
-    return needle !== '' && haystack.includes(` ${needle} `);
-  });
+  const haystacks = [...releaseForms(releaseTitle)].map((form) => ` ${form} `);
+  return names.every((name) =>
+    [...titleForms(name)].some((needle) =>
+      haystacks.some((haystack) => haystack.includes(` ${needle} `)),
+    ),
+  );
 }
 
 /**

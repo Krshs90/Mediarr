@@ -39,6 +39,10 @@ function baseName(path: string): string {
   return segments[segments.length - 1] ?? '';
 }
 
+/**
+ * Only these are cut off as an extension: a release name has none, and its
+ * last dot may sit anywhere ("Mr. Robot S01E05 …", #286).
+ */
 const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   'mkv', 'mp4', 'avi', 'm4v', 'mov', 'wmv', 'flv', 'webm',
   'ogv', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'vob', 'iso',
@@ -215,6 +219,9 @@ function stripQualityTokens(text: string): string {
  * tokens removed, separators folded. Original case is preserved so
  * exact-title matching works against tracked rows.
  *
+ * Without a year to cut at, the name is cut at its resolution instead, so
+ * the codec and group behind it don't end up in the title (#286).
+ *
  * The year token is cut only when it is not at position 0 — a title that
  * IS a year ("2012") keeps the whole name, mirroring parseMovieYear's
  * documented behavior. Returns null when nothing survives cleanup — the
@@ -232,7 +239,12 @@ export function parseMovieTitle(path: string): string | null {
   // the title ("Blade.Runner.2049.2017") stays in it. A match at position 0
   // is the title itself and is never cut.
   const yearMatch = findReleaseYear(raw);
-  const head = yearMatch !== null && yearMatch.index > 0 ? raw.slice(0, yearMatch.index) : raw;
+  // Separators fold one to one, so the index holds for the raw name too.
+  const cut =
+    yearMatch !== null && yearMatch.index > 0
+      ? yearMatch.index
+      : (RESOLUTION_PATTERN.exec(raw.replaceAll(/[._+-]/g, ' '))?.index ?? 0);
+  const head = cut > 0 ? raw.slice(0, cut) : raw;
 
   // Scene separators become spaces (that's how tracked titles are
   // written); hyphens are title characters and survive ("Spider-Man").

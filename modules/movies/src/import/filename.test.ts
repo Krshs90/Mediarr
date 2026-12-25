@@ -115,6 +115,13 @@ describe('parseMovieTitle (#32 download import)', () => {
 
   it('strips quality tokens when there is no year', () => {
     expect(parseMovieTitle('Movie.Name.1080p.WEB-DL.mkv')).toBe('Movie Name');
+    expect(parseMovieTitle('2012.1080p.BluRay.x264-GRP')).toBe('2012');
+  });
+
+  it('cuts a year-less name at the resolution (#286)', () => {
+    expect(parseMovieTitle('Dune.1080p.BluRay.x264-GRP')).toBe('Dune');
+    expect(parseMovieTitle('Dune.WEB-DL.2160p.EVO')).toBe('Dune');
+    expect(parseMovieTitle('Dune_1080p_BluRay_x264-GRP.mkv')).toBe('Dune');
   });
 
   it('keeps interior hyphens and strips pixel counts', () => {
