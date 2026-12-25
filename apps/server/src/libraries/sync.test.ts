@@ -178,15 +178,17 @@ const SECTIONS_TWO_MOVIES = `<?xml version="1.0" encoding="UTF-8"?>
   <Directory key="2" title="More Movies" type="movie"/>
 </MediaContainer>`;
 
+// Real Plex lists movie-section items as <Video> elements when the walker
+// requests them with the documented type=1 filter (issue #275).
 const PAGE_10_11 = `<MediaContainer totalSize="2">` +
-  `<Metadata ratingKey="10" title="Movie A" type="movie" year="2020" updatedAt="1733040000"/>` +
-  `<Metadata ratingKey="11" title="Movie B" type="movie" updatedAt="1733126400"/>` +
+  `<Video ratingKey="10" title="Movie A" type="movie" year="2020" updatedAt="1733040000"/>` +
+  `<Video ratingKey="11" title="Movie B" type="movie" updatedAt="1733126400"/>` +
   `</MediaContainer>`;
 
 const PAGE_10V2_12_13 = `<MediaContainer totalSize="3">` +
-  `<Metadata ratingKey="10" title="Movie A v2" type="movie" updatedAt="1733212800"/>` +
-  `<Metadata ratingKey="12" title="Movie C" type="movie" updatedAt="1733040000"/>` +
-  `<Metadata ratingKey="13" title="Bare" type="movie"/>` +
+  `<Video ratingKey="10" title="Movie A v2" type="movie" updatedAt="1733212800"/>` +
+  `<Video ratingKey="12" title="Movie C" type="movie" updatedAt="1733040000"/>` +
+  `<Video ratingKey="13" title="Bare" type="movie"/>` +
   `</MediaContainer>`;
 
 function plexDeps(store: LibraryStore, fetchImpl: HttpFetch, servers: MediaServerRow[] = [plexServerRow()]) {
@@ -301,6 +303,50 @@ describe('syncServer (Plex)', () => {
     expect(cursors?.get('13')?.updatedAt).toBeNull();
     // Plex never fingerprints — the change key stays null (issue #97).
     expect(cursors?.get('10')?.changeKey).toBeNull();
+  });
+
+  it('keeps every item when a populated library is suddenly listed empty (#277)', async () => {
+    let itemsXml = PAGE_10_11;
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      { pattern: '/library/sections', spec: () => ({ xml: SECTIONS_MOVIES_ONLY }) },
+      { pattern: '/library/sections/1/all', spec: () => ({ xml: itemsXml }) },
+    ]);
+    const deps = plexDeps(store, fn);
+    await syncServer('server-1', deps, logger);
+    const movies = findLibrary(store, '1');
+    const syncedAt = movies.lastSyncAt;
+
+    // The drive behind the section is not mounted: the section is still
+    // there, its listing is a valid but empty page.
+    itemsXml = '<MediaContainer totalSize="0"></MediaContainer>';
+    const result = await syncServer('server-1', deps, logger);
+
+    expect(result).toMatchObject({ synced: 0, errors: 1 });
+    expect(store.deleteItems).not.toHaveBeenCalled();
+    expect([...(store.items.get(movies.id)?.keys() ?? [])].sort()).toEqual(['10', '11']);
+    expect(movies).toMatchObject({ syncState: 'error', lastError: 'empty_listing', itemCount: 2 });
+    expect(movies.lastSyncAt).toBe(syncedAt);
+
+    // The drive is back, one movie really is gone: normal pruning resumes.
+    itemsXml = PAGE_10V2_12_13;
+    await syncServer('server-1', deps, logger);
+    expect(store.deleteItems).toHaveBeenCalledWith(movies.id, ['11']);
+    expect(movies).toMatchObject({ syncState: 'idle', lastError: null, itemCount: 3 });
+  });
+
+  it('syncs a library that never had items without an error', async () => {
+    const { store } = createFakeLibraryStore();
+    const { fn } = fakeFetch([
+      { pattern: '/library/sections', spec: () => ({ xml: SECTIONS_MOVIES_ONLY }) },
+      {
+        pattern: '/library/sections/1/all',
+        spec: () => ({ xml: '<MediaContainer totalSize="0"></MediaContainer>' }),
+      },
+    ]);
+    const result = await syncServer('server-1', plexDeps(store, fn), logger);
+    expect(result).toMatchObject({ synced: 1, errors: 0 });
+    expect(findLibrary(store, '1')).toMatchObject({ syncState: 'idle', lastError: null, itemCount: 0 });
   });
 
   it('an unchanged re-sync writes no item rows at all', async () => {

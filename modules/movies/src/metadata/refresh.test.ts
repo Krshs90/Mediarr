@@ -175,6 +175,27 @@ describe('runMovieMetadataRefresh — write-through', () => {
     expect(summary.collectionsCreated).toBe(1);
     expect(summary.moviesCollectionLinked).toBe(1);
   });
+
+  it('repopulates a corrected movie: cleared year and collection return from the new id', async () => {
+    // #358: correcting a match nulls the old movie's year and collection;
+    // the next refresh must rebuild both from the new provider id.
+    const store = fakeStore({ movies: [movieRow({ year: null, collectionId: null })] });
+    const summary = await runMovieMetadataRefresh(store, fakeProvider(async () => meta()));
+
+    expect(store.state.updates).toEqual([
+      {
+        movieId: 'movie-1',
+        values: {
+          overview: 'A hacker discovers reality is a simulation.',
+          posterUrl: 'https://image.example/poster.jpg',
+          year: 1999,
+          collectionId: 'col-1',
+        },
+      },
+    ]);
+    expect(summary.collectionsCreated).toBe(1);
+    expect(summary.moviesCollectionLinked).toBe(1);
+  });
 });
 
 describe('runMovieMetadataRefresh — failure isolation', () => {

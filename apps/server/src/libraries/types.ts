@@ -76,7 +76,7 @@ export function asNumeric(value: unknown): number | null {
 
 /**
  * Walker failures carry static reason codes only (unauthorized, unreachable,
- * timeout, unexpected_status_<n>, malformed_payload) — never URLs, bodies or
+ * timeout, unexpected_status_<n>, malformed_payload, empty_listing) — never URLs, bodies or
  * credentials — so they can be stored in media_libraries.last_error safely.
  */
 export class LibraryFetchError extends Error {

@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
 
 permissions:
+  # Least privilege (issue #326): the build job runs npm ci and must not
+  # hold the deploy credentials; the deploy job grants them per-job below.
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -44,6 +44,12 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      # The deploy job only: it fetches the artifact through the Actions
+      # runtime (no repo scopes needed) and creates the Pages deployment
+      # with these two (issue #326).
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -17,6 +17,61 @@ const ITEM_PAGE_SIZE = 100;
 /** Runaway guard: ~200k items across pages before the walk gives up. */
 const MAX_PAGES = 2_000;
 
+/**
+ * The item levels each mapped section type is walked at, as the numeric
+ * codes /library/sections/:key/all documents (issue #275). An unfiltered
+ * section listing returns the section's top level only — movies as
+ * <Video>, shows and albums as <Directory>, tracks as <Track> — but the
+ * import engines consume leaves, and music additionally needs the
+ * artist/album container items its artwork links attach to. The documented
+ * type filter asks Plex for a level directly: 1 movies, 4 episodes — the
+ * codes seerr's production client uses — and for music sections 8 artists
+ * / 9 albums / 10 tracks (the Plex API docs' PUT examples).
+ */
+const PLEX_SECTION_ITEM_TYPES: Record<string, number[]> = {
+  movie: [1],
+  show: [4],
+  artist: [8, 9, 10],
+};
+
+/**
+ * The item-type vocabulary the module import stores filter media_items on
+ * ('movie', 'episode', 'audio', 'musicartist', 'musicalbum' — the names the
+ * Jellyfin walker's Type values already lower to). Plex reports an item's
+ * type as a name on the documented XML ("movie"); the numeric codes also
+ * appear on some surfaces, so both normalize to the module vocabulary
+ * (issue #275). A Map, not an object literal, so a crafted type value
+ * cannot reach Object.prototype (the mapping.ts convention).
+ */
+const PLEX_ITEM_CONTENT_TYPES = new Map<string, string>([
+  ['1', 'movie'],
+  ['movie', 'movie'],
+  ['2', 'show'],
+  ['show', 'show'],
+  ['4', 'episode'],
+  ['episode', 'episode'],
+  ['8', 'musicartist'],
+  ['artist', 'musicartist'],
+  ['9', 'musicalbum'],
+  ['album', 'musicalbum'],
+  ['10', 'audio'],
+  ['track', 'audio'],
+]);
+
+/**
+ * Item-type attribute → media_items vocabulary. Unknown values pass through
+ * lowercased (the sync engine maps them to no module and skips them); a
+ * missing type is 'unknown' for the same reason.
+ */
+function plexItemContentType(raw: unknown): string {
+  const value = asString(raw);
+  if (value === null) {
+    return 'unknown';
+  }
+  const lowered = value.toLowerCase();
+  return PLEX_ITEM_CONTENT_TYPES.get(lowered) ?? lowered;
+}
+
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
@@ -25,6 +80,10 @@ const xmlParser = new XMLParser({
   // explicitly via asNumeric.
   parseAttributeValue: false,
   parseTagValue: true,
+  // Plex escapes apostrophes and other characters as numeric references
+  // ("Schindler&#39;s List"), which the parser only decodes with this on.
+  // Undecoded, they would end up in titles and file paths.
+  htmlEntities: true,
 });
 
 interface PlexNode {
@@ -161,7 +220,9 @@ function mapPlexMetadata(raw: unknown): DiscoveredItem | null {
     externalId,
     title,
     sortTitle: asString(attrs['@_titleSort']),
-    contentType: (asString(attrs['@_type']) ?? 'unknown').toLowerCase(),
+    // Plex reports the type as a documented name or a numeric code; both
+    // normalize to the module vocabulary (issue #275).
+    contentType: plexItemContentType(attrs['@_type']),
     year: asNumeric(attrs['@_year']),
     // Plex guids are scheme-form already ("plex://movie/...", "imdb://tt...").
     guid: asString(attrs['@_guid']),
@@ -200,37 +261,60 @@ export async function fetchPlexLibraries(
 }
 
 /**
- * Pages through every item of a section via /library/sections/:key/all with
- * X-Plex-Container-Start/Size. Plex has no documented delta filter, so this
- * is always a full pass; the sync engine (issue #63) upserts only changed
- * rows against it.
+ * Pages through every item a section's module consumes via
+ * /library/sections/:key/all with X-Plex-Container-Start/Size and the
+ * documented type filter (issue #275). Plex has no documented delta filter,
+ * so this is always a full pass; the sync engine (issue #63) upserts only
+ * changed rows against it. Each requested type is walked as its own
+ * pagination loop: the stop condition compares that pass's received count
+ * against the pass's totalSize, and MAX_PAGES bounds every pass.
  */
 export async function walkPlexItems(
   baseUrl: string,
   sectionKey: string,
+  sectionContentType: string,
   token: string,
   fetchImpl: HttpFetch,
 ): Promise<DiscoveredItem[]> {
   const items: DiscoveredItem[] = [];
-  let start = 0;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const path =
-      `/library/sections/${encodeURIComponent(sectionKey)}/all` +
-      `?X-Plex-Container-Start=${start}&X-Plex-Container-Size=${ITEM_PAGE_SIZE}`;
-    const xml = await plexGetText(baseUrl, token, path, fetchImpl);
-    const container = parsePlexXml(xml);
-    const pageNodes = toList(container.Metadata);
-    for (const raw of pageNodes) {
-      const mapped = mapPlexMetadata(raw);
-      if (mapped) {
-        items.push(mapped);
+  // The sync engine only walks sections mapped to a module; an unmapped or
+  // unexpected section type still gets one unfiltered pass rather than a
+  // silent empty walk — issue #275 was exactly that silence.
+  const types: Array<number | undefined> =
+    PLEX_SECTION_ITEM_TYPES[sectionContentType] ?? [undefined];
+  for (const type of types) {
+    let start = 0;
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const query =
+        type === undefined
+          ? `?X-Plex-Container-Start=${start}&X-Plex-Container-Size=${ITEM_PAGE_SIZE}`
+          : `?type=${type}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${ITEM_PAGE_SIZE}`;
+      const path = `/library/sections/${encodeURIComponent(sectionKey)}/all${query}`;
+      const xml = await plexGetText(baseUrl, token, path, fetchImpl);
+      const container = parsePlexXml(xml);
+      // Real Plex answers item listings with <Video>, <Directory> and
+      // <Track> elements carrying their attributes directly (issue #275) —
+      // not the <Metadata> shape Jellyfin serves, which parsed as empty.
+      const pageNodes = [
+        ...toList(container.Video),
+        ...toList(container.Directory),
+        ...toList(container.Track),
+      ];
+      for (const raw of pageNodes) {
+        const mapped = mapPlexMetadata(raw);
+        if (mapped) {
+          items.push(mapped);
+        }
       }
+      const totalSize = asNumeric(container['@_totalSize']);
+      if (
+        pageNodes.length === 0 ||
+        (totalSize !== null && start + pageNodes.length >= totalSize)
+      ) {
+        break;
+      }
+      start += pageNodes.length;
     }
-    const totalSize = asNumeric(container['@_totalSize']);
-    if (pageNodes.length === 0 || (totalSize !== null && items.length >= totalSize)) {
-      break;
-    }
-    start += pageNodes.length;
   }
   return items;
 }
