@@ -42,7 +42,9 @@ export default function Home() {
     'checks' in health.error.body
       ? (health.error.body as HealthResponse)
       : undefined;
-  const healthData = health.data ?? degradedHealth;
+  // A failed refetch keeps the last good response in `data`, so once the
+  // check errors only the error's own payload describes the current state.
+  const healthData = health.isError ? degradedHealth : health.data;
   const downServices = healthData
     ? (['database', 'redis'] as const)
         .filter((key) => healthData.checks[key] === 'down')
