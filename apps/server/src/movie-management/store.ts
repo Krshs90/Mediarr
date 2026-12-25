@@ -30,9 +30,12 @@ export interface MovieAdminStore {
   /**
    * Conflict-checked provider-id write (#38). `previousTmdbId` guards the
    * write: a concurrent re-match between the service's read and this call
-   * declines it (`stale`) instead of being clobbered. Unlike the TV
-   * replacement (#131) there is no purge — movies are flat, so the write
-   * only touches tmdb_id.
+   * declines it (`stale`) instead of being clobbered. Re-matching to a
+   * DIFFERENT movie also nulls the old match's provider-managed year and
+   * collection (#358) — the refresh is year-backfill-only and collection-
+   * non-destructive, so neither self-corrects, and the next refresh
+   * repopulates them from the new id. A first-time adoption
+   * (previousTmdbId null) keeps the file-owned year (#144).
    */
   setTmdbId(
     id: string,
@@ -79,18 +82,27 @@ export function createMovieManagementStore(db: MediarrDb): MovieAdminStore {
           return { status: 'conflict' };
         }
 
-        // Guarded write: the previous-match guard makes a concurrent
-        // re-match decline the write. Only tmdb_id is touched — the
-        // provider-managed display columns (overview, poster, year,
-        // collection) follow the refresh contract: write-through on the
-        // next metadata refresh, year backfill-only (#144).
+        // A re-match onto a DIFFERENT movie must not carry the old match's
+        // provider-managed data onto the new one (#358). Year is
+        // backfill-only in the refresh and collection is non-destructive
+        // write-through, so neither self-corrects — null both here (the
+        // next refresh repopulates them from the new id). Overview and
+        // poster are write-through and harmless, so they stay. A first-time
+        // adoption (previousTmdbId null) keeps the file-owned year (#144);
+        // an unchanged id never reaches this write (the service no-ops it).
+        const reMatched = previousTmdbId !== null && previousTmdbId !== tmdbId;
         const guard =
           previousTmdbId === null
             ? isNull(schema.movies.tmdbId)
             : eq(schema.movies.tmdbId, previousTmdbId);
+        const values: { tmdbId: number; year?: null; collectionId?: null } = { tmdbId };
+        if (reMatched) {
+          values.year = null;
+          values.collectionId = null;
+        }
         const [updated] = await tx
           .update(schema.movies)
-          .set({ tmdbId })
+          .set(values)
           .where(and(eq(schema.movies.id, id), guard))
           .returning({ id: schema.movies.id });
         return updated === undefined ? { status: 'stale' } : { status: 'set' };
