@@ -405,4 +405,34 @@ describe('createOpenLibraryClient — caching + throttling', () => {
     await provider.getEdition('OL33891995M');
     expect(slept).toEqual([1_100]);
   });
+
+  it('spaces parallel requests by the minimum interval (#299)', async () => {
+    let currentTime = 0;
+    const slept: number[] = [];
+    const starts: number[] = [];
+    const provider = client({
+      fetchImpl: async () => {
+        starts.push(currentTime);
+        return {
+          status: 200,
+          json: async () => WORK_BODY,
+        } satisfies OpenLibraryFetchResponse;
+      },
+      now: () => currentTime,
+      sleep: async (ms) => {
+        slept.push(ms);
+        currentTime += ms;
+      },
+      minRequestIntervalMs: 1_100,
+    });
+
+    await Promise.all([
+      provider.getWork('OL1W'),
+      provider.getWork('OL2W'),
+      provider.getWork('OL3W'),
+    ]);
+
+    expect(slept).toEqual([1_100, 1_100]);
+    expect(starts).toEqual([0, 1_100, 2_200]);
+  });
 });

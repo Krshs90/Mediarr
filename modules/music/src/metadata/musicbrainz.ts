@@ -289,30 +289,44 @@ export function createMusicBrainzClient(
   const cache = new Map<string, CacheEntry>();
   // -Infinity so the first request is never throttled.
   let lastRequestAt = Number.NEGATIVE_INFINITY;
+  // Serialize slot reservations so parallel calls cannot read the same
+  // lastRequestAt and fire together (#299).
+  let throttleTail: Promise<void> = Promise.resolve();
 
   const baseHeaders: Record<string, string> = {
     accept: 'application/json',
     'user-agent': userAgent,
   };
 
+  async function waitForThrottleSlot(): Promise<void> {
+    const previous = throttleTail;
+    let release: (() => void) | undefined;
+    throttleTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      const waitMs = lastRequestAt + minIntervalMs - now();
+      if (waitMs > 0) {
+        await sleep(waitMs);
+      }
+      lastRequestAt = now();
+    } finally {
+      release?.();
+    }
+  }
+
   /** Single polite throttle for both hosts: MB's guidance, CASA tolerated. */
   async function throttledFetch(url: string): Promise<MusicBrainzFetchResponse> {
-    const timestamp = now();
-    const waitMs = lastRequestAt + minIntervalMs - timestamp;
-    if (waitMs > 0) {
-      await sleep(waitMs);
-    }
-    let response: MusicBrainzFetchResponse;
+    await waitForThrottleSlot();
     try {
-      response = await fetchImpl(url, {
+      return await fetchImpl(url, {
         headers: baseHeaders,
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new MusicMetadataError(classifyFetchError(error));
     }
-    lastRequestAt = now();
-    return response;
   }
 
   async function request<T>(url: string, schema: z.ZodType<T>): Promise<T> {

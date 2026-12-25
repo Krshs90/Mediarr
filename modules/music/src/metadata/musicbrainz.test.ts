@@ -507,4 +507,34 @@ describe('createMusicBrainzClient — caching + throttling', () => {
     await provider.searchArtists('b');
     expect(slept).toEqual([1_100]);
   });
+
+  it('spaces parallel requests by the minimum interval (#299)', async () => {
+    let time = 0;
+    const slept: number[] = [];
+    const starts: number[] = [];
+    const provider = client({
+      fetchImpl: async () => {
+        starts.push(time);
+        return {
+          status: 200,
+          json: async () => SEARCH_BODY,
+        } satisfies MusicBrainzFetchResponse;
+      },
+      now: () => time,
+      minRequestIntervalMs: 1_100,
+      sleep: async (ms) => {
+        slept.push(ms);
+        time += ms;
+      },
+    });
+
+    await Promise.all([
+      provider.searchArtists('a'),
+      provider.searchArtists('b'),
+      provider.searchArtists('c'),
+    ]);
+
+    expect(slept).toEqual([1_100, 1_100]);
+    expect(starts).toEqual([0, 1_100, 2_200]);
+  });
 });
