@@ -65,6 +65,7 @@ export function createBookWantedStore(db: MediarrDb): BookWantedStore {
         .innerJoin(authors, eq(books.authorId, authors.id))
         .where(
           and(
+            eq(authors.monitored, true),
             eq(books.monitored, true),
             // The missing checks: no edition carries a file, and no edition
             // is linked to a synced media-server item (#26's posture).

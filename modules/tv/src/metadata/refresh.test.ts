@@ -27,6 +27,7 @@ interface FakeState {
     filePath: string | null;
     // Set by the engine's creates (#131); hand-pushed fixture rows omit it.
     providerCreated?: boolean;
+    monitored?: boolean;
   }>;
   updates: Array<{ id: string; values: { title?: string; airDate?: Date; stillUrl?: string } }>;
   seriesUpdates: Array<{ id: string; values: TvSeriesMetadataValues }>;
@@ -98,6 +99,7 @@ function fakeStore(state: Partial<FakeState> = {}): TvRefreshStore & { state: Fa
         mediaItemId: null,
         filePath: null,
         providerCreated: row.providerCreated,
+        ...(row.monitored !== undefined ? { monitored: row.monitored } : {}),
       });
     }),
     updateSeriesMetadata: vi.fn(async (id: string, values: TvSeriesMetadataValues) => {
@@ -253,6 +255,33 @@ describe('runTvMetadataRefresh', () => {
     expect(summary.episodesCreated).toBe(0);
     expect(store.state.updates).toEqual([]);
     expect(store.state.episodes).toHaveLength(1);
+  });
+
+  it('inserts season 0 specials unmonitored (#297)', async () => {
+    const store = fakeStore();
+    trackedSeries(store.state);
+    const provider = fakeProvider({
+      getSeries: vi.fn().mockResolvedValue(
+        metadataSeries({
+          seasons: [
+            { seasonNumber: 0, episodeCount: 1 },
+            { seasonNumber: 1, episodeCount: 1 },
+          ],
+        }),
+      ),
+      getSeasonEpisodes: vi.fn().mockImplementation(async (_tmdbId: number, seasonNumber: number) =>
+        seasonNumber === 0
+          ? [metadataEpisode({ seasonNumber: 0, episodeNumber: 1, title: 'Special' })]
+          : [metadataEpisode({ seasonNumber: 1, episodeNumber: 1, title: 'Pilot' })],
+      ),
+    });
+
+    await runTvMetadataRefresh(store, provider);
+
+    const special = store.state.episodes.find((ep) => ep.title === 'Special');
+    const regular = store.state.episodes.find((ep) => ep.title === 'Pilot');
+    expect(special?.monitored).toBe(false);
+    expect(regular?.monitored).toBeUndefined();
   });
 
   it('applies corrected provider values to existing rows', async () => {

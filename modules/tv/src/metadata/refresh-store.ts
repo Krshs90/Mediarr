@@ -37,6 +37,8 @@ export interface TvEpisodeMetadataWrite {
    * episodes stay out of the purge.
    */
   providerCreated: boolean;
+  /** Defaults to true; specials (season 0) are inserted unmonitored (#297). */
+  monitored?: boolean;
 }
 
 /**
@@ -184,6 +186,7 @@ export function createTvRefreshStore(db: MediarrDb): TvRefreshStore {
         airDate: row.airDate,
         stillUrl: row.stillUrl,
         providerCreated: row.providerCreated,
+        ...(row.monitored !== undefined ? { monitored: row.monitored } : {}),
       });
     },
 

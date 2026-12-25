@@ -63,6 +63,7 @@ export function createMusicWantedStore(db: MediarrDb): MusicWantedStore {
         .innerJoin(artists, eq(albums.artistId, artists.id))
         .where(
           and(
+            eq(artists.monitored, true),
             eq(albums.monitored, true),
             isNull(albums.mediaItemId),
             // The missing check: a track without a file, or no tracks.
