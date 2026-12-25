@@ -1307,6 +1307,43 @@ describe('runDownloadImport — module coverage', () => {
     expect(harness.rows[0]).toMatchObject({ moduleId: 'movies', status: 'imported' });
   });
 
+  it('imports a single-folder music torrent under the artist its folder names', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl/music' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+    });
+    const folder = '/dl/music/Radiohead - OK Computer (1997) [FLAC]';
+    harness.fs.addFile(`${folder}/09 Climbing Up the Walls.flac`, 8192);
+    harness.fs.addFile(`${folder}/10 No Surprises.flac`, 4096);
+
+    const summary = await harness.run();
+
+    expect(summary.filesImported).toBe(2);
+    const album = '/library/Radiohead/OK Computer (1997)/Radiohead - OK Computer';
+    expect(harness.fs.get(`${album} - 09 - Climbing Up the Walls.flac`)).toBeDefined();
+    expect(harness.fs.get(`${album} - 10 - No Surprises.flac`)).toBeDefined();
+  });
+
+  it('keeps the artist folder of a music torrent that carries one', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl/music' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+    });
+    harness.fs.addFile('/dl/music/Pink Floyd/The Wall - Live/01 - Hey You.flac', 8192);
+
+    await harness.run();
+
+    expect(
+      harness.fs.get(
+        '/library/Pink Floyd/The Wall - Live/Pink Floyd - The Wall - Live - 01 - Hey You.flac',
+      ),
+    ).toBeDefined();
+  });
+
   it('imports a music track into the artist/album layout', async () => {
     const harness = createHarness({
       clients: [

@@ -390,6 +390,32 @@ describe('runMusicImport — reason codes', () => {
     expect(store.state.writes).toEqual([]);
   });
 
+  it('takes a two-digit "NN Title" position only from a numbered folder', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/09 Nine.mp3' }, { title: 'Nine' }),
+        item('mi-2', { filePath: '/data/media/music/Artist/Album/10 Ten.mp3' }, { title: 'Ten' }),
+        item('mi-3', { filePath: '/data/media/music/Artist/Hits/99 Problems.mp3' }, { title: '99 Problems' }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes.map((write) => write.trackNumber)).toEqual([9, 10]);
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-3', reason: 'no_track_number' }]);
+  });
+
+  it('keeps the artist folder when the album folder contains " - "', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Radiohead/1997 - OK Computer/03 - Airbag.mp3' }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.artists.map((artist) => artist.name)).toEqual(['Radiohead']);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['1997 - OK Computer']);
+  });
+
   it('reports an item with no recoverable artist as no_artist', async () => {
     const store = fakeStore({
       items: [item('mi-1', { filePath: '/library/01 - Song.mp3' }, { title: 'Song' })],

@@ -7,7 +7,7 @@ import type {
   TorrentDto,
 } from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
-import { parseMusicQuality } from '@mediarr/module-music';
+import { indexLooseTrackNumbers, musicFolderKey, parseMusicQuality } from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
@@ -157,6 +157,8 @@ interface MediaFile {
    * this server's own mount are never an artist or an author.
    */
   clientPath: string;
+  /** The name relative to the save path: the torrent's own folders only. */
+  torrentPath: string;
   size: number;
 }
 
@@ -210,12 +212,26 @@ function selectMediaFiles(
   for (const file of files) {
     const clientPath = torrentFilePath(clientSavePath, file.name);
     if (clientPath !== null && file.complete && isMediaFile(moduleId, clientPath)) {
-      found.push({ path: joinPath(savePath, file.name), clientPath, size: file.size });
+      found.push({
+        path: joinPath(savePath, file.name),
+        clientPath,
+        torrentPath: file.name,
+        size: file.size,
+      });
     }
   }
   // Deterministic processing order: sorted by path.
   found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return found;
+}
+
+/**
+ * Whether the file sits directly in the torrent's top folder. Only there
+ * is the folder above it the download directory; deeper down it is one of
+ * the torrent's own ("Pink Floyd/The Wall - Live/").
+ */
+function isInTopFolder(file: MediaFile): boolean {
+  return file.torrentPath.split('/').length === 2;
 }
 
 /**
@@ -383,10 +399,16 @@ async function importTorrent(
   let filesImported = 0;
   let filesSkipped = 0;
   let duplicateSkips = 0;
+  const looseNumbers = indexLooseTrackNumbers(files.map((file) => file.clientPath));
 
   try {
     for (const file of files) {
-      const target = planTarget(moduleId, file.clientPath, rootFolder.path, format);
+      const target = planTarget(moduleId, file.clientPath, rootFolder.path, format, {
+        musicPath: {
+          releaseFolder: isInTopFolder(file),
+          folderNumbers: looseNumbers.get(musicFolderKey(file.clientPath)),
+        },
+      });
       if (target === null) {
         // The layout can't attribute this file (a sample, a loose file):
         // skipped and counted, never guessed.

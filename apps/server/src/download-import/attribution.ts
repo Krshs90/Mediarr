@@ -1,6 +1,6 @@
 import { parseEpisodePath, parseSeriesTitle } from '@mediarr/module-tv';
 import { parseMovieTitle, parseMovieYear } from '@mediarr/module-movies';
-import { parseMusicTrackPath } from '@mediarr/module-music';
+import { parseMusicTrackPath, type MusicPathOptions } from '@mediarr/module-music';
 import { parseBookPath } from '@mediarr/module-books';
 
 /**
@@ -57,8 +57,11 @@ export function attributeMovieFile(filePath: string): MovieAttribution {
   return { kind: 'parsed', title, year: parseMovieYear(filePath) };
 }
 
-export function attributeMusicFile(filePath: string): MusicAttribution {
-  const parsed = parseMusicTrackPath(filePath);
+export function attributeMusicFile(
+  filePath: string,
+  options?: MusicPathOptions,
+): MusicAttribution {
+  const parsed = parseMusicTrackPath(filePath, options);
   // artist + album place the file; the track number is OPTIONAL here —
   // unlike the import engine (#160), which has server-reported positions,
   // a downloaded file without one still imports (its name renders without

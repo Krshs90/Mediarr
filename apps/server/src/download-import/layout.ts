@@ -8,7 +8,7 @@ import {
 import { renderBookEditionFileName } from '@mediarr/module-books';
 import { renderEpisodeFileName } from '@mediarr/module-tv';
 import { renderMovieFileName } from '@mediarr/module-movies';
-import { renderMusicTrackFileName } from '@mediarr/module-music';
+import { renderMusicTrackFileName, type MusicPathOptions } from '@mediarr/module-music';
 import {
   attributeBookFile,
   attributeMovieFile,
@@ -198,6 +198,12 @@ export function renderBookTarget(
   return { directory: joinPath(rootPath, author), fileName: withExtension(stem, filePath) };
 }
 
+/** What the pipeline knows about a file that its path doesn't say. */
+export interface PlanContext {
+  /** Read for music only. */
+  musicPath?: MusicPathOptions;
+}
+
 /**
  * Plans one file's landing spot: attribution + layout in a single
  * per-module step (the pipeline knows the torrent's module). null means
@@ -209,6 +215,7 @@ export function planTarget(
   filePath: string,
   rootPath: string,
   format: string,
+  context?: PlanContext,
 ): LayoutTarget | null {
   switch (moduleId) {
     case 'tv': {
@@ -224,7 +231,7 @@ export function planTarget(
         : null;
     }
     case 'music': {
-      const attribution = attributeMusicFile(filePath);
+      const attribution = attributeMusicFile(filePath, context?.musicPath);
       return attribution.kind === 'parsed'
         ? renderMusicTarget(attribution, rootPath, format, filePath)
         : null;

@@ -140,11 +140,53 @@ function stripExtension(name: string): string {
 const FOUR_TOKEN_PATTERN =
   /^(?<artist>.+?) - (?<album>.+?) - (?<track>\d{1,3}) - (?<title>.+)$/;
 
-/** "<NN> - <title>", "<NN>. <title>", or "<NN> <title>" when the four-token shape is absent. */
-const LEADING_TRACK_PATTERN = /^(?<track>\d{1,3})(?:\s*-\s*|\.\s*|\s+)(?<title>.+)$/;
+/** "<NN> - <title>" or "<NN>. <title>": the separator alone marks a position. */
+const LEADING_TRACK_PATTERN = /^(?<track>\d{1,3})(?: - |\.\s+)(?<title>.+)$/;
 
-/** Trailing release tags like "[FLAC]" or "[MP3-320]" on a torrent album folder. */
-const TRAILING_BRACKET_TAGS_PATTERN = /(?:\s+\[[^\]]*\])+$/;
+/**
+ * "<NN> <title>", "<NN>-<title>" and "<NN>.<title>": a position OR a title
+ * that starts with a number ("99 Problems"), so a match only counts with
+ * the evidence isTrackPosition asks for. A number glued to the separator
+ * ("1-02 Title", "1.02 Title") is a disc-track pair and never matches: the
+ * first number is the disc, not the track.
+ */
+const LOOSE_TRACK_PATTERN =
+  /^(?<track>\d{1,3})(?:\s*-\s+|\s*-(?![\s\d])|\.(?![\s\d])|\s+(?![\s-]))(?<title>.+)$/;
+
+/** A trailing "[...]" group on an album folder; the content is judged by isReleaseTag. */
+const TRAILING_BRACKET_PATTERN = /\s\[(?<tag>[^[\]]*)\]$/;
+
+/** Words a release tag is made of besides the format catalog and the numbers below. */
+const RELEASE_TAG_WORDS: ReadonlySet<string> = new Set([
+  ...MUSIC_QUALITY_FORMATS,
+  'lossless',
+  'web',
+  'cd',
+  'cdrip',
+  'webrip',
+  'cbr',
+  'vbr',
+  'v0',
+  'v2',
+  '320',
+  '256',
+  '192',
+  '128',
+  'kbps',
+  '16',
+  '24',
+  'bit',
+  '44',
+  '44.1',
+  '48',
+  '88.2',
+  '96',
+  '176.4',
+  'khz',
+]);
+
+/** "320kbps", "24bit", "96kHz": a number with its unit attached. */
+const RELEASE_TAG_UNIT_PATTERN = /^\d{2,4}(?:\.\d)?(?:kbps|bit|khz)$/;
 
 /** "Artist - Album" folder convention used by single-folder music torrents. */
 const ARTIST_ALBUM_DIR_PATTERN = /^(?<artist>.+?) - (?<album>.+)$/;
@@ -153,7 +195,81 @@ const ARTIST_ALBUM_DIR_PATTERN = /^(?<artist>.+?) - (?<album>.+)$/;
  *  arbitrary bracketed noise out, mirroring the movie year rules. */
 const YEAR_SUFFIX_PATTERN = /\s\(((?:18|19|20)\d{2})\)$/;
 
-export function parseMusicTrackPath(path: string): MusicPathParse {
+/** What the caller knows about a file beyond its path. */
+export interface MusicPathOptions {
+  /**
+   * The file's folder is a release folder of its own (a torrent's top
+   * folder), so "Artist - Album" names both. Leave it out where the parent
+   * folder is the artist: there " - " is part of the album title
+   * ("Radiohead/1997 - OK Computer").
+   */
+  releaseFolder?: boolean;
+  /** This folder's entry of indexLooseTrackNumbers. */
+  folderNumbers?: ReadonlySet<number> | undefined;
+}
+
+/** The folder of a path, in the form indexLooseTrackNumbers keys by. */
+export function musicFolderKey(path: string): string {
+  return splitPath(path).slice(0, -1).join('/');
+}
+
+/**
+ * The numbers each folder's loosely numbered files start with. One name
+ * can't tell "10 Airbag" from "99 Problems"; its neighbours in the folder can.
+ */
+export function indexLooseTrackNumbers(
+  paths: Iterable<string>,
+): Map<string, ReadonlySet<number>> {
+  const index = new Map<string, Set<number>>();
+  for (const path of paths) {
+    const segments = splitPath(path);
+    const track = LOOSE_TRACK_PATTERN.exec(stripExtension(segments[segments.length - 1] ?? ''))
+      ?.groups?.track;
+    if (track === undefined) {
+      continue;
+    }
+    const key = musicFolderKey(path);
+    const numbers = index.get(key) ?? new Set<number>();
+    numbers.add(Number(track));
+    index.set(key, numbers);
+  }
+  return index;
+}
+
+/** Zero-padded ("01"), or in sequence with another file of the folder. */
+function isTrackPosition(track: string, folderNumbers: ReadonlySet<number> | undefined): boolean {
+  const position = Number(track);
+  return (
+    (track.length > 1 && track.startsWith('0')) ||
+    folderNumbers?.has(position - 1) === true ||
+    folderNumbers?.has(position + 1) === true
+  );
+}
+
+/** Only format, bitrate and source words: "[Deluxe Edition]" names another album. */
+function isReleaseTag(tag: string): boolean {
+  const words = tag
+    .toLowerCase()
+    .split(/[\s,_/+-]+/)
+    .filter((word) => word !== '');
+  return (
+    words.length > 0 &&
+    words.every((word) => RELEASE_TAG_WORDS.has(word) || RELEASE_TAG_UNIT_PATTERN.test(word))
+  );
+}
+
+function stripReleaseTags(folder: string): string {
+  let name = folder.trim();
+  for (;;) {
+    const match = TRAILING_BRACKET_PATTERN.exec(name);
+    if (match === null || !isReleaseTag(match.groups?.tag ?? '')) {
+      return name;
+    }
+    name = name.slice(0, match.index).trim();
+  }
+}
+
+export function parseMusicTrackPath(path: string, options: MusicPathOptions = {}): MusicPathParse {
   const segments = splitPath(path);
   const fileName = stripExtension(segments[segments.length - 1] ?? '');
   const directories = segments.slice(0, -1);
@@ -175,6 +291,12 @@ export function parseMusicTrackPath(path: string): MusicPathParse {
     if (leading !== null && leading.groups !== undefined) {
       trackNumber = Number(leading.groups.track);
       title = trimToNull(leading.groups.title);
+    } else {
+      const loose = LOOSE_TRACK_PATTERN.exec(fileName)?.groups;
+      if (loose?.track !== undefined && isTrackPosition(loose.track, options.folderNumbers)) {
+        trackNumber = Number(loose.track);
+        title = trimToNull(loose.title);
+      }
     }
   }
 
@@ -184,14 +306,15 @@ export function parseMusicTrackPath(path: string): MusicPathParse {
   // single directory is never attributed to that folder's name.
   const albumDirRaw = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
   const artistDir = directories.length > 1 ? (directories[directories.length - 2] ?? '') : '';
-  const albumDirClean = albumDirRaw.replace(TRAILING_BRACKET_TAGS_PATTERN, '').trim();
+  const albumDirClean = stripReleaseTags(albumDirRaw);
   const yearMatch = YEAR_SUFFIX_PATTERN.exec(albumDirClean);
   const albumDirBase =
     yearMatch !== null ? albumDirClean.replace(YEAR_SUFFIX_PATTERN, '').trim() : albumDirClean;
   if (yearMatch !== null) {
     albumYear = Number(yearMatch[1]);
   }
-  const splitAlbumDir = ARTIST_ALBUM_DIR_PATTERN.exec(albumDirBase);
+  const splitAlbumDir =
+    options.releaseFolder === true ? ARTIST_ALBUM_DIR_PATTERN.exec(albumDirBase) : null;
   if (splitAlbumDir !== null && splitAlbumDir.groups !== undefined) {
     if (artist === null) {
       artist = trimToNull(splitAlbumDir.groups.artist);
