@@ -8,12 +8,14 @@ import {
 import { renderBookEditionFileName } from '@mediarr/module-books';
 import { renderEpisodeFileName } from '@mediarr/module-tv';
 import { renderMovieFileName } from '@mediarr/module-movies';
-import { renderMusicTrackFileName } from '@mediarr/module-music';
+import { renderMusicTrackFileName, type MusicPathOptions } from '@mediarr/module-music';
 import {
   attributeBookFile,
   attributeMovieFile,
   attributeMusicFile,
   attributeTvFile,
+  type BookGrabScope,
+  type MusicGrabScope,
 } from './attribution.js';
 
 /**
@@ -199,6 +201,19 @@ export function renderBookTarget(
 }
 
 /**
+ * What the pipeline knows about a file that its path doesn't say. The
+ * scopes (#280) are the album/book names a grab recorded: absent or null =
+ * nothing recorded — the folder parse stands alone. The video modules
+ * ignore all of it.
+ */
+export interface PlanContext {
+  musicScope?: MusicGrabScope | null;
+  bookScope?: BookGrabScope | null;
+  /** How to read a music path; the scope outranks the names it yields. */
+  musicPath?: MusicPathOptions;
+}
+
+/**
  * Plans one file's landing spot: attribution + layout in a single
  * per-module step (the pipeline knows the torrent's module). null means
  * the layout can't attribute the file — the pipeline skips it and counts
@@ -209,6 +224,7 @@ export function planTarget(
   filePath: string,
   rootPath: string,
   format: string,
+  context?: PlanContext,
 ): LayoutTarget | null {
   switch (moduleId) {
     case 'tv': {
@@ -224,13 +240,17 @@ export function planTarget(
         : null;
     }
     case 'music': {
-      const attribution = attributeMusicFile(filePath);
+      const attribution = attributeMusicFile(
+        filePath,
+        context?.musicScope ?? null,
+        context?.musicPath,
+      );
       return attribution.kind === 'parsed'
         ? renderMusicTarget(attribution, rootPath, format, filePath)
         : null;
     }
     case 'books': {
-      const attribution = attributeBookFile(filePath);
+      const attribution = attributeBookFile(filePath, context?.bookScope ?? null);
       return attribution.kind === 'parsed'
         ? renderBookTarget(attribution, rootPath, format, filePath)
         : null;

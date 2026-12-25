@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { HealthResponse } from '@mediarr/shared';
 import { ApiError, api } from '../lib/api';
+import { formatUptime } from '../lib/uptime';
 
 // The milestone each registered module shipped in; games joins with M15.
 const MODULE_MILESTONES: Record<string, string> = {
@@ -63,7 +64,7 @@ export default function Home() {
           <h2 className="text-lg font-semibold">System health</h2>
           {healthData && (
             <span className="text-xs text-zinc-500">
-              v{healthData.version} · uptime {healthData.uptimeSeconds}s
+              v{healthData.version} · uptime {formatUptime(healthData.uptimeSeconds)}
             </span>
           )}
         </div>

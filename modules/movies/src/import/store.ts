@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MovieFileQuality } from '@mediarr/shared';
 
@@ -20,6 +20,8 @@ export interface MovieImportItemRow {
 
 export interface MovieRow {
   id: string;
+  /** TMDB provider id — null until the library learns it; import backfills it (#357). */
+  tmdbId: number | null;
   /** Tracked year — the engine uses it to break title ties (remakes). */
   year: number | null;
 }
@@ -45,6 +47,13 @@ export interface MovieImportStore {
   }): Promise<MovieRow>;
   /** Writes the file state onto an existing movie row. */
   updateMovieFile(write: MovieFileWrite): Promise<void>;
+  /**
+   * Fills a TMDB id the row lacks (#357): set-when-null, so a refresh or
+   * manual edit that set the id first is never overwritten. Returns false —
+   * without writing — when another row already holds the id (tmdb_id is
+   * UNIQUE; a collision would crash the run instead of being skipped).
+   */
+  backfillMovieTmdbId(movieId: string, tmdbId: number): Promise<boolean>;
 }
 
 export function createMovieImportStore(db: MediarrDb): MovieImportStore {
@@ -76,7 +85,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
 
     async findMovieByTmdbId(tmdbId) {
       const [row] = await db
-        .select({ id: schema.movies.id, year: schema.movies.year })
+        .select({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year })
         .from(schema.movies)
         .where(eq(schema.movies.tmdbId, tmdbId))
         .limit(1);
@@ -85,7 +94,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
 
     async findMoviesByTitle(title) {
       return db
-        .select({ id: schema.movies.id, year: schema.movies.year })
+        .select({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year })
         .from(schema.movies)
         .where(eq(schema.movies.title, title));
     },
@@ -94,7 +103,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
       const [created] = await db
         .insert(schema.movies)
         .values({ title: row.title, tmdbId: row.tmdbId, year: row.year })
-        .returning({ id: schema.movies.id, year: schema.movies.year });
+        .returning({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year });
       if (!created) {
         throw new Error('Movie insert returned no row');
       }
@@ -110,6 +119,29 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
           quality: write.quality,
         })
         .where(eq(schema.movies.id, write.movieId));
+    },
+
+    async backfillMovieTmdbId(movieId, tmdbId) {
+      // Conflict check first: tmdb_id is UNIQUE, and two title-only rows can
+      // both end up matching the same provider entry — a second adoption must
+      // skip, not crash the run (mirrors the TV adoptSeriesTmdbId collision
+      // skip from #278).
+      const [conflict] = await db
+        .select({ id: schema.movies.id })
+        .from(schema.movies)
+        .where(and(eq(schema.movies.tmdbId, tmdbId), ne(schema.movies.id, movieId)))
+        .limit(1);
+      if (conflict !== undefined) {
+        return false;
+      }
+      // The isNull guard keeps a concurrent or manual assignment from being
+      // overwritten — a backfill only fills a gap, never rewrites an id.
+      const [updated] = await db
+        .update(schema.movies)
+        .set({ tmdbId })
+        .where(and(eq(schema.movies.id, movieId), isNull(schema.movies.tmdbId)))
+        .returning({ id: schema.movies.id });
+      return updated !== undefined;
     },
   };
 }

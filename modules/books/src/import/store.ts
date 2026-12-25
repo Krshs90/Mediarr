@@ -1,4 +1,5 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { BookFileQuality } from '@mediarr/shared';
 
@@ -65,6 +66,29 @@ export interface BooksImportStore {
   /** Insert-or-refresh the edition linked to one media item; re-imports
    *  update the same row instead of duplicating. */
   upsertEdition(write: BookEditionWrite): Promise<void>;
+  /**
+   * The edition currently linked to one media item, with its book (#293):
+   * the engine reads this BEFORE upserting, so a re-link that moves an
+   * edition from one book to another is visible — the old book may end up
+   * empty and gets pruned after the run.
+   */
+  findEditionByMediaItem(mediaItemId: string): Promise<{ id: string; bookId: string } | null>;
+  /** How many editions a book still carries (#293) — the prune gate. */
+  countEditionsForBook(bookId: string): Promise<number>;
+  /**
+   * Deletes a book row (#293); its editions go with it via the FK cascade
+   * — the engine only calls this for books the run just emptied.
+   */
+  deleteBook(id: string): Promise<boolean>;
+  /**
+   * Deletes superseded edition shells (#293): rows with neither a
+   * media-item link nor an OpenLibrary editionKey that a linked edition
+   * replaces — one of the same book, or one at the same file path. Returns
+   * the book of each deleted row, one entry per row. A shell nothing
+   * replaces stays: its file path is what keeps the wanted sweep from
+   * re-downloading the book after a server is removed or a file renamed.
+   */
+  deleteSupersededEditionShells(): Promise<string[]>;
 }
 
 export function createBooksImportStore(db: MediarrDb): BooksImportStore {
@@ -215,6 +239,59 @@ export function createBooksImportStore(db: MediarrDb): BooksImportStore {
         // existing rows, like music's #41).
         quality: write.quality,
       });
+    },
+
+    async findEditionByMediaItem(mediaItemId) {
+      const [row] = await db
+        .select({ id: schema.bookEditions.id, bookId: schema.bookEditions.bookId })
+        .from(schema.bookEditions)
+        .where(eq(schema.bookEditions.mediaItemId, mediaItemId))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async countEditionsForBook(bookId) {
+      const rows = await db
+        .select({ id: schema.bookEditions.id })
+        .from(schema.bookEditions)
+        .where(eq(schema.bookEditions.bookId, bookId));
+      return rows.length;
+    },
+
+    async deleteBook(id) {
+      const deleted = await db
+        .delete(schema.bookBooks)
+        .where(eq(schema.bookBooks.id, id))
+        .returning({ id: schema.bookBooks.id });
+      return deleted.length > 0;
+    },
+
+    async deleteSupersededEditionShells() {
+      const linked = alias(schema.bookEditions, 'linked_editions');
+      const deleted = await db
+        .delete(schema.bookEditions)
+        .where(
+          and(
+            isNull(schema.bookEditions.mediaItemId),
+            isNull(schema.bookEditions.editionKey),
+            exists(
+              db
+                .select({ id: linked.id })
+                .from(linked)
+                .where(
+                  and(
+                    isNotNull(linked.mediaItemId),
+                    or(
+                      eq(linked.bookId, schema.bookEditions.bookId),
+                      eq(linked.filePath, schema.bookEditions.filePath),
+                    ),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .returning({ bookId: schema.bookEditions.bookId });
+      return deleted.map((row) => row.bookId);
     },
   };
 }

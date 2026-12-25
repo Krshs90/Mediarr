@@ -66,7 +66,7 @@ describe('Home dashboard', () => {
     expect(await screen.findByText('API: up')).toBeInTheDocument();
     expect(screen.getByText('Database: up')).toBeInTheDocument();
     expect(screen.getByText('Redis: down')).toBeInTheDocument();
-    expect(screen.getByText('v0.1.0 · uptime 42s')).toBeInTheDocument();
+    expect(screen.getByText('v0.1.0 · uptime <1m')).toBeInTheDocument();
   });
 
   it('shows a reachability error when the health check fails', async () => {

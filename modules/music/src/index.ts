@@ -46,9 +46,12 @@ export {
   type MusicTrackWrite,
 } from './import/store.js';
 export {
+  indexLooseTrackNumbers,
+  musicFolderKey,
   parseMusicQuality,
   parseMusicReleaseQuality,
   parseMusicTrackPath,
+  type MusicPathOptions,
   type MusicPathParse,
 } from './import/filename.js';
 export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';

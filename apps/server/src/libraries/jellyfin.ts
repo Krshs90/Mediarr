@@ -110,6 +110,7 @@ export function jellyfinItemChangeKey(record: JellyfinItemJson): string | null {
     asNumber(record.ProductionYear),
     asNumber(record.ParentIndexNumber),
     asNumber(record.IndexNumber),
+    asNumber(record.IndexNumberEnd),
     asString(record.SeriesName),
     typeof record.DateCreated === 'string' || typeof record.DateCreated === 'number'
       ? record.DateCreated
@@ -149,6 +150,7 @@ interface JellyfinItemJson {
   Path?: unknown;
   ParentIndexNumber?: unknown;
   IndexNumber?: unknown;
+  IndexNumberEnd?: unknown;
   SeriesName?: unknown;
 }
 
@@ -276,6 +278,10 @@ function mapJellyfinItem(raw: unknown): DiscoveredItem | null {
   const indexNumber = asNumber(record.IndexNumber);
   if (indexNumber !== null) {
     details.episodeNumber = indexNumber;
+  }
+  const indexNumberEnd = asNumber(record.IndexNumberEnd);
+  if (indexNumber !== null && indexNumberEnd !== null && indexNumberEnd > indexNumber) {
+    details.episodeNumberEnd = indexNumberEnd;
   }
   const seriesName = asString(record.SeriesName);
   if (seriesName !== null) {
