@@ -273,19 +273,29 @@ function ClientForm({
   const testMutation = useMutation({
     mutationFn: (body: DownloadClientRequest) => api.testDownloadClientConfig(body),
   });
+  const testSavedMutation = useMutation({
+    mutationFn: (id: string) => api.testDownloadClient(id),
+  });
 
   /**
    * Builds the request, applying the field rules client-side: the credential
-   * pair is all-or-nothing, seed limits are positive numbers (minutes whole).
-   * On edit an empty seed field sends an explicit null — that is how a
-   * stored limit gets cleared.
+   * pair is all-or-nothing unless editing with the stored username unchanged
+   * and password left blank (keeping the stored password). Seed limits are
+   * positive numbers (minutes whole); on edit an empty seed field sends an
+   * explicit null — that is how a stored limit gets cleared.
    */
   function buildRequest(): { ok: true; request: DownloadClientRequest } | { ok: false; error: string } {
-    if ((username === '') !== (password === '')) {
+    const keepingStoredPassword =
+      initial !== null &&
+      initial.username !== null &&
+      username === initial.username &&
+      // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison
+      password === '';
+    if (!keepingStoredPassword && (username === '') !== (password === '')) {
       return { ok: false, error: 'A username and password are both required — or neither.' };
     }
     const request: DownloadClientRequest = { name, type, url };
-    if (username !== '') request.username = username;
+    if (username !== '' && !keepingStoredPassword) request.username = username;
     // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison (same pattern as IndexersManager)
     if (password !== '') request.password = password;
     const ratio = seedRatio.trim();
@@ -363,6 +373,23 @@ function ClientForm({
 
   function handleTest() {
     setError(null);
+    const keepingStoredPassword =
+      initial !== null &&
+      initial.username !== null &&
+      username === initial.username &&
+      // eslint-disable-next-line security/detect-possible-timing-attacks -- empty-string check on a user-typed field, not a secret comparison
+      password === '';
+    const unchangedTarget = initial !== null && initial.type === type && initial.url === url;
+    if (keepingStoredPassword && unchangedTarget) {
+      testSavedMutation.mutate(initial.id, {
+        onSuccess: (result) => setTestResult(result),
+        onError: (err) => {
+          setTestResult(null);
+          setError(downloadClientErrorText(err));
+        },
+      });
+      return;
+    }
     const built = buildRequest();
     if (!built.ok) {
       setTestResult(null);
