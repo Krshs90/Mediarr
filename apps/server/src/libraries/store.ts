@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { LibrarySyncState } from '@mediarr/shared';
+import { clearModuleFileState } from './prune-cleanup.js';
 import type { DiscoveredItem } from './types.js';
 
 /**
@@ -49,7 +50,12 @@ export interface LibraryStore {
   findLibrary(mediaServerId: string, externalId: string): Promise<LibraryRow | null>;
   insertLibrary(row: LibraryInsert): Promise<LibraryRow>;
   updateLibrary(id: string, patch: LibraryPatch): Promise<LibraryRow | null>;
-  /** Removes a library row; its items go with it via the FK cascade. */
+  /**
+   * Removes a library row; its items go with it via the FK cascade. The
+   * linked module rows deliberately keep file_path/quality (#277): a section
+   * that vanished from the server says nothing about the files on disk, and
+   * clearing them would make the wanted sweeps re-download owned media.
+   */
   deleteLibrary(id: string): Promise<boolean>;
   /**
    * Stored incremental cursors per item: the server mtime and, for servers
@@ -60,7 +66,12 @@ export interface LibraryStore {
   ): Promise<Map<string, { updatedAt: Date | null; changeKey: string | null }>>;
   /** Insert-or-update by (library, externalId); chunks to protect parameters. */
   upsertItems(libraryId: string, items: DiscoveredItem[]): Promise<void>;
-  /** Prunes rows whose externalId vanished from a full walk; returns count. */
+  /**
+   * Prunes rows whose externalId vanished from a full walk; returns count.
+   * The module rows linked to the pruned items get their file state cleared
+   * (#277): the library still exists and no longer lists the item, so the
+   * file is gone and the row must count as missing again.
+   */
   deleteItems(libraryId: string, externalIds: string[]): Promise<number>;
 }
 
@@ -190,6 +201,21 @@ export function createLibraryStore(db: MediarrDb): LibraryStore {
     async deleteItems(libraryId, externalIds) {
       let deleted = 0;
       for (const batch of chunk(externalIds, BATCH_SIZE)) {
+        // #277: the file-state clear must happen before the delete — the
+        // FK nulls the module rows' links the moment the items go away.
+        const doomed = await db
+          .select({ id: schema.mediaItems.id })
+          .from(schema.mediaItems)
+          .where(
+            and(
+              eq(schema.mediaItems.mediaLibraryId, libraryId),
+              inArray(schema.mediaItems.externalId, batch),
+            ),
+          );
+        await clearModuleFileState(
+          db,
+          doomed.map((row) => row.id),
+        );
         const removed = await db
           .delete(schema.mediaItems)
           .where(

@@ -9,6 +9,7 @@ import type {
 import type { DownloadClientFile } from '../download-clients/clients.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow } from '../root-folders/store.js';
+import type { BookGrabScope, MusicGrabScope } from './attribution.js';
 import { IO_ERROR_RETRY_MS, STALE_GRAB_MS } from './failures.js';
 import type { FsOps } from './fsops.js';
 import { createImportLock } from './lock.js';
@@ -295,6 +296,10 @@ interface HarnessOptions {
   grabs?: DownloadGrabRow[];
   /** Ids of grabs whose item already has its files. */
   filedGrabs?: string[];
+  /** The album/book names a grab recorded (#280): what the scope fake answers with. */
+  scopes?: { album?: MusicGrabScope | null; book?: BookGrabScope | null };
+  /** When true, every grab-scope lookup throws (the degradation path). */
+  scopeLookupFails?: boolean;
   insertFails?: boolean;
   syncFails?: boolean;
   /** Recording this torrent's outcome throws (database down mid-sweep). */
@@ -422,6 +427,8 @@ function createHarness(options: HarnessOptions = {}) {
     | 'stampStatusByTorrent'
     | 'expireSentGrabs'
     | 'grabsWithFiledItem'
+    | 'findAlbumScope'
+    | 'findBookScope'
   > = {
     async listSent(clientId) {
       return grabs
@@ -456,6 +463,18 @@ function createHarness(options: HarnessOptions = {}) {
         return null;
       }
       return matches.reduce((latest, grab) => (grab.createdAt > latest.createdAt ? grab : latest));
+    },
+    async findAlbumScope() {
+      if (options.scopeLookupFails === true) {
+        throw new Error('database down');
+      }
+      return options.scopes?.album ?? null;
+    },
+    async findBookScope() {
+      if (options.scopeLookupFails === true) {
+        throw new Error('database down');
+      }
+      return options.scopes?.book ?? null;
     },
     async stampStatusByTorrent(clientId, torrentId, status, reason) {
       let changed = 0;
@@ -1502,6 +1521,155 @@ describe('runDownloadImport — grab attribution (#29)', () => {
     expect(harness.logger.warn).toHaveBeenCalledWith(
       { clientId: 'c1', torrentId: 't1' },
       'Grab status stamp failed',
+    );
+  });
+});
+
+describe('runDownloadImport — grab-scope attribution (#280)', () => {
+  it('places a music download under the album the grab recorded', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'music', albumId: 'album-1', torrentId: 't1' })],
+      scopes: { album: { artist: 'Radiohead', album: 'OK Computer', albumYear: 1997 } },
+    });
+    harness.fs.addFile('/dl/Radiohead - OK Computer (1997) [FLAC]/01 - Airbag.flac', 512);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(
+      harness.fs.get(
+        '/library/Radiohead/OK Computer (1997)/Radiohead - OK Computer - 01 - Airbag.flac',
+      ),
+    ).toBeDefined();
+    expect(harness.rows[0]).toMatchObject({ moduleId: 'music', status: 'imported' });
+  });
+
+  it('places a flat book download under the author the grab recorded', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'books', bookId: 'book-1', torrentId: 't1' })],
+      scopes: { book: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 } },
+    });
+    harness.fs.addFile('/dl/Dune (epub)/dune.epub', 512);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')).toBeDefined();
+    expect(harness.rows[0]).toMatchObject({ moduleId: 'books', status: 'imported' });
+  });
+
+  it('skips a flat book download with no grab instead of naming the download directory the author', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+    });
+    harness.fs.addFile('/dl/Dune (epub)/dune.epub', 512);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 0, failed: 1, filesImported: 0 });
+    expect(harness.rows[0]?.reason).toBe('unparseable');
+    // Nothing landed: the download directory ('dl') is never an author.
+    expect(
+      [...harness.fs.entries].filter(
+        ([path, entry]) => path.startsWith('/library') && !entry.isDirectory,
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('never files a collection under the one book it was grabbed for', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'books', bookId: 'book-1', torrentId: 't1' })],
+      scopes: { book: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 } },
+    });
+    harness.fs.addFile('/dl/Dune Saga/Frank Herbert - Children of Dune.epub', 300);
+    harness.fs.addFile('/dl/Dune Saga/Frank Herbert - Dune.epub', 512);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')?.size).toBe(512);
+    expect(
+      harness.fs.get('/library/Frank Herbert/Frank Herbert - Children of Dune.epub')?.size,
+    ).toBe(300);
+  });
+
+  it('keeps the recorded book for one book in several formats', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'books', bookId: 'book-1', torrentId: 't1' })],
+      scopes: { book: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 } },
+    });
+    harness.fs.addFile('/dl/Dune/dune.epub', 512);
+    harness.fs.addFile('/dl/Dune/dune.mobi', 600);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, filesImported: 2 });
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')).toBeDefined();
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.mobi')).toBeDefined();
+  });
+
+  it('never files a discography under the one album it was grabbed for', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'music', albumId: 'album-1', torrentId: 't1' })],
+      scopes: { album: { artist: 'Weezer', album: 'Weezer', albumYear: 1994 } },
+    });
+    harness.fs.addFile('/dl/Weezer/Pinkerton (1996)/01 - Tired of Sex.flac', 300);
+    harness.fs.addFile('/dl/Weezer/Weezer (1994)/01 - My Name Is Jonas.flac', 512);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    expect(
+      harness.fs.get('/library/Weezer/Pinkerton (1996)/Weezer - Pinkerton - 01 - Tired of Sex.flac'),
+    ).toBeDefined();
+    expect(
+      harness.fs.get('/library/Weezer/Weezer (1994)/Weezer - Weezer - 01 - My Name Is Jonas.flac'),
+    ).toBeDefined();
+  });
+
+  it('degrades to folder attribution when the scope lookup fails', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'music', albumId: 'album-1', torrentId: 't1' })],
+      scopeLookupFails: true,
+    });
+    harness.fs.addFile('/dl/Radiohead - OK Computer - 01 - Airbag.flac', 512);
+
+    const summary = await harness.run();
+
+    expect(summary.imported).toBe(1);
+    expect(
+      harness.fs.get('/library/Radiohead/OK Computer/Radiohead - OK Computer - 01 - Airbag.flac'),
+    ).toBeDefined();
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      { clientId: 'c1', torrentId: 't1', code: 'internal_error' },
+      'Grab album scope lookup failed',
     );
   });
 });

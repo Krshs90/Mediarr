@@ -13,13 +13,24 @@ import type { TvImportStore } from './store.js';
  * report numbering itself.
  *
  * Attribution order per item:
- *   1. series — provider id (Jellyfin ProviderIds.Tmdb) first, then exact
- *      title; created only when neither matches. With the opt-in
- *      filename→series attribution (#98), a filename-derived title is
- *      tried before a bare create when the server reported no series.
+ *   1. series — the series-level TMDB id first (issue #278: read from the
+ *      synced SERIES item — an episode item's own ProviderIds.Tmdb is its
+ *      EPISODE id, which is not the series id), then exact title; created
+ *      only when neither matches. With the opt-in filename→series
+ *      attribution (#98), a filename-derived title is tried before a bare
+ *      create when the server reported no series.
  *   2. numbering — walker seasonNumber/episodeNumber first, then filename.
  * Items that can't be attributed are reported with a static reason code,
  * never guessed and never silently dropped.
+ *
+ * Repair (issue #278): the engine used to write an episode's TMDB id onto
+ * newly created series rows, so auto-match skipped them as "already
+ * matched". After the item loop, a row whose id is the own id of one of its
+ * episode items is corrected to its title's synced series-item id — unless
+ * another row already holds the target (the unique index on tmdb_id) — so
+ * installs that ran the old engine heal on their next import. Any other
+ * differing id is left alone: it may be a match the user picked by hand
+ * (#131), and the import must never undo that.
  */
 
 export type TvUnparsedReason = 'no_file' | 'no_series' | FilenameParseReason;
@@ -38,6 +49,8 @@ export interface TvImportSummary {
   itemsScanned: number;
   seriesCreated: number;
   seriesMatched: number;
+  /** Series rows whose TMDB id was corrected from a synced series item (#278). */
+  seriesIdRepaired: number;
   /** Rows written (multi-episode files write one row per episode number). */
   episodesWritten: number;
   /** Written rows whose filename yielded a parseable quality (issue #110). */
@@ -68,6 +81,11 @@ function asIdNumber(value: unknown): number | null {
   return null;
 }
 
+/**
+ * The item's TMDB provider id. On a SERIES item this is the series-level
+ * id (issue #278); episode items carry their own episode-level id, which
+ * the engine reads only as evidence for the repair, never for attribution.
+ */
 function providerTmdbId(details: Record<string, unknown>): number | null {
   const providerIds = details.providerIds;
   if (typeof providerIds !== 'object' || providerIds === null) {
@@ -81,9 +99,25 @@ export async function runTvImport(
   options: TvImportOptions = {},
 ): Promise<TvImportSummary> {
   const items = await store.listEpisodeItems();
+  // Issue #278: map title → series-level TMDB id from the synced series
+  // items. First wins on a repeated title (the store's title lookups are
+  // first-wins too); a remake title collision is ambiguous, so it is
+  // never guessed twice.
+  const seriesItemTmdbByTitle = new Map<string, number>();
+  for (const seriesItem of await store.listSeriesItems()) {
+    const tmdbId = providerTmdbId(seriesItem.details ?? {});
+    if (tmdbId !== null && !seriesItemTmdbByTitle.has(seriesItem.title)) {
+      seriesItemTmdbByTitle.set(seriesItem.title, tmdbId);
+    }
+  }
+
+  // Episode items' own TMDB ids per series title: the only ids the old
+  // engine could have leaked onto a series row, so the repair's evidence.
+  const episodeTmdbIdsByTitle = new Map<string, Set<number>>();
 
   let seriesCreated = 0;
   let seriesMatched = 0;
+  let seriesIdRepaired = 0;
   let episodesWritten = 0;
   let episodesGraded = 0;
   let seriesAttributedFromFilename = 0;
@@ -120,6 +154,13 @@ export async function runTvImport(
       continue;
     }
 
+    const episodeTmdbId = providerTmdbId(details);
+    if (episodeTmdbId !== null) {
+      const known = episodeTmdbIdsByTitle.get(seriesTitle) ?? new Set<number>();
+      known.add(episodeTmdbId);
+      episodeTmdbIdsByTitle.set(seriesTitle, known);
+    }
+
     // Numbering: walker data wins; filename parsing is the fallback.
     const walkerSeason = typeof details.seasonNumber === 'number' ? details.seasonNumber : null;
     const walkerEpisode = typeof details.episodeNumber === 'number' ? details.episodeNumber : null;
@@ -151,14 +192,16 @@ export async function runTvImport(
       episodes = parsed.episodes;
     }
 
-    // Series: provider id first, exact title second, create as last resort.
-    const tmdbId = providerTmdbId(details);
+    // Series: the series-level TMDB id first (issue #278 — from the synced
+    // series item, never the episode's own id), exact title second, create
+    // as last resort.
+    const seriesTmdbId = seriesItemTmdbByTitle.get(seriesTitle) ?? null;
     let seriesId: string | null = null;
-    if (tmdbId !== null) {
-      if (!seriesByTmdb.has(tmdbId)) {
-        seriesByTmdb.set(tmdbId, (await store.findSeriesByTmdbId(tmdbId))?.id ?? null);
+    if (seriesTmdbId !== null) {
+      if (!seriesByTmdb.has(seriesTmdbId)) {
+        seriesByTmdb.set(seriesTmdbId, (await store.findSeriesByTmdbId(seriesTmdbId))?.id ?? null);
       }
-      seriesId = seriesByTmdb.get(tmdbId) ?? null;
+      seriesId = seriesByTmdb.get(seriesTmdbId) ?? null;
     }
     if (seriesId === null) {
       if (!seriesByTitle.has(seriesTitle)) {
@@ -167,7 +210,7 @@ export async function runTvImport(
       seriesId = seriesByTitle.get(seriesTitle) ?? null;
     }
     if (seriesId === null) {
-      seriesId = (await store.createSeries({ title: seriesTitle, tmdbId })).id;
+      seriesId = (await store.createSeries({ title: seriesTitle, tmdbId: seriesTmdbId })).id;
       seriesByTitle.set(seriesTitle, seriesId);
       seriesCreated += 1;
     } else {
@@ -215,10 +258,32 @@ export async function runTvImport(
     }
   }
 
+  // Repair (issue #278): rows the old engine created carry the TMDB id of
+  // one of their episodes. That id showing up on the title's episode items
+  // proves the leak; an id from anywhere else may be the user's own match
+  // and stays. Rows with no id, or no series-item anchor, are left alone —
+  // never guessed.
+  for (const row of await store.listSeriesRows()) {
+    if (row.tmdbId === null) {
+      continue;
+    }
+    const target = seriesItemTmdbByTitle.get(row.title) ?? null;
+    if (target === null || target === row.tmdbId) {
+      continue;
+    }
+    if (episodeTmdbIdsByTitle.get(row.title)?.has(row.tmdbId) !== true) {
+      continue;
+    }
+    if (await store.repairSeriesTmdbId(row.id, row.tmdbId, target)) {
+      seriesIdRepaired += 1;
+    }
+  }
+
   return {
     itemsScanned: items.length,
     seriesCreated,
     seriesMatched,
+    seriesIdRepaired,
     episodesWritten,
     episodesGraded,
     seriesAttributedFromFilename,

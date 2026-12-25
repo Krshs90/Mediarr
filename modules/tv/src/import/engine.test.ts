@@ -4,17 +4,23 @@ import type { TvEpisodeWrite, TvImportItemRow, TvImportStore } from './store.js'
 
 interface FakeState {
   items: TvImportItemRow[];
+  /** Synced series items — the series-level TMDB id source (issue #278). */
+  seriesItems: TvImportItemRow[];
   series: Array<{ id: string; title: string; tmdbId: number | null }>;
   seasons: Array<{ id: string; seriesId: string; seasonNumber: number }>;
   episodes: TvEpisodeWrite[];
 }
 
 function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: FakeState } {
-  const full: FakeState = { items: [], series: [], seasons: [], episodes: [], ...state };
+  const full: FakeState = { items: [], seriesItems: [], series: [], seasons: [], episodes: [], ...state };
   let nextId = 1;
   const store: TvImportStore & { state: FakeState } = {
     state: full,
     listEpisodeItems: vi.fn(async () => full.items),
+    listSeriesItems: vi.fn(async () => full.seriesItems),
+    listSeriesRows: vi.fn(async () =>
+      full.series.map(({ id, title, tmdbId }) => ({ id, title, tmdbId })),
+    ),
     findSeriesByTmdbId: vi.fn(async (tmdbId: number) => {
       return full.series.find((series) => series.tmdbId === tmdbId) ?? null;
     }),
@@ -25,6 +31,14 @@ function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: Fak
       const created = { id: `series-${nextId++}`, ...row };
       full.series.push(created);
       return { id: created.id };
+    }),
+    repairSeriesTmdbId: vi.fn(async (seriesId: string, wrongTmdbId: number, tmdbId: number) => {
+      const row = full.series.find((series) => series.id === seriesId);
+      if (row?.tmdbId !== wrongTmdbId || full.series.some((series) => series.tmdbId === tmdbId)) {
+        return false;
+      }
+      row.tmdbId = tmdbId;
+      return true;
     }),
     findSeason: vi.fn(async (seriesId: string, seasonNumber: number) => {
       return full.seasons.find((season) => season.seriesId === seriesId && season.seasonNumber === seasonNumber) ?? null;
@@ -54,12 +68,16 @@ describe('runTvImport — attribution', () => {
           seasonNumber: 1,
           episodeNumber: 1,
           seriesTitle: 'Breaking Bad',
-          providerIds: { Tmdb: '1396', Tvdb: '81189' },
+          // The episode's OWN TMDB id — not the series id (issue #278).
+          providerIds: { Tmdb: '62085', Tvdb: '81189' },
         }),
       ],
+      // The series-level id lives on the synced series item.
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Breaking Bad')],
     });
     const summary = await runTvImport(store);
 
+    // The created series carries the series item's id, never the episode's.
     expect(store.state.series).toEqual([
       { id: 'series-1', title: 'Breaking Bad', tmdbId: 1396 },
     ]);
@@ -78,6 +96,7 @@ describe('runTvImport — attribution', () => {
       itemsScanned: 1,
       seriesCreated: 1,
       seriesMatched: 0,
+      seriesIdRepaired: 0,
       episodesWritten: 1,
       episodesGraded: 0,
       seriesAttributedFromFilename: 0,
@@ -152,8 +171,12 @@ describe('runTvImport — series matching', () => {
           seasonNumber: 1,
           episodeNumber: 1,
           seriesTitle: 'Different Local Name',
-          providerIds: { Tmdb: 1396 },
+          // The episode's own id — the match comes from the series item.
+          providerIds: { Tmdb: 62085 },
         }),
+      ],
+      seriesItems: [
+        item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Different Local Name'),
       ],
       series: [{ id: 'series-existing', title: 'Breaking Bad', tmdbId: 1396 }],
     });
@@ -198,6 +221,135 @@ describe('runTvImport — series matching', () => {
   });
 });
 
+describe('runTvImport — series TMDB id from series items (issue #278)', () => {
+  it('never writes an episode-level TMDB id onto a created series', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Breaking Bad S01E01 Pilot.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Breaking Bad',
+          providerIds: { Tmdb: '62085' },
+        }),
+      ],
+    });
+    const summary = await runTvImport(store);
+
+    // No synced series item: the series is created WITHOUT an id — the
+    // episode's 62085 is an episode id and never lands on the row.
+    expect(store.state.series).toEqual([
+      { id: 'series-1', title: 'Breaking Bad', tmdbId: null },
+    ]);
+    expect(summary.seriesCreated).toBe(1);
+    expect(summary.seriesIdRepaired).toBe(0);
+  });
+
+  it('repairs a row whose TMDB id came from an episode, then settles', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Show S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Show',
+          providerIds: { Tmdb: '62085' },
+        }),
+      ],
+      series: [{ id: 'series-bad', title: 'Show', tmdbId: 62085 }],
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Show')],
+    });
+    const summary = await runTvImport(store);
+
+    expect(store.state.series[0]?.tmdbId).toBe(1396);
+    expect(summary.seriesIdRepaired).toBe(1);
+    expect(summary.seriesMatched).toBe(1);
+
+    // The repair settles: the next run matches by the corrected id.
+    const second = await runTvImport(store);
+    expect(second.seriesIdRepaired).toBe(0);
+    expect(store.state.series).toHaveLength(1);
+  });
+
+  it('never overwrites an id that no episode item carries (a manual match)', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Show S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Show',
+          providerIds: { Tmdb: '62085' },
+        }),
+      ],
+      // The user replaced the media server's match by hand (#131).
+      series: [{ id: 'series-manual', title: 'Show', tmdbId: 777 }],
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Show')],
+    });
+    const summary = await runTvImport(store);
+
+    expect(store.state.series).toEqual([{ id: 'series-manual', title: 'Show', tmdbId: 777 }]);
+    expect(summary.seriesIdRepaired).toBe(0);
+  });
+
+  it('skips the repair when another row already holds the target id', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Remake S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Remake',
+          providerIds: { Tmdb: '111' },
+        }),
+      ],
+      series: [
+        { id: 'series-a', title: 'Remake', tmdbId: 111 },
+        { id: 'series-b', title: 'Remake', tmdbId: 222 },
+      ],
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 222 } }, 'Remake')],
+    });
+    const summary = await runTvImport(store);
+
+    // The unique index on tmdb_id makes the collision a skip, not a write.
+    expect(store.state.series.map((row) => row.tmdbId)).toEqual([111, 222]);
+    expect(summary.seriesIdRepaired).toBe(0);
+  });
+
+  it('leaves id-less and unanchored rows alone', async () => {
+    const store = fakeStore({
+      items: [],
+      series: [
+        { id: 'series-null', title: 'No Id', tmdbId: null },
+        { id: 'series-unanchored', title: 'Not On The Server', tmdbId: 999 },
+      ],
+      seriesItems: [],
+    });
+    const summary = await runTvImport(store);
+    expect(store.state.series.map((row) => row.tmdbId)).toEqual([null, 999]);
+    expect(summary.seriesIdRepaired).toBe(0);
+  });
+
+  it('resolves a remake title collision to the first series item', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Show S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Show',
+        }),
+      ],
+      seriesItems: [
+        item('mi-series-1', { providerIds: { Tmdb: 111 } }, 'Show'),
+        item('mi-series-2', { providerIds: { Tmdb: 222 } }, 'Show'),
+      ],
+    });
+    await runTvImport(store);
+    expect(store.state.series[0]?.tmdbId).toBe(111);
+  });
+});
+
 describe('runTvImport — unparsed reporting', () => {
   it('reports items that cannot be attributed, with static reasons only', async () => {
     const store = fakeStore({
@@ -236,6 +388,7 @@ describe('runTvImport — unparsed reporting', () => {
       itemsScanned: 0,
       seriesCreated: 0,
       seriesMatched: 0,
+      seriesIdRepaired: 0,
       episodesWritten: 0,
       episodesGraded: 0,
       seriesAttributedFromFilename: 0,
