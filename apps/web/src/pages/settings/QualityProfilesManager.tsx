@@ -77,7 +77,7 @@ export function QualityProfilesManager<
                 {!profile.isDefault && (
                   <ConfirmDeleteButton
                     itemName={profile.name}
-                    consequence="Items using this profile will need another one."
+                    consequence="Items using this profile will switch to the default profile."
                     disabled={deleteMutation.isPending}
                     onConfirm={() => {
                       setActionError(null);

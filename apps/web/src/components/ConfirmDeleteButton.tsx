@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 interface ConfirmDeleteButtonProps {
   /** Human-readable name of the item being deleted (shown in the prompt). */
@@ -12,7 +12,8 @@ interface ConfirmDeleteButtonProps {
 
 /**
  * Renders a Delete button that opens a confirmation alertdialog before
- * invoking `onConfirm`, naming the item and what else will be removed.
+ * invoking `onConfirm`, naming the item and what else will be removed. Tab
+ * and Shift+Tab stay inside the dialog while it is open.
  */
 export function ConfirmDeleteButton({
   itemName,
@@ -24,11 +25,33 @@ export function ConfirmDeleteButton({
   const [open, setOpen] = useState(false);
   const titleId = useId();
   const descriptionId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const buttons = dialogRef.current?.querySelectorAll<HTMLButtonElement>(
+        'button:not(:disabled)',
+      );
+      const first = buttons?.[0];
+      const last = buttons?.[buttons.length - 1];
+      if (!first || !last) return;
+      // Wrap at either end. Focus can also sit outside the dialog (clicking
+      // its text moves focus to the body), so Tab brings it back in.
+      const active = document.activeElement;
+      const outside = !dialogRef.current?.contains(active);
+      if (event.shiftKey && (outside || active === first)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (outside || active === last)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -51,6 +74,7 @@ export function ConfirmDeleteButton({
           onClick={() => setOpen(false)}
         >
           <div
+            ref={dialogRef}
             role="alertdialog"
             aria-modal="true"
             aria-labelledby={titleId}

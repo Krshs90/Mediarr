@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
 describe('ConfirmDeleteButton (issue #302)', () => {
@@ -44,6 +45,41 @@ describe('ConfirmDeleteButton (issue #302)', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps Tab and Shift+Tab inside the open dialog', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <button type="button">Before</button>
+        <ConfirmDeleteButton
+          itemName="qBittorrent"
+          consequence="Its grab history will also be removed."
+          onConfirm={vi.fn()}
+        />
+        <button type="button">After</button>
+      </>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' });
+    expect(cancel).toHaveFocus();
+
+    await user.tab();
+    expect(confirm).toHaveFocus();
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(confirm).toHaveFocus();
+
+    // Clicking the dialog's text drops focus to the body; Tab re-enters.
+    confirm.blur();
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    cancel.blur();
+    await user.tab({ shift: true });
+    expect(confirm).toHaveFocus();
   });
 
   it('does not open when disabled', () => {
