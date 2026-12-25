@@ -51,17 +51,22 @@ profile, which cannot be deleted and is the fallback whenever an assignment
 is missing. Editing, deleting, or reassigning a profile automatically
 enqueues a **regrade** job.
 
-## Naming (preview)
+## Naming
 
-Book naming formats are configurable with a live **preview**. *Actually
-renaming files on disk arrives with milestone M10*; today the naming surface
-is preview-only.
+Book naming formats are configurable with a live **preview**.
+[Download import](/architecture#downloads) names the files it places with
+this format. Files already in your library are never renamed.
 
-## Release search
+## Release search and grabbing
 
-Author and book pages can search your configured indexers for releases.
-Results are search-only: they carry release metadata and download links —
-**grab-and-download lands with the download-client milestone (M10)**.
+Author and book pages can search your configured indexers for releases. On
+book pages, admins can **grab** a result, which sends it to a download
+client, and see the book's grab history.
+
+Monitored books without a file are also searched for **automatically**,
+unless the book is already matched to an item in your media server. Upgrade
+candidates are not: grab those by hand from the book page. See
+[Downloads](/architecture#downloads) for how auto-search and import work.
 
 ## Library import
 
@@ -93,10 +98,10 @@ Items that cannot be attributed are reported with static reason codes
 |---|---|
 | `/books` | Author grid and the wanted view |
 | `/books/authors/:id` | Author detail with books and release search |
-| `/books/books/:id` | Book detail with editions and release search |
+| `/books/books/:id` | Book detail with editions, release search and grabs |
 | `/settings/books` | Book settings tab: quality profiles (per author), naming |
 
-Reads are available to any signed-in user; imports, regrade, naming,
+Reads are available to any signed-in user; imports, regrade, grabs, naming,
 monitored toggles, and profile assignment are **admin-only** (the book
 settings tab and author/book pages — module settings follow the
 [settings architecture](/architecture#settings-architecture)).
@@ -104,8 +109,9 @@ settings tab and author/book pages — module settings follow the
 ## Limits worth knowing
 
 - Book-library syncing requires **Jellyfin** (Plex has no books mapping).
-- Wanted lists are upgrade-candidates-only (no missing-files half yet).
+- The wanted view lists upgrade candidates only. Missing items are searched
+  for automatically but not listed there yet.
 - No manual identify and no metadata-refresh job — matching happens at
   import; lookups are on demand.
 - No EPUB/PDF file reading during import.
-- No grabbing/downloading and no file renaming yet (both M10).
+- Files already in your library are never renamed.

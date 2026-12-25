@@ -44,17 +44,23 @@ and tracks inherit the artist's profile. Every artist starts on the seeded
 assignment is missing. Editing, deleting, or reassigning a profile
 automatically enqueues a **regrade** job.
 
-## Naming (preview)
+## Naming
 
-Music naming formats are configurable with a live **preview**. *Actually
-renaming files on disk arrives with milestone M10*; today the naming surface
-is preview-only.
+Music naming formats are configurable with a live **preview**.
+[Download import](/architecture#downloads) names the files it places with
+this format. Files already in your library are never renamed.
 
-## Release search
+## Release search and grabbing
 
-Artist and album pages can search your configured indexers for releases.
-Results are search-only: they carry release metadata and download links —
-**grab-and-download lands with the download-client milestone (M10)**.
+Artist and album pages can search your configured indexers for releases. On
+album pages, admins can **grab** a result, which sends it to a download
+client, and see the album's grab history.
+
+Monitored albums with missing tracks are also searched for
+**automatically**, unless the album is already matched to an item in your
+media server. Upgrade candidates are not: grab those by hand from the album
+page. See [Downloads](/architecture#downloads) for how auto-search and
+import work.
 
 ## Library import
 
@@ -86,18 +92,19 @@ ones may need the media server's own MusicBrainz tagging to help.
 |---|---|
 | `/music` | Artist grid and the wanted view |
 | `/music/artists/:id` | Artist detail with albums and release search |
-| `/music/albums/:id` | Album detail with tracks and release search |
+| `/music/albums/:id` | Album detail with tracks, release search and grabs |
 | `/settings/music` | Music settings tab: quality profiles (per artist), naming |
 
-Reads are available to any signed-in user; imports, regrade, naming,
+Reads are available to any signed-in user; imports, regrade, grabs, naming,
 monitored toggles, and profile assignment are **admin-only** (the music
 settings tab and artist/album pages — module settings follow the
 [settings architecture](/architecture#settings-architecture)).
 
 ## Limits worth knowing
 
-- Wanted lists are upgrade-candidates-only (no missing-files half yet).
+- The wanted view lists upgrade candidates only. Missing items are searched
+  for automatically but not listed there yet.
 - No manual identify and no metadata-refresh job — matching happens at
   import; lookups are on demand.
 - No audio-tag reading during import.
-- No grabbing/downloading and no file renaming yet (both M10).
+- Files already in your library are never renamed.
