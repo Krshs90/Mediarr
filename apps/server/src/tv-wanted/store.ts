@@ -36,6 +36,15 @@ export interface TvWantedStore {
     limit: number,
     excludeIds: ReadonlySet<string>,
   ): Promise<TvWantedEpisodeRow[]>;
+  /**
+   * The season's file-less episodes among `episodeNumbers` — what a release
+   * covering several episodes will fill, beyond the one it was searched for.
+   */
+  missingEpisodeIds(
+    seriesId: string,
+    seasonNumber: number,
+    episodeNumbers: number[],
+  ): Promise<string[]>;
   /** Stamps the search time so the cooldown applies; empty input is a no-op. */
   markSearched(episodeIds: string[], at: Date): Promise<void>;
 }
@@ -85,6 +94,26 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
         )
         .limit(limit);
       return rows;
+    },
+
+    async missingEpisodeIds(seriesId, seasonNumber, episodeNumbers) {
+      if (episodeNumbers.length === 0) {
+        return [];
+      }
+      const rows = await db
+        .select({ episodeId: episodes.id })
+        .from(episodes)
+        .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
+        .where(
+          and(
+            eq(seasons.seriesId, seriesId),
+            eq(seasons.seasonNumber, seasonNumber),
+            inArray(episodes.episodeNumber, episodeNumbers.map(String)),
+            isNull(episodes.filePath),
+            isNull(episodes.mediaItemId),
+          ),
+        );
+      return rows.map((row) => row.episodeId);
     },
 
     async markSearched(episodeIds, at) {

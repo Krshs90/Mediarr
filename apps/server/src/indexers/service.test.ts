@@ -65,9 +65,16 @@ function createFakeStore(initial: IndexerRow[] = []): IndexerStore {
       rows.splice(index, 1);
       return true;
     },
-    async setHealth(id, health) {
+    async setHealth(id, health, probed) {
       const row = rows.find((candidate) => candidate.id === id);
-      if (row) row.health = health;
+      if (!row) return;
+      const unchanged =
+        probed === undefined ||
+        (row.protocol === probed.protocol &&
+          row.definition === probed.definition &&
+          row.baseUrl === probed.baseUrl &&
+          row.apiKey === probed.apiKey);
+      if (unchanged) row.health = health;
     },
   };
 }
@@ -366,6 +373,61 @@ describe('indexer health test (issue #79)', () => {
       name: 'probe-target',
       checkedAt: expect.any(String),
     });
+  });
+
+  it('drops the outcome of a probe that an edit overtook', async () => {
+    const seeded = seedWithKey();
+    // Snapshot reads, like Postgres: the probe must not see the edit through
+    // a shared object.
+    const base = createFakeStore([seeded]);
+    const store: IndexerStore = {
+      ...base,
+      getById: async (id) => {
+        const row = await base.getById(id);
+        return row && { ...row };
+      },
+    };
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      fetchImpl: async () => {
+        await service.update(seeded.id, {
+          ...BASE_REQUEST,
+          baseUrl: 'https://corrected.example.org/api',
+        });
+        throw new Error('the old URL is dead');
+      },
+    });
+    const result = await service.test(seeded.id);
+
+    expect(result.ok).toBe(false);
+    const row = await store.getById(seeded.id);
+    expect(row?.baseUrl).toBe('https://corrected.example.org/api');
+    expect(row?.health).toBeNull();
+  });
+
+  it('requests a check after saving an enabled indexer only', async () => {
+    const store = createFakeStore();
+    const requested: string[] = [];
+    const service = createIndexerService({
+      store,
+      credentialKey: TEST_KEY,
+      requestCheck: async (id) => {
+        // By now the old outcome must be gone, or it could wipe the new one.
+        expect((await store.getById(id))?.health).toBeNull();
+        requested.push(id);
+      },
+    });
+    const created = await service.create(BASE_REQUEST);
+    expect(requested).toEqual([created.id]);
+
+    await store.setHealth(created.id, { ok: true, checkedAt: '2026-12-12T00:00:00.000Z' });
+    await service.update(created.id, BASE_REQUEST);
+    expect(requested).toEqual([created.id, created.id]);
+
+    await service.update(created.id, { ...BASE_REQUEST, enabled: false });
+    await service.create({ ...BASE_REQUEST, name: 'Disabled', enabled: false });
+    expect(requested).toHaveLength(2);
   });
 
   it('maps a 401 to invalid_api_key and persists it', async () => {

@@ -203,11 +203,13 @@ export function createMediaServerService(deps: MediaServerServiceDeps): MediaSer
       if (!row.credential) {
         throw new MediaServerError(400, 'credential_required');
       }
+      const probed = { type: row.type, url: row.url, credential: row.credential };
       const token = decryptSecret(requireCredentialKey(), row.credential);
       const outcome = await probe(row.type, row.url, token);
       const result = outcomeToResult(outcome);
-      // Persist so the health sweep and the UI share one source of truth.
-      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });
+      // Persist so the health sweep and the UI share one source of truth —
+      // unless the row was edited while the probe ran.
+      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() }, probed);
       return result;
     },
 

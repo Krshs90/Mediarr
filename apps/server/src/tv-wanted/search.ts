@@ -115,14 +115,16 @@ async function resolveProfileQualities(
  * Searches one episode and grabs the best compliant release, if any. The
  * parsers are the import engine's own (#87/#98) — a release that can't be
  * parsed to this series and episode is never auto-grabbed, the same
- * never-guess posture the library attribution uses.
+ * never-guess posture the library attribution uses. Returns the ids of the
+ * episodes the grab covers — a pack fills more than the one searched for —
+ * or an empty list when nothing was grabbed.
  */
 async function searchAndGrab(
   deps: TvWantedSearchDeps,
   episode: TvWantedEpisodeRow,
   qualities: TvQuality[],
   now: Date,
-): Promise<boolean> {
+): Promise<string[]> {
   // The budget filter admits single-episode rows only, so the number is safe.
   const targetEpisode = Number(episode.episodeNumber);
   const query = `${episode.seriesTitle} S${pad2(episode.seasonNumber)}E${pad2(targetEpisode)}`;
@@ -137,6 +139,8 @@ async function searchAndGrab(
   const existing = await deps.grabStore.grabsByGuids('tv', guids);
 
   let best: IndexerRelease | null = null;
+  // Every candidate's parsed episodes, so the winner's coverage is at hand.
+  const coverage = new Map<IndexerRelease, number[]>();
   for (const release of response.results) {
     if (!isGrabbableLink(release.downloadUrl)) {
       continue;
@@ -170,11 +174,24 @@ async function searchAndGrab(
     ) {
       continue;
     }
+    coverage.set(release, parsed.episodes);
     best = pickBetterRelease(best, release);
   }
 
   if (best === null) {
-    return false;
+    return [];
+  }
+  const covered = coverage.get(best) ?? [];
+  const episodeIds = new Set([episode.episodeId]);
+  if (covered.length > 1) {
+    const missing = await deps.wantedStore.missingEpisodeIds(
+      episode.seriesId,
+      episode.seasonNumber,
+      covered,
+    );
+    for (const id of missing) {
+      episodeIds.add(id);
+    }
   }
   await deps.grabService.grab(
     {
@@ -186,9 +203,9 @@ async function searchAndGrab(
       category: best.category,
       seriesId: episode.seriesId,
     },
-    { episodeIds: [episode.episodeId] },
+    { episodeIds: [...episodeIds] },
   );
-  return true;
+  return [...episodeIds];
 }
 
 export async function runTvWantedSearch(
@@ -236,7 +253,13 @@ export async function runTvWantedSearch(
   // One profile read per distinct series, cached for the sweep.
   const profileCache = new Map<string, TvQuality[] | null>();
   const searchedIds: string[] = [];
+  // Episodes an earlier grab of this sweep already covers: `inFlight` was
+  // read before it, and searching them again would grab a second pack.
+  const coveredIds = new Set<string>();
   for (const episode of targets) {
+    if (coveredIds.has(episode.episodeId)) {
+      continue;
+    }
     try {
       const qualities = await resolveProfileQualities(deps, profileCache, episode);
       if (qualities === null) {
@@ -245,8 +268,12 @@ export async function runTvWantedSearch(
         continue;
       }
       searchedIds.push(episode.episodeId);
-      if (await searchAndGrab(deps, episode, qualities, now)) {
+      const grabbedIds = await searchAndGrab(deps, episode, qualities, now);
+      if (grabbedIds.length > 0) {
         summary.grabbed += 1;
+      }
+      for (const id of grabbedIds) {
+        coveredIds.add(id);
       }
       summary.searched += 1;
     } catch (error) {

@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import type {
   MediaServerDto,
   MediaServerRequest,
@@ -144,11 +145,11 @@ export function MediaServersManager() {
                 >
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={server.name}
+                  consequence="Its libraries and synced items will also be removed."
                   disabled={deleteMutation.isPending}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(server.id, {
                       onSuccess: () =>
@@ -156,9 +157,7 @@ export function MediaServersManager() {
                       onError: (error) => setActionError(apiErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );
@@ -221,6 +220,15 @@ function ServerForm({
   const testMutation = useMutation({
     mutationFn: (body: MediaServerRequest) => api.testMediaServerConfig(body),
   });
+  const testSavedMutation = useMutation({
+    mutationFn: (id: string) => api.testMediaServer(id),
+    // The test result is persisted server-side; refetch so the row's health
+    // line follows it. Set here, not on mutate(), so it still runs when the
+    // form closes before the probe ends.
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['media-servers'] });
+    },
+  });
 
   // Empty credential fields are omitted: on create the server rejects with
   // credential_required; on edit the stored credential is kept.
@@ -248,6 +256,21 @@ function ServerForm({
 
   function handleTest() {
     setError(null);
+    const hasNewCredential =
+      Boolean(token) || (type === 'jellyfin' && (Boolean(username) || Boolean(password)));
+    const unchangedTarget = initial !== null && initial.type === type && initial.url === url;
+    // Only reuse the stored credential when URL and type are unchanged so it
+    // can never be sent to a different host (#295).
+    if (unchangedTarget && !hasNewCredential) {
+      testSavedMutation.mutate(initial.id, {
+        onSuccess: (result) => setTestResult(result),
+        onError: (err) => {
+          setTestResult(null);
+          setError(apiErrorText(err));
+        },
+      });
+      return;
+    }
     testMutation.mutate(buildRequest(), {
       onSuccess: (result) => setTestResult(result),
       onError: (err) => {
@@ -390,7 +413,7 @@ function ServerForm({
         <button
           type="button"
           className={secondaryButtonClass}
-          disabled={testMutation.isPending}
+          disabled={testMutation.isPending || testSavedMutation.isPending}
           onClick={handleTest}
         >
           Test connection
