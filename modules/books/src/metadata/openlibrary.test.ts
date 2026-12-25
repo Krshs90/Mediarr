@@ -421,6 +421,11 @@ describe('createOpenLibraryClient — caching + throttling', () => {
       now: () => currentTime,
       sleep: async (ms) => {
         slept.push(ms);
+        // Yield a macrotask (like real setTimeout) so the preceding fetch starts
+        // before the fake clock advances.
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
         currentTime += ms;
       },
       minRequestIntervalMs: 1_100,
