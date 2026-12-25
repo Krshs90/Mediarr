@@ -36,6 +36,7 @@
     "db:migrate": "npm run db:migrate -w @mediarr/db",
     "verify:import": "node scripts/tv-import-e2e.mjs",
     "verify:calendar": "node scripts/tv-calendar-e2e.mjs",
+    "verify:prune": "node scripts/prune-cleanup-e2e.mjs",
     "verify:quality-profiles": "node scripts/quality-profiles-e2e.mjs",
     "verify:series": "node scripts/tv-series-e2e.mjs",
     "check:codeql": "bash scripts/check-codeql.sh",

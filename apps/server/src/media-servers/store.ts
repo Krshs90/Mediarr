@@ -1,6 +1,7 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { MediaServerHealth, MediaServerType } from '@mediarr/shared';
+import { clearModuleFileState } from '../libraries/prune-cleanup.js';
 
 /**
  * Minimal persistence surface the media-server service needs, so credential
@@ -32,6 +33,13 @@ export interface MediaServerStore {
     id: string,
     patch: { name?: string; type?: MediaServerType; url?: string; credential?: string | null },
   ): Promise<MediaServerRow | null>;
+  /**
+   * Removes a media server row; its libraries and items go with it via the
+   * FK cascades. The module rows linked to the pruned items get their file
+   * state cleared first (#277) — the cascades alone would leave stale
+   * file_path/quality behind and hide the rows from every "missing"
+   * predicate.
+   */
   remove(id: string): Promise<boolean>;
   /** Persists (or clears, with null) the last health-check outcome. */
   setHealth(id: string, health: MediaServerHealth | null): Promise<void>;
@@ -66,6 +74,28 @@ export function createMediaServerStore(db: MediarrDb): MediaServerStore {
       return updated ?? null;
     },
     async remove(id) {
+      // #277: clear the module file state before the cascades delete the
+      // items — once they are gone the FK has nulled the module rows'
+      // links, and those rows can no longer be found by item id.
+      const libraries = await db
+        .select({ id: schema.mediaLibraries.id })
+        .from(schema.mediaLibraries)
+        .where(eq(schema.mediaLibraries.mediaServerId, id));
+      if (libraries.length > 0) {
+        const doomed = await db
+          .select({ id: schema.mediaItems.id })
+          .from(schema.mediaItems)
+          .where(
+            inArray(
+              schema.mediaItems.mediaLibraryId,
+              libraries.map((row) => row.id),
+            ),
+          );
+        await clearModuleFileState(
+          db,
+          doomed.map((row) => row.id),
+        );
+      }
       const deleted = await db
         .delete(schema.mediaServers)
         .where(eq(schema.mediaServers.id, id))
