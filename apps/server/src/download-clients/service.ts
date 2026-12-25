@@ -217,7 +217,9 @@ export function normalizeRemotePathMappings(
   return mappings.map((mapping) => {
     const clientPath = normalizeMappingPath(mapping.clientPath);
     const serverPath = normalizeMappingPath(mapping.serverPath);
-    if (seen.has(clientPath)) {
+    // A client path of '/' would match every path — a configuration
+    // mistake, not a mapping. As the server path it is a real target.
+    if (clientPath === '/' || seen.has(clientPath)) {
       throw new DownloadClientError(400, 'invalid_request');
     }
     seen.add(clientPath);
@@ -232,11 +234,7 @@ function normalizeMappingPath(value: string): string {
     throw new DownloadClientError(400, 'invalid_request');
   }
   const stripped = trimmed.replace(/\/+$/, '');
-  // '/' alone would match every path — a configuration mistake, not a mapping.
-  if (stripped === '') {
-    throw new DownloadClientError(400, 'invalid_request');
-  }
-  return stripped;
+  return stripped === '' ? '/' : stripped;
 }
 
 /** The credential pair rule: both fields or neither, never one alone. */

@@ -1955,6 +1955,59 @@ describe('remote path mappings (#336)', () => {
     expect(harness.rows[0]?.reason).toBe('io_error');
   });
 
+  it('maps onto the server root', async () => {
+    const harness = tvHarness({
+      remotePathMappings: [{ clientPath: '/dl', serverPath: '/' }],
+      files: { t1: [{ name: 'Show.S01E02.1080p.mkv', size: 2048, complete: true }] },
+    });
+    harness.fs.addFile('/Show.S01E02.1080p.mkv', 2048);
+
+    expect(await harness.run()).toMatchObject({ imported: 1, failed: 0 });
+  });
+
+  it.each([
+    { moduleId: 'books' as const, name: 'Dune.epub' },
+    { moduleId: 'music' as const, name: '01 - Song.flac' },
+  ])('never takes the $moduleId attribution from the server-side mount', async ({ moduleId, name }) => {
+    // A loose file: '/dl' alone names nobody, and mapping it to a deeper
+    // directory must not turn 'data' and 'torrents' into names.
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [torrent({ id: 't1', category: moduleId, downloadPath: '/dl' })],
+          files: { t1: [{ name, size: 2048, complete: true }] },
+          remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/torrents' }],
+        },
+      ],
+      rootFolders: [rootFolder(moduleId, '/library')],
+    });
+    harness.fs.addFile(`/data/torrents/${name}`, 2048);
+
+    expect(await harness.run()).toMatchObject({ imported: 0, failed: 1, filesImported: 0 });
+    expect(harness.rows[0]?.reason).toBe('unparseable');
+  });
+
+  it('still reads the directories a torrent brings along', async () => {
+    const harness = createHarness({
+      clients: [
+        {
+          id: 'c1',
+          torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })],
+          files: {
+            t1: [{ name: 'Frank Herbert/Dune (1965)/dune.epub', size: 2048, complete: true }],
+          },
+          remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/torrents' }],
+        },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+    });
+    harness.fs.addFile('/data/torrents/Frank Herbert/Dune (1965)/dune.epub', 2048);
+
+    expect(await harness.run()).toMatchObject({ imported: 1, failed: 0, filesImported: 1 });
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')).toBeDefined();
+  });
+
   it('applies the mappings on a manual retry too', async () => {
     const harness = tvHarness({
       remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/dl' }],

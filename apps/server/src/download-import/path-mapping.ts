@@ -37,7 +37,9 @@ export function resolveClientPath(
   if (best === null) {
     return clientPath;
   }
-  return best.serverPath + clientPath.slice(best.prefix.length);
+  const resolved = best.serverPath + clientPath.slice(best.prefix.length);
+  // A server path of '/' strips to nothing: the prefix itself is the root.
+  return resolved === '' ? '/' : resolved;
 }
 
 function stripTrailingSlashes(value: string): string {

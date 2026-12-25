@@ -51,6 +51,12 @@ describe('resolveClientPath (#336)', () => {
     );
   });
 
+  it('maps onto the server root', () => {
+    const mappings = [{ clientPath: '/mnt/user', serverPath: '/' }];
+    expect(resolveClientPath('/mnt/user/downloads/Show', mappings)).toBe('/downloads/Show');
+    expect(resolveClientPath('/mnt/user', mappings)).toBe('/');
+  });
+
   it('never matches a root-only entry', () => {
     expect(
       resolveClientPath('/downloads/Show', [{ clientPath: '/', serverPath: '/data' }]),

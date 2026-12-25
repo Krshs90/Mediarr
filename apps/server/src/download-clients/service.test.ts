@@ -826,6 +826,15 @@ describe('remote path mappings (#336)', () => {
     ).toBe('400:invalid_request');
   });
 
+  it('accepts the server root as a target, but not as a client path', () => {
+    expect(normalizeRemotePathMappings([{ clientPath: '/mnt/user/', serverPath: '/' }])).toEqual([
+      { clientPath: '/mnt/user', serverPath: '/' },
+    ]);
+    expect(() =>
+      normalizeRemotePathMappings([{ clientPath: '//', serverPath: '/data' }]),
+    ).toThrow('invalid_request');
+  });
+
   it('normalizeRemotePathMappings trims, strips separators and keeps order', () => {
     expect(
       normalizeRemotePathMappings([
