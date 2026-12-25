@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { TvEpisodeQuality } from '@mediarr/shared';
 import { replaceSeriesTmdbId } from '../series/replace-tmdb-id.js';
@@ -44,11 +44,20 @@ export interface TvEpisodeWrite {
   seasonId: string;
   /** Text episode number: single ("5") — multi-episode files write one row per number. */
   episodeNumber: string;
+  /** Null when the item's title isn't this episode's own: a stored title is kept. */
   title: string | null;
   mediaItemId: string;
   filePath: string;
   /** Graded filename quality (issue #110); null when no tokens parse. */
   quality: TvEpisodeQuality | null;
+}
+
+/** An episode row currently linked to a synced item. */
+export interface TvEpisodeLinkRow {
+  id: string;
+  seasonId: string;
+  episodeNumber: string;
+  mediaItemId: string;
 }
 
 export interface TvImportStore {
@@ -76,7 +85,14 @@ export interface TvImportStore {
   createSeason(seriesId: string, seasonNumber: number): Promise<TvSeriesRow>;
   /** Insert-or-update by (seasonId, episodeNumber); re-imports refresh the file link. */
   upsertEpisode(row: TvEpisodeWrite): Promise<void>;
+  /** Every episode row linked to a synced item. */
+  listEpisodeLinks(): Promise<TvEpisodeLinkRow[]>;
+  /** Drops the file state of rows whose item no longer covers them; empty input is a no-op. */
+  clearEpisodeFiles(episodeIds: string[]): Promise<void>;
 }
+
+/** Keeps single statements well under the Postgres parameter limit. */
+const CLEAR_BATCH_SIZE = 500;
 
 export function createTvImportStore(db: MediarrDb): TvImportStore {
   return {
@@ -209,12 +225,35 @@ export function createTvImportStore(db: MediarrDb): TvImportStore {
         .onConflictDoUpdate({
           target: [schema.tvEpisodes.seasonId, schema.tvEpisodes.episodeNumber],
           set: {
-            title: row.title,
+            ...(row.title === null ? {} : { title: row.title }),
             mediaItemId: row.mediaItemId,
             filePath: row.filePath,
             quality: row.quality,
           },
         });
+    },
+
+    async listEpisodeLinks() {
+      const rows = await db
+        .select({
+          id: schema.tvEpisodes.id,
+          seasonId: schema.tvEpisodes.seasonId,
+          episodeNumber: schema.tvEpisodes.episodeNumber,
+          mediaItemId: schema.tvEpisodes.mediaItemId,
+        })
+        .from(schema.tvEpisodes)
+        .where(isNotNull(schema.tvEpisodes.mediaItemId));
+      // isNotNull is a SQL filter, not a TS narrowing.
+      return rows.filter((row): row is TvEpisodeLinkRow => row.mediaItemId !== null);
+    },
+
+    async clearEpisodeFiles(episodeIds) {
+      for (let i = 0; i < episodeIds.length; i += CLEAR_BATCH_SIZE) {
+        await db
+          .update(schema.tvEpisodes)
+          .set({ mediaItemId: null, filePath: null, quality: null })
+          .where(inArray(schema.tvEpisodes.id, episodeIds.slice(i, i + CLEAR_BATCH_SIZE)));
+      }
     },
   };
 }
