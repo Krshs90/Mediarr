@@ -46,6 +46,7 @@ export {
   parseSeriesTitle,
   type FilenameParseResult,
 } from './import/filename.js';
+export { replaceSeriesTmdbId, type TvTmdbReplaceOutcome } from './series/replace-tmdb-id.js';
 export { isUpgrade, meetsProfile, qualityRank } from './quality/grade.js';
 export { runTvRegrade, type TvRegradeSummary } from './quality/regrade.js';
 export {

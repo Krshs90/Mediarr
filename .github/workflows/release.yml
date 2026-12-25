@@ -17,6 +17,12 @@ name: Release
 # packages and signs images, so a moved or rewritten tag must not be able
 # to change what it runs. The trailing `# <tag>` comments record the
 # version; Dependabot's weekly github-actions updates propose new pins.
+#
+# The BuildKit builder image is pinned the same way (issue #326):
+# setup-buildx-action defaults to the movable tag
+# moby/buildkit:buildx-stable-1, and the images built with it are the ones
+# this job signs. No Dependabot ecosystem scans workflow YAML for images,
+# so that pin is updated by hand.
 
 on:
   push:
@@ -161,6 +167,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          # Pin the builder image (issue #326); manual update, see header.
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -200,6 +209,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          # Pin the builder image (issue #326); manual update, see header.
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -326,6 +338,9 @@ jobs:
           REPO_LC: ${{ needs.context.outputs.repo_lc }}
           SUFFIX: ${{ needs.context.outputs.suffix }}
         run: |
+          # $GITHUB_* env vars, not GitHub expression syntax: expressions
+          # are substituted before the shell runs, and a branch name may
+          # contain $(...) — that would execute here (issue #326).
           echo "Dry run complete: signed + attested ghcr.io/$REPO_LC-server:$SUFFIX and ghcr.io/$REPO_LC-web:$SUFFIX (no latest, no GitHub Release)."
           echo "Verify like a third party would (see RELEASE.md):"
-          echo "cosign verify ghcr.io/$REPO_LC-server:$SUFFIX --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/heads/${{ github.ref_name }}$'"
+          echo "cosign verify ghcr.io/$REPO_LC-server:$SUFFIX --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/$GITHUB_REF_NAME$'"

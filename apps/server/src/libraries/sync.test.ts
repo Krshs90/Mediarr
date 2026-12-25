@@ -178,15 +178,17 @@ const SECTIONS_TWO_MOVIES = `<?xml version="1.0" encoding="UTF-8"?>
   <Directory key="2" title="More Movies" type="movie"/>
 </MediaContainer>`;
 
+// Real Plex lists movie-section items as <Video> elements when the walker
+// requests them with the documented type=1 filter (issue #275).
 const PAGE_10_11 = `<MediaContainer totalSize="2">` +
-  `<Metadata ratingKey="10" title="Movie A" type="movie" year="2020" updatedAt="1733040000"/>` +
-  `<Metadata ratingKey="11" title="Movie B" type="movie" updatedAt="1733126400"/>` +
+  `<Video ratingKey="10" title="Movie A" type="movie" year="2020" updatedAt="1733040000"/>` +
+  `<Video ratingKey="11" title="Movie B" type="movie" updatedAt="1733126400"/>` +
   `</MediaContainer>`;
 
 const PAGE_10V2_12_13 = `<MediaContainer totalSize="3">` +
-  `<Metadata ratingKey="10" title="Movie A v2" type="movie" updatedAt="1733212800"/>` +
-  `<Metadata ratingKey="12" title="Movie C" type="movie" updatedAt="1733040000"/>` +
-  `<Metadata ratingKey="13" title="Bare" type="movie"/>` +
+  `<Video ratingKey="10" title="Movie A v2" type="movie" updatedAt="1733212800"/>` +
+  `<Video ratingKey="12" title="Movie C" type="movie" updatedAt="1733040000"/>` +
+  `<Video ratingKey="13" title="Bare" type="movie"/>` +
   `</MediaContainer>`;
 
 function plexDeps(store: LibraryStore, fetchImpl: HttpFetch, servers: MediaServerRow[] = [plexServerRow()]) {

@@ -131,7 +131,13 @@ async function syncLibraryRow(
     const cursors = await deps.libraryStore.getItemCursors(library.id);
     const discovered: DiscoveredItem[] =
       server.type === 'plex'
-        ? await walkPlexItems(server.url, library.externalId, token, fetchImpl)
+        ? await walkPlexItems(
+            server.url,
+            library.externalId,
+            library.contentType,
+            token,
+            fetchImpl,
+          )
         : await walkJellyfinItems(server.url, token, library.externalId, fetchImpl);
 
     // A dedupe-by-id pass: a server repeating an id within one walk must not
