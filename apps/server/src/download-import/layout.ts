@@ -8,12 +8,14 @@ import {
 import { renderBookEditionFileName } from '@mediarr/module-books';
 import { renderEpisodeFileName } from '@mediarr/module-tv';
 import { renderMovieFileName } from '@mediarr/module-movies';
-import { renderMusicTrackFileName } from '@mediarr/module-music';
+import { renderMusicTrackFileName, type MusicPathOptions } from '@mediarr/module-music';
 import {
   attributeBookFile,
   attributeMovieFile,
   attributeMusicFile,
   attributeTvFile,
+  type BookGrabScope,
+  type MusicGrabScope,
 } from './attribution.js';
 
 /**
@@ -112,6 +114,39 @@ function padSeason(seasonNumber: number): string {
   return String(seasonNumber).padStart(2, '0');
 }
 
+/** Runs up to this long list every episode ("02E03E04"); longer ones render as a range. */
+const MAX_LISTED_RUN = 3;
+
+/**
+ * The episode list as the renderer's episode text. Short lists join with
+ * "-" and render scene-style: [2,3] → "02E03" (#111). A longer run of
+ * consecutive episodes becomes "01-E10": listing each one can push the file
+ * name past the filesystem's 255-byte limit. The filename parser expands
+ * the range again, so a library import still sees every episode.
+ */
+function episodeText(episodes: number[]): string {
+  const runs: number[][] = [];
+  for (const episode of episodes) {
+    const run = runs.at(-1);
+    if (run !== undefined && run.at(-1) === episode - 1) {
+      run.push(episode);
+    } else {
+      runs.push([episode]);
+    }
+  }
+  if (runs.every((run) => run.length <= MAX_LISTED_RUN)) {
+    return episodes.join('-');
+  }
+  const pad = (episode: number | undefined) => String(episode).padStart(2, '0');
+  return runs
+    .map((run) =>
+      run.length > MAX_LISTED_RUN
+        ? `${pad(run[0])}-E${pad(run.at(-1))}`
+        : run.map(pad).join('E'),
+    )
+    .join('E');
+}
+
 export function renderTvTarget(
   attribution: { seriesTitle: string; seasonNumber: number; episodes: number[] },
   rootPath: string,
@@ -124,8 +159,7 @@ export function renderTvTarget(
     renderEpisodeFileName(format, {
       seriesTitle: attribution.seriesTitle,
       seasonNumber: attribution.seasonNumber,
-      // Multi-episode files render scene-style: [2,3] → "02E03" (#111).
-      episodeNumber: attribution.episodes.join('-'),
+      episodeNumber: episodeText(attribution.episodes),
       // Episode titles arrive with the post-sync import — empty at placement.
       title: null,
     }),
@@ -199,6 +233,19 @@ export function renderBookTarget(
 }
 
 /**
+ * What the pipeline knows about a file that its path doesn't say. The
+ * scopes (#280) are the album/book names a grab recorded: absent or null =
+ * nothing recorded — the folder parse stands alone. The video modules
+ * ignore all of it.
+ */
+export interface PlanContext {
+  musicScope?: MusicGrabScope | null;
+  bookScope?: BookGrabScope | null;
+  /** How to read a music path; the scope outranks the names it yields. */
+  musicPath?: MusicPathOptions;
+}
+
+/**
  * Plans one file's landing spot: attribution + layout in a single
  * per-module step (the pipeline knows the torrent's module). null means
  * the layout can't attribute the file — the pipeline skips it and counts
@@ -209,6 +256,7 @@ export function planTarget(
   filePath: string,
   rootPath: string,
   format: string,
+  context?: PlanContext,
 ): LayoutTarget | null {
   switch (moduleId) {
     case 'tv': {
@@ -224,13 +272,17 @@ export function planTarget(
         : null;
     }
     case 'music': {
-      const attribution = attributeMusicFile(filePath);
+      const attribution = attributeMusicFile(
+        filePath,
+        context?.musicScope ?? null,
+        context?.musicPath,
+      );
       return attribution.kind === 'parsed'
         ? renderMusicTarget(attribution, rootPath, format, filePath)
         : null;
     }
     case 'books': {
-      const attribution = attributeBookFile(filePath);
+      const attribution = attributeBookFile(filePath, context?.bookScope ?? null);
       return attribution.kind === 'parsed'
         ? renderBookTarget(attribution, rootPath, format, filePath)
         : null;

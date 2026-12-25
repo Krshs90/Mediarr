@@ -8,7 +8,9 @@
  * Supported patterns (case-insensitive, separators . _ - + and spaces all
  * normalize the same):
  *   - S01E02 / S1E2 / "S01 E02"
- *   - multi-episode: S01E02E03, S01E02-E03, S01E02 03
+ *   - S01-E02 / "S01 - E02"
+ *   - multi-episode: S01E02E03, S01E02 03
+ *   - ranges, expanded: S01E02-E05, S01E02-05, "S01E02 - E05"
  *   - 1x02 shorthand
  *   - S00Exx → season 0 (specials)
  *
@@ -30,16 +32,23 @@ export type FilenameParseResult =
   | { kind: 'unparsed'; reason: FilenameParseReason };
 
 /**
- * SxxExx with optional multi-episode continuations. The continuation
- * captures a flat run of e/whitespace/digit characters (no nested
- * quantifiers — see issue #100); collectEpisodes extracts the episode
- * numbers from it afterwards. The trailing lookahead keeps quality tokens
+ * SxxExx with optional multi-episode continuations. The season and episode
+ * halves may be hyphenated ("S01-E02", "S01 - E02"). The continuation
+ * captures a flat run of e/whitespace/hyphen/digit characters (no nested
+ * quantifiers — see issue #100); collectEpisodes decides afterwards which
+ * of its numbers are episodes. The trailing lookahead keeps quality tokens
  * out ("1080p" can't become an episode number). A bare-number continuation
  * like " 720" is indistinguishable from an episode number and parsed as
  * one — documented trade-off.
  */
 const SEASON_EPISODE_PATTERN =
-  /(?:^|[^0-9a-z])s(\d{1,3})\s*e(\d{1,3})([e\s\d]*)(?![0-9a-z])/gi;
+  /(?:^|[^0-9a-z])s(\d{1,3})[\s-]*e(\d{1,4})(?!\d)([-e\s\d]*)(?![0-9a-z])/gi;
+
+/**
+ * Widest range that expands into its intermediate episodes. A bare number
+ * further away is not an episode ("S01E01-2024" ends in a year).
+ */
+const MAX_EPISODE_RANGE_SPAN = 50;
 
 /** 1x02 shorthand; the lookbehind keeps "1080x1920"-style resolutions out. */
 const SHORTHAND_PATTERN = /(?<![0-9])(\d{1,3})x(\d{1,3})(?![0-9a-z])/gi;
@@ -62,19 +71,57 @@ function normalize(name: string): string {
   return stripExtension(name).toLowerCase().replaceAll(/[._+-]+/g, ' ').trim();
 }
 
+/** Release separators (. _ +) become spaces while keeping hyphens for episode ranges. */
+function normalizeForEpisodes(name: string): string {
+  return stripExtension(name).toLowerCase().replaceAll(/[._+]+/g, ' ').trim();
+}
+
+/**
+ * Reads the episode numbers out of a continuation, left to right. The text
+ * in front of each number decides what it is:
+ *   - an "e" ("E03", "-E03", " - E03") always marks an episode, and behind
+ *     a hyphen the end of a range;
+ *   - a tight hyphen ("E01-03") marks the end of a range;
+ *   - a spaced hyphen without an "e" ("S01E05 - 24 Hours") separates the
+ *     numbering from the episode title;
+ *   - a bare number of four or more digits is a year or an air date
+ *     ("S01E05.2024-01-15").
+ * The first number that is not an episode ends the numbering: whatever
+ * follows belongs to the title or the date.
+ */
 function collectEpisodes(continuation: string, first: number): number[] {
-  const episodes = [first];
-  for (const match of continuation.matchAll(/\d{1,3}/g)) {
+  const episodes = new Set([first]);
+  let last = first;
+  let cursor = 0;
+  for (const match of continuation.matchAll(/\d+/g)) {
+    const separator = continuation.slice(cursor, match.index);
+    cursor = match.index + match[0].length;
     const value = Number(match[0]);
-    if (!episodes.includes(value)) {
-      episodes.push(value);
+    const prefixed = separator.endsWith('e');
+    const hyphenated = separator.includes('-');
+    const span = value - last;
+    const expands = hyphenated && span > 0 && span <= MAX_EPISODE_RANGE_SPAN;
+
+    if (!prefixed) {
+      const isEpisode = hyphenated ? separator === '-' && expands : match[0].length < 4;
+      if (!isEpisode) {
+        break;
+      }
     }
+    if (expands) {
+      for (let episode = last + 1; episode < value; episode++) {
+        episodes.add(episode);
+      }
+    }
+    // An explicit "e" end outside the span keeps its two ends.
+    episodes.add(value);
+    last = value;
   }
-  return episodes;
+  return [...episodes];
 }
 
 export function parseEpisodePath(path: string): FilenameParseResult {
-  const text = normalize(baseName(path));
+  const text = normalizeForEpisodes(baseName(path));
 
   const seasonTokens = [...text.matchAll(SEASON_EPISODE_PATTERN)];
   const shorthandTokens = [...text.matchAll(SHORTHAND_PATTERN)];

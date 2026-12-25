@@ -20,6 +20,7 @@ import type {
   DownloadClientTestResult,
   DownloadClientType,
   EpisodeNamingFormatParse,
+  IndexerDto,
   IndexerHealth,
   IndexerProtocol,
   IndexerTestResult,
@@ -82,6 +83,8 @@ export function syncErrorText(code: string | null): string {
       return 'Mediarr has no CREDENTIAL_KEY configured, so credentials cannot be read.';
     case 'malformed_payload':
       return 'The media server returned an unexpected payload.';
+    case 'empty_listing':
+      return 'The media server listed this library as empty, so its items were kept. Check that its drive is mounted.';
     case 'not_found':
       return 'The library or its media server no longer exists.';
     case 'internal_error':
@@ -252,11 +255,20 @@ export function indexerTestResultText(result: IndexerTestResult): string {
 
 /** User-facing text for the persisted health outcome shown on each row. */
 export function indexerHealthText(health: IndexerHealth): string {
-  if (!health.ok) {
-    return `Unhealthy — ${indexerProbeMessageText(health.message)}`;
-  }
   const when = new Date(health.checkedAt).toLocaleString();
+  if (!health.ok) {
+    return `Unhealthy — ${indexerProbeMessageText(health.message)} Checked ${when}.`;
+  }
   return `Healthy · checked ${when}`;
+}
+
+/** Polls while an enabled indexer still waits for its first check. */
+export function indexerRefetchInterval(
+  indexers: Pick<IndexerDto, 'enabled' | 'health'>[] | undefined,
+): number | false {
+  return (indexers ?? []).some((indexer) => indexer.enabled && indexer.health === null)
+    ? 3_000
+    : false;
 }
 
 /**

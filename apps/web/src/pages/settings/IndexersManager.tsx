@@ -16,6 +16,7 @@ import {
   indexerCategoriesText,
   indexerErrorText,
   indexerHealthText,
+  indexerRefetchInterval,
   indexerTestResultText,
   inputClass,
   labelClass,
@@ -25,7 +26,14 @@ import {
 
 export function IndexersManager() {
   const queryClient = useQueryClient();
-  const indexers = useQuery({ queryKey: ['indexers'], queryFn: api.indexers });
+  // The server checks a just-saved indexer in the background; polling picks
+  // that outcome up. Polling pauses when the tab is hidden (react-query
+  // default).
+  const indexers = useQuery({
+    queryKey: ['indexers'],
+    queryFn: api.indexers,
+    refetchInterval: (query) => indexerRefetchInterval(query.state.data),
+  });
   // Built-in scraper definitions (#244) feed the definition picker and the
   // site label on scraper rows.
   const definitions = useQuery({
@@ -277,10 +285,10 @@ function IndexerForm({
       setError('Pick a site definition.');
       return;
     }
-    // Scraper rows carry no categories (#244): the hidden field is skipped
-    // entirely so stale text can't leak into the request.
+    // Scraper (#244) and RSS (#243) rows carry no categories: skip the hidden
+    // field so stale text can't leak into the request or block saving.
     let categories: number[] = [];
-    if (!isScraper) {
+    if (!isScraper && !isRss) {
       const parsed = parseIndexerCategories(categoriesInput);
       if (!parsed.ok) {
         setError('Category ids must be positive integers, separated by commas.');

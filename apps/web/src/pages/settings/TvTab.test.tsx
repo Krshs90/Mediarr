@@ -96,7 +96,7 @@ describe('TvTab', () => {
     expect(await screen.findByText('HD-1080p')).toBeInTheDocument();
     expect(screen.getByLabelText('Format')).toHaveValue(EPISODE_NAMING_DEFAULT_FORMAT);
     expect(
-      screen.getByText('No tracked episodes yet — import a TV library to see a live preview.'),
+      screen.getByText('No missing episodes to preview right now.'),
     ).toBeInTheDocument();
     expect(screen.getByRole('switch', { checked: false })).toBeInTheDocument();
   });

@@ -1,7 +1,13 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+
+# Images are pinned by digest (issue #326): the release job builds and signs
+# these images, so a repointed floating tag must not be able to change what
+# they contain. Dependabot's docker ecosystem keeps the node pins current
+# (it updates digest pins in Dockerfile* files); the # syntax directive is
+# not parsed by Dependabot and is updated by hand.
 
 # ---- Base: install all workspace dependencies from the lockfile ----
-FROM node:26-alpine AS base
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS base
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
@@ -28,7 +34,7 @@ RUN npm run build -w @mediarr/shared -w @mediarr/db -w @mediarr/module-api -w @m
   && npm prune --omit=dev
 
 # ---- Runtime ----
-FROM node:26-alpine AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # release.yml bakes the pushed tag in here so the server's health endpoint
