@@ -21,7 +21,8 @@ export interface MusicWantedRow {
 
 export interface MusicWantedStore {
   /**
-   * Incomplete albums eligible for a search: monitored, not matched to a
+   * Incomplete albums eligible for a search: monitored (artist AND album,
+   * like TV's series and episode, #297), not matched to a
    * synced media-server item — the same missing definition the movie
    * sweep uses (#26's posture: media-item-linked rows are managed by the
    * sync/attribution flow, never auto-searched) — and carrying at least
@@ -63,6 +64,7 @@ export function createMusicWantedStore(db: MediarrDb): MusicWantedStore {
         .innerJoin(artists, eq(albums.artistId, artists.id))
         .where(
           and(
+            eq(artists.monitored, true),
             eq(albums.monitored, true),
             isNull(albums.mediaItemId),
             // The missing check: a track without a file, or no tracks.

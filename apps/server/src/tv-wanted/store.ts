@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -75,6 +75,8 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
           and(
             eq(series.monitored, true),
             eq(episodes.monitored, true),
+            // Specials (season 0) are never auto-searched (#297).
+            ne(seasons.seasonNumber, 0),
             // The missing-episode definition the calendar uses (#26): aired
             // and file-less. The comparison against a nullable air date
             // already excludes unaired rows.
