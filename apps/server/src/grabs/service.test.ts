@@ -132,6 +132,12 @@ function createFakeGrabStore(): FakeGrabStore {
     async findByTorrent() {
       return null;
     },
+    async findAlbumScope() {
+      return null;
+    },
+    async findBookScope() {
+      return null;
+    },
     async stampStatusByTorrent() {
       return 0;
     },

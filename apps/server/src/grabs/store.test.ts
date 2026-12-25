@@ -100,3 +100,24 @@ describe('wanted stores — excluded ids (#294)', () => {
     expect(plain?.sql).not.toContain('not in (');
   });
 });
+
+describe('download grab store — scope attribution (#280)', () => {
+  it('findAlbumScope reads the album through its artist', async () => {
+    const { db, queries } = recordingDb();
+    const scope = await createDownloadGrabStore(db).findAlbumScope('album-1');
+    expect(scope).toBeNull();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql).toContain('inner join "music_artists"');
+    // The limit is a bound parameter too.
+    expect(queries[0]?.params).toEqual(['album-1', 1]);
+  });
+
+  it('findBookScope reads the book through its author', async () => {
+    const { db, queries } = recordingDb();
+    const scope = await createDownloadGrabStore(db).findBookScope('book-1');
+    expect(scope).toBeNull();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql).toContain('inner join "book_authors"');
+    expect(queries[0]?.params).toEqual(['book-1', 1]);
+  });
+});
