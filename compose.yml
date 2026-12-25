@@ -43,6 +43,14 @@ services:
       CREDENTIAL_KEY: ${CREDENTIAL_KEY:?CREDENTIAL_KEY must be set in .env (openssl rand -hex 32)}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+    # Optional — required for download → import (since M10). Mount ONE shared
+    # host directory into the server AND your download client container, at
+    # the same path in both, so hardlink import works without copying. Keep
+    # downloads and root folders under it (e.g. /data/downloads, /data/media).
+    # The directory must be writable by the server's "node" user (UID 1000).
+    # Setup guide: docs/operations/deployment.md
+    # volumes:
+    #   - ${MEDIARR_DATA_DIR:?MEDIARR_DATA_DIR must point at the shared host directory}:/data
     depends_on:
       postgres:
         condition: service_healthy
