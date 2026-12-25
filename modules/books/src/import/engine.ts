@@ -63,6 +63,10 @@ export interface BooksImportSummary {
   editionsGraded: number;
   /** Created book rows whose year came from the path (server had none). */
   booksYearFromPath: number;
+  /** Books the reconciliation emptied and pruned (#293). */
+  booksPruned: number;
+  /** Unlinked edition shells removed because a linked edition replaced them (#293). */
+  editionShellsRemoved: number;
   /** Static reason codes only — item ids, never paths or filenames. */
   unparsed: Array<{ itemId: string; reason: BooksUnparsedReason }>;
   /** Fraction of scanned items successfully attributed; null when nothing scanned. */
@@ -143,6 +147,9 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
   const authorByName = new Map<string, BookAuthorRow | null>();
   const booksByTitle = new Map<string, BookRow[]>();
   const booksByIsbn = new Map<string, BookRefByIsbn[]>();
+  // #293: books an edition was re-linked away from during this run — the
+  // reconciliation prunes the ones no edition carries anymore.
+  const relinkedFromBooks = new Set<string>();
 
   for (const item of items) {
     const details = item.details ?? {};
@@ -254,6 +261,14 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
     // (free-text format token) and grades it onto the shared catalog
     // vocabulary; an unparseable extension stays null on both — never
     // guessed.
+    // #293: read the item's existing edition BEFORE the upsert — a re-link
+    // that moves it to a different book can leave the old book empty, and
+    // only the pre-upsert state shows where it came from.
+    const existingEdition = await store.findEditionByMediaItem(item.id);
+    if (existingEdition !== null && existingEdition.bookId !== book.bookId) {
+      relinkedFromBooks.add(existingEdition.bookId);
+    }
+
     const format = parseBookFormat(filePath);
     const quality = parseBookQuality(filePath);
     await store.upsertEdition({
@@ -272,6 +287,23 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
     attributed += 1;
   }
 
+  // #293 reconciliation, after every upsert of the run: shells a linked
+  // edition replaced go first, so the prune gate doesn't count them; then
+  // the books that a re-link or a removed shell just emptied. A book that
+  // gained an edition later in the run counts above zero and survives, and
+  // tracked-but-fileless books are never candidates (those are the wanted
+  // sweep's input).
+  const shellBookIds = await store.deleteSupersededEditionShells();
+  const editionShellsRemoved = shellBookIds.length;
+  let booksPruned = 0;
+  for (const bookId of new Set([...relinkedFromBooks, ...shellBookIds])) {
+    if ((await store.countEditionsForBook(bookId)) === 0) {
+      if (await store.deleteBook(bookId)) {
+        booksPruned += 1;
+      }
+    }
+  }
+
   return {
     itemsScanned: items.length,
     authorsCreated,
@@ -281,6 +313,8 @@ export async function runBooksImport(store: BooksImportStore): Promise<BooksImpo
     editionsWritten,
     editionsGraded,
     booksYearFromPath,
+    booksPruned,
+    editionShellsRemoved,
     unparsed,
     parseSuccessRate:
       items.length === 0 ? null : Math.round((attributed / items.length) * 1000) / 1000,

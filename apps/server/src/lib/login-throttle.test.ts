@@ -117,17 +117,46 @@ describe('checkLoginThrottle', () => {
       expect(decision.allowed).toBe(true);
     }
     const fourth = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.99'));
-    expect(fourth).toMatchObject({ allowed: false, scope: 'username', retryAfterSeconds: 60 });
+    expect(fourth).toMatchObject({ allowed: false, scope: 'username' });
+    expect(store.keys.get('login-throttle:lock:admin')?.ttl).toBe(60);
 
-    // While locked, no further counting happens and the lock is reported.
+    // While locked, no further counting happens.
     const duringLock = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.98'));
-    expect(duringLock).toMatchObject({ allowed: false, scope: 'username', retryAfterSeconds: 60 });
+    expect(duringLock).toMatchObject({ allowed: false, scope: 'username' });
+    expect(store.keys.get('login-throttle:user:admin')?.value).toBe('4');
 
     // After the lock lapses but the window is still active, the next attempt
     // re-locks with a doubled wait.
     store.keys.delete('login-throttle:lock:admin');
     const afterLock = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.97'));
-    expect(afterLock).toMatchObject({ allowed: false, scope: 'username', retryAfterSeconds: 120 });
+    expect(afterLock).toMatchObject({ allowed: false, scope: 'username' });
+    expect(store.keys.get('login-throttle:lock:admin')?.ttl).toBe(120);
+  });
+
+  it('reports a username wait that outlasts both the lock and the counter window', async () => {
+    const store = createFakeStore();
+    for (let attempt = 1; attempt <= OPTIONS.maxAttempts; attempt += 1) {
+      await checkLoginThrottle(store, OPTIONS, identity(`10.0.0.${attempt}`));
+    }
+    // The 60s lock ends long before the window does, and retrying in between
+    // only re-locks, so the window is the honest answer.
+    const locked = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.99'));
+    expect(locked.retryAfterSeconds).toBe(OPTIONS.windowSeconds);
+    const duringLock = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.98'));
+    expect(duringLock.retryAfterSeconds).toBe(OPTIONS.windowSeconds);
+
+    // A lock that outlives the window decides the wait instead.
+    const counter = store.keys.get('login-throttle:user:admin');
+    if (!counter) throw new Error('expected a username counter');
+    counter.ttl = 10;
+    const lateInWindow = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.97'));
+    expect(lateInWindow.retryAfterSeconds).toBe(60);
+
+    // Waiting it out really does let the next attempt through.
+    store.keys.delete('login-throttle:lock:admin');
+    store.keys.delete('login-throttle:user:admin');
+    const afterWait = await checkLoginThrottle(store, OPTIONS, identity('10.0.0.96'));
+    expect(afterWait.allowed).toBe(true);
   });
 
   it('a successful login clears the username counters and uncounts itself for the IP', async () => {
@@ -231,7 +260,7 @@ describe('createLoginThrottle middleware', () => {
     await throttle.middleware(req, res, next);
     expect(next).not.toHaveBeenCalled();
     expect(state.status).toBe(429);
-    expect(headers.get('Retry-After')).toBe('60');
+    expect(headers.get('Retry-After')).toBe(String(OPTIONS.windowSeconds));
     expect(json).toHaveBeenCalledWith({ error: 'rate_limited' });
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]?.[1]).toBe('Login attempt throttled');

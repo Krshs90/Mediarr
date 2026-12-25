@@ -67,7 +67,13 @@ export default function MovieDetail() {
       )}
       {detail.isLoading && <p className="text-sm text-zinc-500">Loading movie…</p>}
 
-      {detail.data && <MovieDetailBody detail={detail.data} isAdmin={user?.role === 'admin'} />}
+      {detail.data && (
+        <MovieDetailBody
+          key={detail.data.id}
+          detail={detail.data}
+          isAdmin={user?.role === 'admin'}
+        />
+      )}
     </div>
   );
 }

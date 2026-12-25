@@ -231,4 +231,33 @@ describe('planTarget', () => {
     expect(planTarget('books', '/dl/book.epub', '/library', '{author}')).toBeNull();
     expect(planTarget('music', '/dl/song.flac', '/library', '{title}')).toBeNull();
   });
+
+  it('honors the grab scope for music and books placement (#280)', () => {
+    expect(
+      planTarget(
+        'music',
+        'Radiohead - OK Computer (1997) [FLAC]/01 - Airbag.flac',
+        '/library',
+        MUSIC_NAMING_DEFAULT_FORMAT,
+        { musicScope: { artist: 'Radiohead', album: 'OK Computer', albumYear: 1997 } },
+      ),
+    ).toEqual({
+      directory: '/library/Radiohead/OK Computer (1997)',
+      fileName: 'Radiohead - OK Computer - 01 - Airbag.flac',
+    });
+    expect(
+      planTarget('books', 'Dune (epub)/dune.epub', '/library', BOOK_NAMING_DEFAULT_FORMAT, {
+        bookScope: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 },
+      }),
+    ).toEqual({
+      directory: '/library/Frank Herbert',
+      fileName: 'Frank Herbert - Dune.epub',
+    });
+  });
+
+  it('skips what nothing can attribute, scope or no scope (#280)', () => {
+    expect(
+      planTarget('books', 'Dune (epub)/dune.epub', '/library', BOOK_NAMING_DEFAULT_FORMAT),
+    ).toBeNull();
+  });
 });

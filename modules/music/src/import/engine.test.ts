@@ -21,10 +21,29 @@ interface FakeAlbum {
   releaseGroupId: string | null;
 }
 
+/**
+ * A tracked track row, mirroring music_tracks' shape (#293). The fake's
+ * upsert maintains these so deleteStaleTracksForItem has real state to
+ * prune — keyed by (albumId, discNumber, trackNumber) like the real
+ * ON CONFLICT target.
+ */
+interface FakeTrack {
+  albumId: string;
+  discNumber: number;
+  trackNumber: number;
+  title: string;
+  durationMs: number | null;
+  quality: MusicFileQuality | null;
+  mediaItemId: string;
+  filePath: string;
+}
+
 interface FakeState {
   items: MusicImportItemRow[];
   artists: FakeArtist[];
   albums: FakeAlbum[];
+  /** Tracked track rows the upsert/stale-prune cycle maintains (#293). */
+  tracks: FakeTrack[];
   /** Synced container items the engine may link rows to (issue #172). */
   containers: MusicContainerItemRow[];
   /** Recorded links, mirroring the real store's set-when-null contract. */
@@ -50,6 +69,7 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
     items: [],
     artists: [],
     albums: [],
+    tracks: [],
     containers: [],
     artistLinks: [],
     albumLinks: [],
@@ -127,6 +147,42 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
     ),
     upsertTrack: vi.fn(async (write: FakeState['writes'][number]) => {
       full.writes.push(write);
+      // Mirrors the real store's ON CONFLICT (album, disc, track): refresh
+      // the row at that tuple in place, or insert a new one (#293).
+      const existing = full.tracks.find(
+        (track) =>
+          track.albumId === write.albumId &&
+          track.discNumber === write.discNumber &&
+          track.trackNumber === write.trackNumber,
+      );
+      if (existing !== undefined) {
+        Object.assign(existing, write);
+      } else {
+        full.tracks.push({ ...write });
+      }
+    }),
+    deleteStaleTracksForItem: vi.fn(
+      async (mediaItemId: string, albumId: string, discNumber: number, trackNumber: number) => {
+        // Mirrors the real store: rows linked to the item whose tuple no
+        // longer matches the item's current attribution are stale (#293).
+        const stale = full.tracks.filter(
+          (track) =>
+            track.mediaItemId === mediaItemId &&
+            (track.albumId !== albumId ||
+              track.discNumber !== discNumber ||
+              track.trackNumber !== trackNumber),
+        );
+        full.tracks = full.tracks.filter((track) => !stale.includes(track));
+        return stale.map((track) => track.albumId);
+      },
+    ),
+    deleteAlbumIfEmpty: vi.fn(async (albumId: string) => {
+      if (full.tracks.some((track) => track.albumId === albumId)) {
+        return false;
+      }
+      const before = full.albums.length;
+      full.albums = full.albums.filter((album) => album.id !== albumId);
+      return full.albums.length < before;
     }),
   };
   return store;
@@ -192,6 +248,8 @@ describe('runMusicImport — attribution', () => {
       albumsMbidBackfilled: 0,
       tracksWritten: 1,
       tracksGraded: 1,
+      staleTracksRemoved: 0,
+      albumsPruned: 0,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: 1,
@@ -390,6 +448,32 @@ describe('runMusicImport — reason codes', () => {
     expect(store.state.writes).toEqual([]);
   });
 
+  it('takes a two-digit "NN Title" position only from a numbered folder', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Artist/Album/09 Nine.mp3' }, { title: 'Nine' }),
+        item('mi-2', { filePath: '/data/media/music/Artist/Album/10 Ten.mp3' }, { title: 'Ten' }),
+        item('mi-3', { filePath: '/data/media/music/Artist/Hits/99 Problems.mp3' }, { title: '99 Problems' }),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(store.state.writes.map((write) => write.trackNumber)).toEqual([9, 10]);
+    expect(summary.unparsed).toEqual([{ itemId: 'mi-3', reason: 'no_track_number' }]);
+  });
+
+  it('keeps the artist folder when the album folder contains " - "', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/media/music/Radiohead/1997 - OK Computer/03 - Airbag.mp3' }),
+      ],
+    });
+    await runMusicImport(store);
+
+    expect(store.state.artists.map((artist) => artist.name)).toEqual(['Radiohead']);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['1997 - OK Computer']);
+  });
+
   it('reports an item with no recoverable artist as no_artist', async () => {
     const store = fakeStore({
       items: [item('mi-1', { filePath: '/library/01 - Song.mp3' }, { title: 'Song' })],
@@ -465,6 +549,8 @@ describe('runMusicImport — durations and summary', () => {
       albumsMbidBackfilled: 0,
       tracksWritten: 0,
       tracksGraded: 0,
+      staleTracksRemoved: 0,
+      albumsPruned: 0,
       albumsYearFromPath: 0,
       unparsed: [],
       parseSuccessRate: null,
@@ -830,5 +916,141 @@ describe('runMusicImport — MBID backfill from container provider ids (issue #1
     expect(store.backfillAlbumReleaseGroupId).toHaveBeenCalledTimes(1);
     expect(summary.artistsMbidBackfilled).toBe(1);
     expect(summary.albumsMbidBackfilled).toBe(1);
+  });
+});
+
+describe('runMusicImport — stale-track reconciliation (#293)', () => {
+  it('removes the stale row a renumber left behind', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Please Please Me - 07 - Love Me Do.mp3',
+          episodeNumber: 7,
+        }, { title: 'Love Me Do' }),
+      ],
+      artists: [{ id: 'artist-1', name: 'The Beatles', artistMbid: null }],
+      albums: [
+        { id: 'album-1', artistId: 'artist-1', title: 'Please Please Me', year: null, releaseGroupId: null },
+      ],
+      // The row from a previous sync, at the track's OLD position.
+      tracks: [
+        {
+          albumId: 'album-1',
+          discNumber: 1,
+          trackNumber: 5,
+          title: 'Love Me Do',
+          durationMs: null,
+          quality: null,
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/music/The Beatles - Please Please Me - 05 - Love Me Do.mp3',
+        },
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.staleTracksRemoved).toBe(1);
+    expect(summary.tracksWritten).toBe(1);
+    // One row only: the new tuple; the stale (album-1, 1, 5) row is gone.
+    expect(store.state.tracks).toHaveLength(1);
+    expect(store.state.tracks[0]?.trackNumber).toBe(7);
+    expect(store.state.tracks[0]?.mediaItemId).toBe('mi-1');
+  });
+
+  it('removes the stale row a move to another album left behind', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Revolver - 01 - Taxman.mp3',
+          episodeNumber: 1,
+        }, { title: 'Taxman' }),
+      ],
+      artists: [{ id: 'artist-1', name: 'The Beatles', artistMbid: null }],
+      albums: [
+        // The album the item used to resolve to. A distinct id so the album
+        // this run creates can't collide with the fake's id counter (which
+        // always starts the first created album at album-1).
+        { id: 'album-seed', artistId: 'artist-1', title: 'Please Please Me', year: null, releaseGroupId: null },
+      ],
+      // The item's row under the album it used to resolve to.
+      tracks: [
+        {
+          albumId: 'album-seed',
+          discNumber: 1,
+          trackNumber: 1,
+          title: 'Taxman',
+          durationMs: null,
+          quality: null,
+          mediaItemId: 'mi-1',
+          filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Taxman.mp3',
+        },
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    // The path now parses to a different album → a new album is created and
+    // the track upserts under it; the old row is stale and goes.
+    expect(summary.albumsCreated).toBe(1);
+    expect(summary.staleTracksRemoved).toBe(1);
+    // The emptied album goes too: with no tracks the wanted sweep would
+    // download it again.
+    expect(summary.albumsPruned).toBe(1);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['Revolver']);
+    expect(store.state.tracks).toHaveLength(1);
+    // The surviving row hangs off the newly created album, not the old one.
+    const newAlbum = store.state.albums.find((album) => album.title === 'Revolver');
+    expect(store.state.tracks[0]?.albumId).toBe(newAlbum?.id);
+    expect(store.state.tracks[0]?.mediaItemId).toBe('mi-1');
+  });
+
+  it('keeps the old album while another track still carries it', async () => {
+    const track = (trackNumber: number, title: string, mediaItemId: string): FakeTrack => ({
+      albumId: 'album-seed',
+      discNumber: 1,
+      trackNumber,
+      title,
+      durationMs: null,
+      quality: null,
+      mediaItemId,
+      filePath: `/data/media/music/The Beatles - Please Please Me - 0${trackNumber} - ${title}.mp3`,
+    });
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Revolver - 01 - Taxman.mp3',
+          episodeNumber: 1,
+        }, { title: 'Taxman' }),
+      ],
+      artists: [{ id: 'artist-1', name: 'The Beatles', artistMbid: null }],
+      albums: [
+        { id: 'album-seed', artistId: 'artist-1', title: 'Please Please Me', year: null, releaseGroupId: null },
+      ],
+      tracks: [track(1, 'Taxman', 'mi-1'), track(2, 'Misery', 'mi-2')],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.staleTracksRemoved).toBe(1);
+    expect(summary.albumsPruned).toBe(0);
+    expect(store.state.albums.map((album) => album.title)).toEqual(['Please Please Me', 'Revolver']);
+  });
+
+  it('converges on one row per file across repeated imports', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/media/music/The Beatles - Please Please Me - 01 - Love Me Do.mp3',
+          episodeNumber: 1,
+        }, { title: 'Love Me Do' }),
+      ],
+    });
+    const first = await runMusicImport(store);
+    expect(first.staleTracksRemoved).toBe(0);
+    expect(store.state.tracks).toHaveLength(1);
+
+    // Re-import the same item: the tuple-keyed upsert refreshes the row in
+    // place and nothing is stale — one file owns one row.
+    const second = await runMusicImport(store);
+    expect(second.staleTracksRemoved).toBe(0);
+    expect(store.state.tracks).toHaveLength(1);
+    expect(store.state.tracks[0]?.trackNumber).toBe(1);
   });
 });
