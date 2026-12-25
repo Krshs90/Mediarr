@@ -16,20 +16,36 @@ function fakeStore(state: Partial<FakeState> = {}): MovieImportStore & { state: 
     listMovieItems: vi.fn(async () => full.items),
     findMovieByTmdbId: vi.fn(async (tmdbId: number) => {
       const match = full.movies.find((movie) => movie.tmdbId === tmdbId) ?? null;
-      return match ? { id: match.id, year: match.year } : null;
+      return match ? { id: match.id, tmdbId: match.tmdbId, year: match.year } : null;
     }),
     findMoviesByTitle: vi.fn(async (title: string) =>
       full.movies
         .filter((movie) => movie.title === title)
-        .map((movie) => ({ id: movie.id, year: movie.year })),
+        .map((movie) => ({ id: movie.id, tmdbId: movie.tmdbId, year: movie.year })),
     ),
     createMovie: vi.fn(async (row: { title: string; tmdbId: number | null; year: number | null }) => {
       const created = { id: `movie-${nextId++}`, ...row };
       full.movies.push(created);
-      return { id: created.id, year: created.year };
+      return { id: created.id, tmdbId: created.tmdbId, year: created.year };
     }),
     updateMovieFile: vi.fn(async (write: MovieFileWrite) => {
       full.writes.push(write);
+    }),
+    backfillMovieTmdbId: vi.fn(async (movieId: string, tmdbId: number) => {
+      // Mirror the real store: skip when another row holds the id (UNIQUE),
+      // and set-when-null so an existing id is never overwritten.
+      const holder = full.movies.find(
+        (movie) => movie.tmdbId === tmdbId && movie.id !== movieId,
+      );
+      if (holder !== undefined) {
+        return false;
+      }
+      const row = full.movies.find((movie) => movie.id === movieId);
+      if (row === undefined || row.tmdbId !== null) {
+        return false;
+      }
+      row.tmdbId = tmdbId;
+      return true;
     }),
   };
   return store;
@@ -72,6 +88,7 @@ describe('runMovieImport — attribution', () => {
       moviesMatched: 0,
       moviesGraded: 1,
       moviesYearFromFilename: 0,
+      moviesTmdbBackfilled: 0,
       unparsed: [],
       parseSuccessRate: 1,
     });
@@ -240,6 +257,82 @@ describe('runMovieImport — attribution', () => {
   });
 });
 
+describe('runMovieImport — TMDB id backfill (#357)', () => {
+  it('fills a TMDB id onto a title-matched row the library lacked', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1995.720p.DVD.mkv', providerIds: { Tmdb: 942934 } }, { title: 'Heat' }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(1);
+    expect(store.state.movies[0]?.tmdbId).toBe(942934);
+    expect(store.state.writes[0]?.movieId).toBe('movie-heat');
+  });
+
+  it('never overwrites an id the row already carries', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1995.mkv', providerIds: { Tmdb: 200 } }, { title: 'Heat' }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: 100, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(0);
+    expect(store.state.movies[0]?.tmdbId).toBe(100);
+    expect(store.backfillMovieTmdbId).not.toHaveBeenCalled();
+  });
+
+  it('never adopts the id of a same-titled movie from a different year', async () => {
+    // The lone title match is not proof of identity: the 1986 remake must
+    // not stamp its id onto the id-less 1995 row, where nothing would ever
+    // correct it.
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1986.mkv', providerIds: { Tmdb: 9999 } }, { title: 'Heat', year: 1986 }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1995 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(0);
+    expect(store.state.movies[0]?.tmdbId).toBeNull();
+    expect(store.backfillMovieTmdbId).not.toHaveBeenCalled();
+  });
+
+  it('backfills when the matched row has no year to contradict the item', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Heat.1995.mkv', providerIds: { Tmdb: 949 } }, { title: 'Heat', year: 1995 }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-heat', title: 'Heat', tmdbId: null, year: null });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(1);
+    expect(store.state.movies[0]?.tmdbId).toBe(949);
+  });
+
+  it('matches a second item to the backfilled row instead of backfilling twice', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/The.Matrix.1999.1080p.BluRay.mkv', providerIds: { Tmdb: 603 } }, { year: 1999 }),
+        item('mi-2', { filePath: '/data/movies/The.Matrix.1999.720p.WEB-DL.mkv', providerIds: { Tmdb: 603 } }, { year: 1999 }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-matrix', title: 'The Matrix', tmdbId: null, year: 1999 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(1);
+    expect(summary.moviesMatched).toBe(2);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-matrix', 'movie-matrix']);
+    expect(store.state.movies[0]?.tmdbId).toBe(603);
+  });
+});
+
 describe('runMovieImport — quality', () => {
   it('never guesses quality when no tokens parse — the item is still attributed', async () => {
     const store = fakeStore({
@@ -276,6 +369,7 @@ describe('runMovieImport — summary', () => {
       moviesMatched: 0,
       moviesGraded: 0,
       moviesYearFromFilename: 0,
+      moviesTmdbBackfilled: 0,
       unparsed: [],
       parseSuccessRate: null,
     });

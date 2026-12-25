@@ -4,6 +4,8 @@ import {
   attributeMovieFile,
   attributeMusicFile,
   attributeTvFile,
+  isSingleAlbum,
+  isSingleBook,
 } from './attribution.js';
 
 describe('attributeTvFile', () => {
@@ -120,5 +122,88 @@ describe('attributeBookFile', () => {
 
   it('reports unparsed when the author is missing', () => {
     expect(attributeBookFile('/dl/book.epub')).toEqual({ kind: 'unparsed' });
+  });
+});
+
+describe('attributeMusicFile — grab scope (#280)', () => {
+  it('places the file under the recorded album, whatever the folder says', () => {
+    expect(
+      attributeMusicFile('Radiohead - OK Computer (1997) [FLAC]/01 - Airbag.flac', {
+        artist: 'Radiohead',
+        album: 'OK Computer',
+        albumYear: 1997,
+      }),
+    ).toEqual({
+      kind: 'parsed',
+      artist: 'Radiohead',
+      album: 'OK Computer',
+      albumYear: 1997,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
+  });
+
+  it('keeps the filename track data and falls back to a parsed year', () => {
+    expect(
+      attributeMusicFile('AlbumOnly/02 - Track Two.flac', {
+        artist: 'Some Artist',
+        album: 'Some Album',
+        albumYear: null,
+      }),
+    ).toEqual({
+      kind: 'parsed',
+      artist: 'Some Artist',
+      album: 'Some Album',
+      albumYear: null,
+      trackNumber: 2,
+      title: 'Track Two',
+    });
+  });
+});
+
+describe('attributeBookFile — grab scope (#280)', () => {
+  it('places the book under the recorded author even in a flat folder', () => {
+    expect(
+      attributeBookFile('Dune (epub)/dune.epub', {
+        author: 'Frank Herbert',
+        title: 'Dune',
+        bookYear: 1965,
+      }),
+    ).toEqual({ kind: 'parsed', author: 'Frank Herbert', title: 'Dune', bookYear: 1965 });
+  });
+
+  it('attributes within the torrent folder: one directory names nobody', () => {
+    // The relative path a book download carries: a single directory names
+    // the book, not its author — unparsed, never the download directory.
+    expect(attributeBookFile('Dune (epub)/dune.epub')).toEqual({ kind: 'unparsed' });
+    expect(attributeBookFile('Frank Herbert/Dune (1965)/dune.epub')).toEqual({
+      kind: 'parsed',
+      author: 'Frank Herbert',
+      title: 'Dune',
+      bookYear: 1965,
+    });
+  });
+});
+
+describe('isSingleAlbum (#280)', () => {
+  it.each([
+    ['one folder', ['Album/01 - A.flac', 'Album/02 - B.flac'], true],
+    ['loose files', ['01 - A.flac', '02 - B.flac'], true],
+    ['disc folders', ['Album/CD1/01 - A.flac', 'Album/Disc 2/01 - B.flac'], true],
+    ['a bonus folder in the album', ['Album/01 - A.flac', 'Album/Bonus/01 - B.flac'], true],
+    ['two albums', ['Artist/One (1994)/01 - A.flac', 'Artist/Two (1996)/01 - B.flac'], false],
+    ['an album name that prefixes another', ['X/Live/01 - A.flac', 'X/Live 2/01 - B.flac'], false],
+  ])('%s', (_label, paths, expected) => {
+    expect(isSingleAlbum(paths)).toBe(expected);
+  });
+});
+
+describe('isSingleBook (#280)', () => {
+  it.each([
+    ['one file', ['Dune/dune.epub'], true],
+    ['one book in several formats', ['Dune/dune.epub', 'Dune/dune.mobi'], true],
+    ['two books', ['Saga/Dune.epub', 'Saga/Children of Dune.EPUB'], false],
+  ])('%s', (_label, paths, expected) => {
+    expect(isSingleBook(paths)).toBe(expected);
   });
 });

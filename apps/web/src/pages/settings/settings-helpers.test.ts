@@ -89,6 +89,7 @@ describe('syncErrorText', () => {
   it('maps static sync reason codes', () => {
     expect(syncErrorText('not_found')).toBe('The library or its media server no longer exists.');
     expect(syncErrorText('malformed_payload')).toContain('unexpected payload');
+    expect(syncErrorText('empty_listing')).toContain('its items were kept');
     expect(syncErrorText('credential_key_required')).toContain('CREDENTIAL_KEY');
   });
 
