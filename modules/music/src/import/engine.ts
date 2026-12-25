@@ -251,6 +251,7 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // No releaseFolder: in a library the parent folder is the artist.
     const parsed = parseMusicTrackPath(filePath, {
       folderNumbers: looseNumbers.get(musicFolderKey(filePath)),
+      libraryRoots: item.libraryRoots,
     });
 
     // Numbering: server-reported data wins (walker contract: IndexNumber
@@ -258,7 +259,8 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
     // the fallback. A null track number can't form an upsert key, so the
     // item is reported — never guessed.
     const walkerTrack = typeof details.episodeNumber === 'number' ? details.episodeNumber : null;
-    const discNumber = typeof details.seasonNumber === 'number' ? details.seasonNumber : 1;
+    const discNumber =
+      typeof details.seasonNumber === 'number' ? details.seasonNumber : (parsed.discNumber ?? 1);
     const trackNumber = walkerTrack ?? parsed.trackNumber;
     if (trackNumber === null) {
       unparsed.push({ itemId: item.id, reason: 'no_track_number' });
