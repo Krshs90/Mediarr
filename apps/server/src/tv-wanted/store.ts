@@ -27,6 +27,8 @@ export interface TvWantedStore {
    * within the cooldown. Never-searched episodes sort first (coalesced to
    * -infinity), then least-recently-searched, then oldest aired — a
    * backlog of unmatchable releases can't starve the queue.
+   * Single-episode rows only: a range ("5-6") can't be addressed by an
+   * SxxExx query, so those stay manual grabs.
    * `excludeIds` are left out before the limit applies: dropped after it,
    * they would keep their place at the front and crowd out the rest (#294).
    */
@@ -79,6 +81,7 @@ export function createTvWantedStore(db: MediarrDb): TvWantedStore {
             lt(episodes.airDate, now),
             isNull(episodes.filePath),
             isNull(episodes.mediaItemId),
+            sql`${episodes.episodeNumber} ~ '^[0-9]+$'`,
             excludeIds.size > 0 ? notInArray(episodes.id, [...excludeIds]) : undefined,
             // Cooldown: recently searched episodes are skipped; NULL
             // (never searched) always qualifies.

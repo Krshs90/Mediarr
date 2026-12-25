@@ -57,6 +57,16 @@ describe('download grab store — the #294 shield', () => {
   });
 });
 
+describe('TV wanted store — multi-episode rows (#389)', () => {
+  it('leaves them out before the limit applies (#389)', async () => {
+    const { db, queries } = recordingDb();
+    await createTvWantedStore(db).listWanted(SINCE, SINCE, 10, new Set());
+    const sql = queries[0]?.sql ?? '';
+    expect(sql).toContain(`"tv_episodes"."episode_number" ~ '^[0-9]+$'`);
+    expect(sql.indexOf('~')).toBeLessThan(sql.lastIndexOf(' limit '));
+  });
+});
+
 describe('wanted stores — excluded ids (#294)', () => {
   const NONE = new Set<string>();
   const IDS = new Set(['id-1', 'id-2']);
