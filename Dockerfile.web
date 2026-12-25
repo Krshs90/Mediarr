@@ -1,7 +1,13 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+
+# Images are pinned by digest (issue #326): the release job builds and signs
+# these images, so a repointed floating tag must not be able to change what
+# they contain. Dependabot's docker ecosystem keeps the node/nginx pins
+# current (it updates digest pins in Dockerfile* files); the # syntax
+# directive is not parsed by Dependabot and is updated by hand.
 
 # ---- Build: compile the web app ----
-FROM node:26-alpine AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json apps/server/
@@ -21,7 +27,7 @@ COPY apps/web apps/web
 RUN npm run build -w @mediarr/shared -w @mediarr/web
 
 # ---- Runtime: nginx serves the SPA and proxies the API ----
-FROM nginx:alpine AS runtime
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 AS runtime
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 # Fail the image build on an invalid nginx config instead of shipping a
