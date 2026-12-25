@@ -6,6 +6,7 @@ import {
   createDownloadClientService,
   DownloadClientError,
   normalizeClientUrl,
+  normalizeRemotePathMappings,
   validateTorrentLink,
 } from './service.js';
 import type { DownloadClientRow, DownloadClientStore } from './store.js';
@@ -50,6 +51,7 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
         health: null,
         seedRatioLimit: row.seedRatioLimit,
         seedLimitMinutes: row.seedLimitMinutes,
+        remotePathMappings: row.remotePathMappings,
       };
       rows.push(created);
       return { ...created };
@@ -64,6 +66,7 @@ function createFakeStore(initial: DownloadClientRow[] = []): DownloadClientStore
       if (patch.password !== undefined) row.password = patch.password;
       if (patch.seedRatioLimit !== undefined) row.seedRatioLimit = patch.seedRatioLimit;
       if (patch.seedLimitMinutes !== undefined) row.seedLimitMinutes = patch.seedLimitMinutes;
+      if (patch.remotePathMappings !== undefined) row.remotePathMappings = patch.remotePathMappings;
       return { ...row };
     },
     async remove(id) {
@@ -91,6 +94,7 @@ function seedRow(overrides: Partial<DownloadClientRow> = {}): DownloadClientRow 
     health: null,
     seedRatioLimit: null,
     seedLimitMinutes: null,
+    remotePathMappings: [],
     ...overrides,
   };
 }
@@ -739,6 +743,108 @@ describe('download-client seed limits (#33)', () => {
     });
     expect(cleared.seedRatioLimit).toBeNull();
     expect(cleared.seedLimitMinutes).toBeNull();
+  });
+});
+
+describe('remote path mappings (#336)', () => {
+  function serviceFor(store: ReturnType<typeof createFakeStore>) {
+    return createDownloadClientService({
+      store,
+      credentialKey: TEST_KEY,
+      defaultsStore: createFakeDefaultsStore(),
+    });
+  }
+
+  it('stores mappings on create and surfaces them normalized on the DTO', async () => {
+    const store = createFakeStore();
+    const dto = await serviceFor(store).create({
+      ...BASE_REQUEST,
+      remotePathMappings: [{ clientPath: ' /downloads/ ', serverPath: '/data/torrents//' }],
+    });
+    expect(dto.remotePathMappings).toEqual([
+      { clientPath: '/downloads', serverPath: '/data/torrents' },
+    ]);
+  });
+
+  it('defaults to no mappings when the field is omitted', async () => {
+    const store = createFakeStore();
+    const dto = await serviceFor(store).create(BASE_REQUEST);
+    expect(dto.remotePathMappings).toEqual([]);
+  });
+
+  it('update: an omitted list keeps the stored one, an array replaces or clears it', async () => {
+    const store = createFakeStore([
+      seedRow({ remotePathMappings: [{ clientPath: '/dl', serverPath: '/data/dl' }] }),
+    ]);
+    const service = serviceFor(store);
+    const kept = await service.update(store.rows[0]!.id, { ...BASE_REQUEST, name: 'Renamed' });
+    expect(kept.remotePathMappings).toEqual([{ clientPath: '/dl', serverPath: '/data/dl' }]);
+    const replaced = await service.update(store.rows[0]!.id, {
+      ...BASE_REQUEST,
+      remotePathMappings: [{ clientPath: '/other', serverPath: '/srv' }],
+    });
+    expect(replaced.remotePathMappings).toEqual([{ clientPath: '/other', serverPath: '/srv' }]);
+    const cleared = await service.update(store.rows[0]!.id, {
+      ...BASE_REQUEST,
+      remotePathMappings: [],
+    });
+    expect(cleared.remotePathMappings).toEqual([]);
+  });
+
+  it('reads a malformed stored list as no mappings', async () => {
+    const store = createFakeStore([seedRow({ remotePathMappings: { nope: true } })]);
+    const list = await serviceFor(store).list();
+    expect(list[0]?.remotePathMappings).toEqual([]);
+  });
+
+  it('rejects malformed mappings with the static invalid_request code', async () => {
+    const store = createFakeStore();
+    const service = serviceFor(store);
+    const cases = [
+      { clientPath: 'downloads', serverPath: '/data' },
+      { clientPath: '/dl', serverPath: 'data' },
+      { clientPath: '/', serverPath: '/data' },
+      { clientPath: '/dl\n', serverPath: '/data' },
+      { clientPath: '/dl', serverPath: '/data\r\n' },
+    ];
+    for (const mapping of cases) {
+      expect(
+        await errorCode(service.create({ ...BASE_REQUEST, remotePathMappings: [mapping] })),
+      ).toBe('400:invalid_request');
+    }
+    // '/dl' and '/dl/' normalize to the same prefix — ambiguous, refused.
+    expect(
+      await errorCode(
+        service.create({
+          ...BASE_REQUEST,
+          remotePathMappings: [
+            { clientPath: '/dl', serverPath: '/data' },
+            { clientPath: '/dl/', serverPath: '/other' },
+          ],
+        }),
+      ),
+    ).toBe('400:invalid_request');
+  });
+
+  it('accepts the server root as a target, but not as a client path', () => {
+    expect(normalizeRemotePathMappings([{ clientPath: '/mnt/user/', serverPath: '/' }])).toEqual([
+      { clientPath: '/mnt/user', serverPath: '/' },
+    ]);
+    expect(() =>
+      normalizeRemotePathMappings([{ clientPath: '//', serverPath: '/data' }]),
+    ).toThrow('invalid_request');
+  });
+
+  it('normalizeRemotePathMappings trims, strips separators and keeps order', () => {
+    expect(
+      normalizeRemotePathMappings([
+        { clientPath: ' /a ', serverPath: ' /b ' },
+        { clientPath: '/a/deep', serverPath: '/c' },
+      ]),
+    ).toEqual([
+      { clientPath: '/a', serverPath: '/b' },
+      { clientPath: '/a/deep', serverPath: '/c' },
+    ]);
   });
 });
 

@@ -13,6 +13,7 @@ import {
   type DownloadClientRequest,
   type DownloadClientTestResult,
   type DownloadClientType,
+  type RemotePathMapping,
   type RootFolderModule,
 } from '@mediarr/shared';
 import {
@@ -111,6 +112,11 @@ export function DownloadClientsManager() {
                     ]
                       .filter((part) => part !== null)
                       .join(' · ')}
+                  </p>
+                ) : null}
+                {client.remotePathMappings.length > 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    Remote path mappings: {client.remotePathMappings.length}
                   </p>
                 ) : null}
                 {client.health ? (
@@ -251,6 +257,11 @@ function ClientForm({
   const [seedMinutes, setSeedMinutes] = useState(
     initial !== null && initial.seedLimitMinutes !== null ? String(initial.seedLimitMinutes) : '',
   );
+  // Remote path mappings (#336): the stored list seeds the rows, and the
+  // form always sends the full replacement list on save.
+  const [mappings, setMappings] = useState<RemotePathMapping[]>(
+    initial?.remotePathMappings ?? [],
+  );
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<DownloadClientTestResult | null>(null);
 
@@ -297,6 +308,39 @@ function ClientForm({
     } else if (initial !== null) {
       request.seedLimitMinutes = null;
     }
+    // Remote path mappings (#336): fully empty rows are dropped (an
+    // abandoned "Add mapping" click), half-filled rows are a form error;
+    // the server enforces the remaining semantics (absolute paths,
+    // unambiguous prefixes).
+    const filled = mappings
+      .map((mapping) => ({
+        clientPath: mapping.clientPath.trim(),
+        serverPath: mapping.serverPath.trim(),
+      }))
+      .filter((mapping) => mapping.clientPath !== '' || mapping.serverPath !== '');
+    const seenClientPaths = new Set<string>();
+    for (const mapping of filled) {
+      if (mapping.clientPath === '' || mapping.serverPath === '') {
+        return {
+          ok: false,
+          error: 'Every remote path mapping needs both a client path and a server path.',
+        };
+      }
+      if (!mapping.clientPath.startsWith('/') || !mapping.serverPath.startsWith('/')) {
+        return {
+          ok: false,
+          error: 'Remote path mappings must be absolute paths — both starting with /.',
+        };
+      }
+      if (seenClientPaths.has(mapping.clientPath)) {
+        return {
+          ok: false,
+          error: 'Two remote path mappings share the same client path.',
+        };
+      }
+      seenClientPaths.add(mapping.clientPath);
+    }
+    request.remotePathMappings = filled;
     return { ok: true, request };
   }
 
@@ -455,6 +499,68 @@ function ClientForm({
         The idle limit stops a torrent once nobody has downloaded from it for that long; qBittorrent
         before 4.6 counts its total seeding time instead.
       </p>
+
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <span className={labelClass}>Remote path mappings</span>
+          <button
+            type="button"
+            className={secondaryButtonClass}
+            onClick={() =>
+              setMappings((current) => [...current, { clientPath: '', serverPath: '' }])
+            }
+          >
+            Add mapping
+          </button>
+        </div>
+        <p className="mb-2 text-xs text-zinc-500">
+          Translate the paths this download client reports into the paths the Mediarr server sees —
+          for clients whose container mounts your downloads elsewhere. The longest matching client
+          path wins. Leave empty when both see the same files at the same paths.
+        </p>
+        {mappings.map((mapping, index) => (
+          <div key={index} className="mb-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+            <input
+              aria-label={`Client path ${index + 1}`}
+              value={mapping.clientPath}
+              onChange={(event) =>
+                setMappings((current) =>
+                  current.map((entry, entryIndex) =>
+                    entryIndex === index ? { ...entry, clientPath: event.target.value } : entry,
+                  ),
+                )
+              }
+              placeholder="/downloads/complete"
+              maxLength={4096}
+              className={inputClass}
+            />
+            <input
+              aria-label={`Server path ${index + 1}`}
+              value={mapping.serverPath}
+              onChange={(event) =>
+                setMappings((current) =>
+                  current.map((entry, entryIndex) =>
+                    entryIndex === index ? { ...entry, serverPath: event.target.value } : entry,
+                  ),
+                )
+              }
+              placeholder="/data/downloads/complete"
+              maxLength={4096}
+              className={inputClass}
+            />
+            <button
+              type="button"
+              aria-label={`Remove mapping ${index + 1}`}
+              className={secondaryButtonClass}
+              onClick={() =>
+                setMappings((current) => current.filter((_, rowIndex) => rowIndex !== index))
+              }
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
 
       {testResult && (
         <p className={`text-sm ${testResult.ok ? 'text-emerald-400' : 'text-red-400'}`}>

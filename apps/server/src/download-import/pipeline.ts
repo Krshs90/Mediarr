@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { DownloadImportMode, DownloadImportSettings, RootFolderModule, TorrentDto } from '@mediarr/shared';
+import type {
+  DownloadImportMode,
+  DownloadImportSettings,
+  RemotePathMapping,
+  RootFolderModule,
+  TorrentDto,
+} from '@mediarr/shared';
 import { parseBookFormat } from '@mediarr/module-books';
 import { parseMusicQuality } from '@mediarr/module-music';
 import type { DownloadClientFile } from '../download-clients/clients.js';
@@ -12,6 +18,7 @@ import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js'
 import { isRetryDue, selectExpiredSentGrabs, type SentGrab, type TrackedImport } from './failures.js';
 import { errnoCode, type FsOps } from './fsops.js';
 import type { ImportLock } from './lock.js';
+import { resolveClientPath } from './path-mapping.js';
 import { resolveTorrentId } from './sent-grabs.js';
 import type { DownloadImportSettingsStore } from './settings.js';
 import type { DownloadImportRow, DownloadImportStore } from './store.js';
@@ -142,7 +149,14 @@ interface TorrentOutcome {
 }
 
 interface MediaFile {
+  /** Where this server finds the file: the client's path, mapped (#336). */
   path: string;
+  /**
+   * The path as the client reports it — what attribution reads. The music
+   * and book parsers take names from the directories, and the folders of
+   * this server's own mount are never an artist or an author.
+   */
+  clientPath: string;
   size: number;
 }
 
@@ -185,14 +199,18 @@ function torrentFilePath(savePath: string, name: string): string | null {
  */
 function selectMediaFiles(
   files: DownloadClientFile[],
-  savePath: string,
+  clientSavePath: string,
+  remotePathMappings: readonly RemotePathMapping[],
   moduleId: RootFolderModule,
 ): MediaFile[] {
+  // #336: the client names paths as its container sees them; everything
+  // that touches the filesystem goes through this client's mappings.
+  const savePath = resolveClientPath(clientSavePath, remotePathMappings);
   const found: MediaFile[] = [];
   for (const file of files) {
-    const path = torrentFilePath(savePath, file.name);
-    if (path !== null && file.complete && isMediaFile(moduleId, path)) {
-      found.push({ path, size: file.size });
+    const clientPath = torrentFilePath(clientSavePath, file.name);
+    if (clientPath !== null && file.complete && isMediaFile(moduleId, clientPath)) {
+      found.push({ path: joinPath(savePath, file.name), clientPath, size: file.size });
     }
   }
   // Deterministic processing order: sorted by path.
@@ -307,6 +325,8 @@ async function importTorrent(
   torrent: TorrentDto,
   context: TorrentImportContext,
   grab: DownloadGrabRow | null,
+  /** The client's remote path mappings (#336); empty = paths assumed 1:1. */
+  remotePathMappings: readonly RemotePathMapping[],
 ): Promise<TorrentOutcome | null> {
   const classification = classifyCategory(torrent.category);
   if (classification.kind === 'unclassified') {
@@ -348,7 +368,12 @@ async function importTorrent(
     );
     return null;
   }
-  const files = selectMediaFiles(torrentFiles, torrent.downloadPath, moduleId);
+  const files = selectMediaFiles(
+    torrentFiles,
+    torrent.downloadPath,
+    remotePathMappings,
+    moduleId,
+  );
   if (files.length === 0) {
     return { status: 'failed', reason: 'no_files', moduleId, filesImported: 0, filesSkipped: 0 };
   }
@@ -361,7 +386,7 @@ async function importTorrent(
 
   try {
     for (const file of files) {
-      const target = planTarget(moduleId, file.path, rootFolder.path, format);
+      const target = planTarget(moduleId, file.clientPath, rootFolder.path, format);
       if (target === null) {
         // The layout can't attribute this file (a sample, a loose file):
         // skipped and counted, never guessed.
@@ -664,7 +689,13 @@ async function sweepClients(
         }
         let outcome: TorrentOutcome | null;
         try {
-          outcome = await importTorrent(client.id, torrent, context, grab);
+          outcome = await importTorrent(
+            client.id,
+            torrent,
+            context,
+            grab,
+            client.remotePathMappings,
+          );
         } catch (error) {
           // A safety net: importTorrent reports its own IO failures, so
           // reaching here means an unexpected fault. Record it (never
@@ -826,7 +857,12 @@ async function retryLocked(
   logger: DownloadImportLogger,
 ): Promise<DownloadImportRetryResult> {
   let torrents: TorrentDto[];
+  // #336: the retry resolves paths through the client's stored mappings
+  // exactly like the sweep — one list() read carries them.
+  let remotePathMappings: readonly RemotePathMapping[];
   try {
+    const client = (await deps.clientService.list()).find((entry) => entry.id === row.clientId);
+    remotePathMappings = client?.remotePathMappings ?? [];
     torrents = await deps.clientService.listTorrents(row.clientId);
   } catch (error) {
     logger.warn(
@@ -853,7 +889,7 @@ async function retryLocked(
       'Grab attribution lookup failed',
     );
   }
-  const outcome = await importTorrent(row.clientId, torrent, context, grab);
+  const outcome = await importTorrent(row.clientId, torrent, context, grab, remotePathMappings);
   if (outcome === null) {
     // The client couldn't name the torrent's files — no verdict, nothing
     // recorded; the caller answers "try again later".

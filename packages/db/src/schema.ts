@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgEnum,
   pgTable,
@@ -585,6 +586,10 @@ export const downloadClients = pgTable('download_clients', {
   // differ in what they can apply per torrent.
   seedRatioLimit: real('seed_ratio_limit'),
   seedLimitMinutes: integer('seed_limit_minutes'),
+  // Remote path mappings (#336): ordered client-path → server-path
+  // prefix pairs the import pipeline applies when resolving a torrent's
+  // save path; an empty list means client and server see the same paths.
+  remotePathMappings: jsonb('remote_path_mappings').notNull().default(sql`'[]'::jsonb`),
 });
 
 // Download import tracking (M10, issue #32): one row per processed

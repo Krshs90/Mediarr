@@ -30,6 +30,7 @@ function fakeService(options: FakeServiceOptions): FakeDownloadClientService {
         health: null,
         seedRatioLimit: null,
         seedLimitMinutes: null,
+        remotePathMappings: [],
       }));
     },
     async test(id: string) {
