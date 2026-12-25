@@ -33,6 +33,8 @@ export type MusicAttribution =
       artist: string;
       album: string;
       albumYear: number | null;
+      /** From a per-disc folder of the download; null when it has none. */
+      discNumber: number | null;
       trackNumber: number | null;
       title: string | null;
     }
@@ -138,6 +140,7 @@ export function attributeMusicFile(
       artist: grabScope.artist,
       album: grabScope.album,
       albumYear: grabScope.albumYear ?? parsed.albumYear,
+      discNumber: parsed.discNumber,
       trackNumber: parsed.trackNumber,
       title: parsed.title,
     };
@@ -155,6 +158,7 @@ export function attributeMusicFile(
     artist: parsed.artist,
     album: parsed.album,
     albumYear: parsed.albumYear,
+    discNumber: parsed.discNumber,
     trackNumber: parsed.trackNumber,
     title: parsed.title,
   };

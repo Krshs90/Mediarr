@@ -134,6 +134,7 @@ describe('renderMusicTarget', () => {
     artist: 'Daft Punk',
     album: 'Discovery',
     albumYear: 2001,
+    discNumber: null,
     trackNumber: 1,
     title: 'One More Time',
   };
@@ -142,6 +143,16 @@ describe('renderMusicTarget', () => {
     const target = renderMusicTarget(attribution, '/library', MUSIC_NAMING_DEFAULT_FORMAT, '/dl/x.mp3');
     expect(target.directory).toBe('/library/Daft Punk/Discovery (2001)');
     expect(target.fileName).toBe('Daft Punk - Discovery - 01 - One More Time.mp3');
+  });
+
+  it('gives each disc a folder of its own', () => {
+    const target = renderMusicTarget(
+      { ...attribution, discNumber: 2 },
+      '/library',
+      MUSIC_NAMING_DEFAULT_FORMAT,
+      '/dl/x.mp3',
+    );
+    expect(target.directory).toBe('/library/Daft Punk/Discovery (2001)/CD2');
   });
 
   it('omits the year when there is none and trims empty placeholders', () => {

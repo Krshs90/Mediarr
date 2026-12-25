@@ -11,9 +11,11 @@
 // rate. Quality grading (issue #110) is covered too: scene-named files
 // grade on write, one-sided filenames stay null, and a re-grade sweep
 // (runTvRegrade) restores graded rows after their quality was wiped.
-// The opt-in filename→series attribution (issue #98) is covered last:
+// The opt-in filename→series attribution (issue #98) is covered next:
 // loose items stay no_series by default and attribute from the filename
 // prefix when the option is enabled — including idempotency.
+// Multi-episode files (issue #285) come last: who owns an episode, titles,
+// and clearing the links a corrected range leaves behind.
 // The container is torn down even on failure.
 //
 // Requires: a running docker daemon and built workspaces (`npm run build`).
@@ -100,6 +102,7 @@ pass('docker reachable, workspaces built, previous run cleaned');
 
 // Loaded only after the artifact check above, so an unbuilt workspace fails
 // with the friendly message instead of a module-resolution stack trace.
+const { eq } = await import('drizzle-orm');
 const { createDb, runMigrations, schema } = await import('@mediarr/db');
 const {
   createTvImportStore,
@@ -542,6 +545,115 @@ checkEqual(
   'the loose item still counts as filename-attributed',
   runOptIn2.seriesAttributedFromFilename,
   1,
+);
+
+// ------------------------------------------ multi-episode files (issue #285)
+step('multi-episode files (#285)');
+const rangeDetails = {
+  filePath: '/tv/Range Show/Range Show S01E01-E03.480p.DVD.mkv',
+  seasonNumber: 1,
+  episodeNumber: 1,
+  episodeNumberEnd: 3,
+  seriesTitle: 'Range Show',
+};
+const rangeItem = await seedItem(tvLibrary.id, 'ep-10', 'Range Pilot', 'episode', rangeDetails);
+const ownItem = await seedItem(tvLibrary.id, 'ep-11', 'Own Second', 'episode', {
+  filePath: '/tv/Range Show/Range Show S01E02.1080p.WEB-DL.mkv',
+  seasonNumber: 1,
+  episodeNumber: 2,
+  seriesTitle: 'Range Show',
+});
+
+// A wrong match (#278) whose provider-created episode 2 is still linked to
+// a file that only holds episode 1: the link must go before the repair.
+const [staleSeries] = await db
+  .insert(schema.tvSeries)
+  .values({ title: 'Stale Match (2022)', tmdbId: 888888 })
+  .returning({ id: schema.tvSeries.id });
+const [staleSeason] = await db
+  .insert(schema.tvSeasons)
+  .values({ seriesId: staleSeries.id, seasonNumber: 1 })
+  .returning({ id: schema.tvSeasons.id });
+const staleItem = await seedItem(tvLibrary.id, 'ep-12', 'Stale Pilot', 'episode', {
+  filePath: '/tv/Stale Match (2022)/Stale Match S01E01.mkv',
+  seasonNumber: 1,
+  episodeNumber: 1,
+  seriesTitle: 'Stale Match (2022)',
+  providerIds: { Tmdb: '888888' },
+});
+await seedItem(tvLibrary.id, 'series-4', 'Stale Match (2022)', 'series', {
+  providerIds: { Tmdb: '444444' },
+});
+await db.insert(schema.tvEpisodes).values({
+  seasonId: staleSeason.id,
+  episodeNumber: '2',
+  title: 'Episode of the wrong show',
+  providerCreated: true,
+  mediaItemId: staleItem,
+  filePath: '/tv/Stale Match (2022)/Stale Match S01E01.mkv',
+});
+
+async function episodesOf(title) {
+  const rows = await db
+    .select({ episode: schema.tvEpisodes, seriesTitle: schema.tvSeries.title })
+    .from(schema.tvEpisodes)
+    .innerJoin(schema.tvSeasons, eq(schema.tvEpisodes.seasonId, schema.tvSeasons.id))
+    .innerJoin(schema.tvSeries, eq(schema.tvSeasons.seriesId, schema.tvSeries.id));
+  return new Map(
+    rows
+      .filter((row) => row.seriesTitle === title)
+      .map((row) => [row.episode.episodeNumber, row.episode]),
+  );
+}
+
+const runRange = await runTvImport(store);
+checkEqual('only the stale link was cleared', runRange.episodesUnlinked, 1);
+checkEqual('the stale match was repaired', runRange.seriesIdRepaired, 1);
+checkEqual(
+  "the wrong show's episode was purged, not left without a file",
+  [...(await episodesOf('Stale Match (2022)')).keys()],
+  ['1'],
+);
+const ranged = await episodesOf('Range Show');
+check(
+  'the range fills the episodes without a file of their own',
+  ranged.get('1')?.mediaItemId === rangeItem && ranged.get('3')?.mediaItemId === rangeItem,
+);
+check('the episode with its own file keeps it', ranged.get('2')?.mediaItemId === ownItem);
+checkQuality('and that file\'s quality', ranged.get('2')?.quality, {
+  resolution: '1080p',
+  source: 'web',
+  gradedFrom: 'filename',
+});
+checkEqual(
+  'only the first episode takes the item title',
+  ['1', '2', '3'].map((number) => ranged.get(number)?.title ?? null),
+  ['Range Pilot', 'Own Second', null],
+);
+
+// A title from the metadata refresh survives the next import, and a range
+// corrected in the media server lets go of the episodes it dropped.
+await db
+  .update(schema.tvEpisodes)
+  .set({ title: 'From TMDB' })
+  .where(eq(schema.tvEpisodes.id, ranged.get('3').id));
+const runKeep = await runTvImport(store);
+checkEqual('an unchanged library clears nothing', runKeep.episodesUnlinked, 0);
+checkEqual('a stored title is kept', (await episodesOf('Range Show')).get('3')?.title, 'From TMDB');
+
+await db
+  .update(schema.mediaItems)
+  .set({ details: { ...rangeDetails, episodeNumberEnd: undefined } })
+  .where(eq(schema.mediaItems.id, rangeItem));
+const runCorrected = await runTvImport(store);
+checkEqual('the corrected range cleared one episode', runCorrected.episodesUnlinked, 1);
+const dropped = (await episodesOf('Range Show')).get('3');
+check(
+  'the dropped episode is missing again',
+  dropped !== undefined &&
+    dropped.mediaItemId === null &&
+    dropped.filePath === null &&
+    dropped.quality === null,
 );
 
 cleanup();
