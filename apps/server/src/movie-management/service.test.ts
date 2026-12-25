@@ -2,8 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { MovieManagementError, createMovieManagementService } from './service.js';
 import type { MovieAdminRow, MovieAdminStore } from './store.js';
 
-function fakeStore(): MovieAdminStore & { state: Map<string, MovieAdminRow> } {
-  const state = new Map<string, MovieAdminRow>();
+/** The fake carries the provider-managed columns the #358 clear touches. */
+interface FakeMovieRow extends MovieAdminRow {
+  year?: number | null;
+  collectionId?: string | null;
+}
+
+function fakeStore(): MovieAdminStore & { state: Map<string, FakeMovieRow> } {
+  const state = new Map<string, FakeMovieRow>();
   return {
     state,
     async getMovie(id) {
@@ -15,10 +21,9 @@ function fakeStore(): MovieAdminStore & { state: Map<string, MovieAdminRow> } {
       state.set(id, { ...row, monitored });
       return true;
     },
-    // Mirrors the real store's #38 contract: the unique index makes an id
-    // another movie holds a conflict, and the previous-match guard declines
-    // a write when the match changed under us. Check order matches the real
-    // store (conflict first), so the branches below behave like production.
+    // Mirrors the real store's contract: conflict first (unique index), then
+    // the previous-match guard, then the #358 clear — a true re-match nulls
+    // the old movie's year and collection, a first-time adoption keeps them.
     async setTmdbId(id, tmdbId, previousTmdbId) {
       for (const [otherId, row] of state) {
         if (otherId !== id && row.tmdbId === tmdbId) {
@@ -29,7 +34,13 @@ function fakeStore(): MovieAdminStore & { state: Map<string, MovieAdminRow> } {
       if (target === undefined || target.tmdbId !== previousTmdbId) {
         return { status: 'stale' };
       }
-      state.set(id, { ...target, tmdbId });
+      const reMatched = previousTmdbId !== null && previousTmdbId !== tmdbId;
+      state.set(
+        id,
+        reMatched
+          ? { ...target, tmdbId, year: null, collectionId: null }
+          : { ...target, tmdbId },
+      );
       return { status: 'set' };
     },
   };
@@ -178,5 +189,71 @@ describe('identifyMovieTmdbId', () => {
     const service = createMovieManagementService({ store });
 
     await expectError(service.identifyMovieTmdbId('movie-1', 603), 404, 'movie_not_found');
+  });
+
+  it('clears the year and collection left by the old match when correcting', async () => {
+    const store = fakeStore();
+    store.state.set('movie-1', {
+      id: 'movie-1',
+      tmdbId: 1396,
+      monitored: true,
+      year: 2004,
+      collectionId: 'col-breaking',
+    });
+    const service = createMovieManagementService({ store });
+
+    expect(await service.identifyMovieTmdbId('movie-1', 603)).toEqual({
+      movieId: 'movie-1',
+      tmdbId: 603,
+    });
+    expect(store.state.get('movie-1')).toMatchObject({
+      tmdbId: 603,
+      year: null,
+      collectionId: null,
+    });
+  });
+
+  it('keeps year and collection when re-identifying to the same id', async () => {
+    const store = fakeStore();
+    store.state.set('movie-1', {
+      id: 'movie-1',
+      tmdbId: 603,
+      monitored: true,
+      year: 1999,
+      collectionId: 'col-1',
+    });
+    const service = createMovieManagementService({ store });
+
+    expect(await service.identifyMovieTmdbId('movie-1', 603)).toEqual({
+      movieId: 'movie-1',
+      tmdbId: 603,
+    });
+    // The service no-ops an unchanged id, so no store write fires and the
+    // existing provider-managed values are untouched (no gratuitous churn).
+    expect(store.state.get('movie-1')).toMatchObject({
+      tmdbId: 603,
+      year: 1999,
+      collectionId: 'col-1',
+    });
+  });
+
+  it('keeps the file-owned year when a title-only movie adopts its first id', async () => {
+    const store = fakeStore();
+    store.state.set('movie-1', {
+      id: 'movie-1',
+      tmdbId: null,
+      monitored: true,
+      year: 1999,
+      collectionId: null,
+    });
+    const service = createMovieManagementService({ store });
+
+    expect(await service.identifyMovieTmdbId('movie-1', 603)).toEqual({
+      movieId: 'movie-1',
+      tmdbId: 603,
+    });
+    // A first-time adoption is not a re-match, so the file-owned year (#144)
+    // stays and the next refresh only adds the collection/overview/poster.
+    expect(store.state.get('movie-1')).toMatchObject({ tmdbId: 603, year: 1999 });
   });
 });

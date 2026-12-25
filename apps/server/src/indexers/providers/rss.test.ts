@@ -288,6 +288,12 @@ describe('rss release grabs end-to-end (#243)', () => {
       async findByTorrent() {
         return null;
       },
+      async findAlbumScope() {
+        return null;
+      },
+      async findBookScope() {
+        return null;
+      },
       async stampStatusByTorrent() {
         return 0;
       },

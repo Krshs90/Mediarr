@@ -14,6 +14,8 @@ import {
   attributeMovieFile,
   attributeMusicFile,
   attributeTvFile,
+  type BookGrabScope,
+  type MusicGrabScope,
 } from './attribution.js';
 
 /**
@@ -198,9 +200,16 @@ export function renderBookTarget(
   return { directory: joinPath(rootPath, author), fileName: withExtension(stem, filePath) };
 }
 
-/** What the pipeline knows about a file that its path doesn't say. */
+/**
+ * What the pipeline knows about a file that its path doesn't say. The
+ * scopes (#280) are the album/book names a grab recorded: absent or null =
+ * nothing recorded — the folder parse stands alone. The video modules
+ * ignore all of it.
+ */
 export interface PlanContext {
-  /** Read for music only. */
+  musicScope?: MusicGrabScope | null;
+  bookScope?: BookGrabScope | null;
+  /** How to read a music path; the scope outranks the names it yields. */
   musicPath?: MusicPathOptions;
 }
 
@@ -231,13 +240,17 @@ export function planTarget(
         : null;
     }
     case 'music': {
-      const attribution = attributeMusicFile(filePath, context?.musicPath);
+      const attribution = attributeMusicFile(
+        filePath,
+        context?.musicScope ?? null,
+        context?.musicPath,
+      );
       return attribution.kind === 'parsed'
         ? renderMusicTarget(attribution, rootPath, format, filePath)
         : null;
     }
     case 'books': {
-      const attribution = attributeBookFile(filePath);
+      const attribution = attributeBookFile(filePath, context?.bookScope ?? null);
       return attribution.kind === 'parsed'
         ? renderBookTarget(attribution, rootPath, format, filePath)
         : null;

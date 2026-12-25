@@ -143,6 +143,38 @@ function fakeStore(state: Partial<FakeState> = {}): BooksImportStore & { state: 
         isbn13: write.isbn13,
       });
     }),
+    findEditionByMediaItem: vi.fn(async (mediaItemId: string) => {
+      const match =
+        full.editions.find((edition) => edition.mediaItemId === mediaItemId) ?? null;
+      return match ? { id: match.id, bookId: match.bookId } : null;
+    }),
+    countEditionsForBook: vi.fn(async (bookId: string) =>
+      full.editions.filter((edition) => edition.bookId === bookId).length,
+    ),
+    deleteBook: vi.fn(async (id: string) => {
+      const had = full.books.some((book) => book.id === id);
+      full.books = full.books.filter((book) => book.id !== id);
+      // The real store cascades to editions; an emptied book has nothing
+      // to cascade, but mirror it so the fake can't drift from the schema.
+      full.editions = full.editions.filter((edition) => edition.bookId !== id);
+      return had;
+    }),
+    deleteSupersededEditionShells: vi.fn(async () => {
+      // The real store also requires editionKey IS NULL; fake editions
+      // never carry a key.
+      const linked = full.editions.filter((edition) => edition.mediaItemId !== null);
+      const doomed = full.editions.filter(
+        (edition) =>
+          edition.mediaItemId === null &&
+          linked.some(
+            (other) =>
+              other.bookId === edition.bookId ||
+              (other.filePath !== null && other.filePath === edition.filePath),
+          ),
+      );
+      full.editions = full.editions.filter((edition) => !doomed.includes(edition));
+      return doomed.map((edition) => edition.bookId);
+    }),
   };
   return store;
 }
@@ -195,6 +227,8 @@ describe('runBooksImport — attribution', () => {
       editionsWritten: 1,
       editionsGraded: 1,
       booksYearFromPath: 0,
+      booksPruned: 0,
+      editionShellsRemoved: 0,
       unparsed: [],
       parseSuccessRate: 1,
     });
@@ -296,6 +330,8 @@ describe('runBooksImport — attribution', () => {
       editionsWritten: 0,
       editionsGraded: 0,
       booksYearFromPath: 0,
+      booksPruned: 0,
+      editionShellsRemoved: 0,
       unparsed: [{ itemId: 'mi-1', reason: 'ambiguous_title' }],
       parseSuccessRate: 0,
     });
@@ -420,6 +456,8 @@ describe('runBooksImport — attribution', () => {
       editionsWritten: 0,
       editionsGraded: 0,
       booksYearFromPath: 0,
+      booksPruned: 0,
+      editionShellsRemoved: 0,
       unparsed: [],
       parseSuccessRate: null,
     });
@@ -688,6 +726,8 @@ describe('runBooksImport — re-import idempotency', () => {
       editionsWritten: 3,
       editionsGraded: 3,
       booksYearFromPath: 0,
+      booksPruned: 0,
+      editionShellsRemoved: 0,
       unparsed: [],
       parseSuccessRate: 1,
     });
@@ -705,6 +745,8 @@ describe('runBooksImport — re-import idempotency', () => {
       editionsWritten: 3,
       editionsGraded: 3,
       booksYearFromPath: 0,
+      booksPruned: 0,
+      editionShellsRemoved: 0,
       unparsed: [],
       parseSuccessRate: 1,
     });
@@ -827,5 +869,253 @@ describe('runBooksImport — quality grading (#45)', () => {
     expect(store.state.editions[0]?.quality).toBeNull();
     expect(store.state.editions[0]?.format).toBe('mobi');
     expect(summary.editionsGraded).toBe(0);
+  });
+});
+
+describe('runBooksImport — stale-row reconciliation (#293)', () => {
+  it('prunes the old book when a retitle re-links its only edition', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep (New Edition)' }),
+      ],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Daughter of the Deep', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: 'mi-1',
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.booksCreated).toBe(1);
+    expect(summary.booksPruned).toBe(1);
+    expect(summary.editionShellsRemoved).toBe(0);
+    // The old book is gone; the edition now hangs off the new title's book.
+    expect(store.state.books.map((book) => book.title)).toEqual([
+      'Daughter of the Deep (New Edition)',
+    ]);
+    expect(store.state.editions).toHaveLength(1);
+    expect(store.state.editions[0]?.bookId).toBe('book-2');
+  });
+
+  it('keeps the old book when another edition still carries it', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep (New Edition)' }),
+      ],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Daughter of the Deep', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: 'mi-1',
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+        // A second edition of the old book, linked to an item NOT in this
+        // run — it keeps the old book alive across the re-link.
+        {
+          id: 'edition-2',
+          bookId: 'book-1',
+          mediaItemId: 'mi-2',
+          filePath: '/data/media/books/Rick Riordan/Other/Other - Book.epub',
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.booksPruned).toBe(0);
+    expect(store.state.books.map((book) => book.title)).toEqual([
+      'Daughter of the Deep',
+      'Daughter of the Deep (New Edition)',
+    ]);
+    expect(store.state.editions).toHaveLength(2);
+  });
+
+  it('removes an edition shell when a linked edition carries its book', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: RIORDAN_PATH }, { title: 'A Book' })],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'A Book', year: null }],
+      editions: [
+        // The corpse of a past sync: the item link went away (FK set-null)
+        // but the row kept its book link and file path. This run links a
+        // new edition to the same book, so the shell is a duplicate.
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: null,
+          filePath: '/data/media/books/Rick Riordan/Gone/Rick Riordan - Gone.epub',
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.editionShellsRemoved).toBe(1);
+    expect(summary.booksPruned).toBe(0);
+    expect(store.state.editions).toHaveLength(1);
+    expect(store.state.editions[0]?.mediaItemId).toBe('mi-1');
+  });
+
+  it('prunes shells before the count gate so a shell-only old book goes too', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep (New Edition)' }),
+      ],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Daughter of the Deep', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: 'mi-1',
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+        // A shell of the same file under the old book: only deleting it
+        // BEFORE the count gate lets the emptied book prune correctly.
+        {
+          id: 'edition-2',
+          bookId: 'book-1',
+          mediaItemId: null,
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.editionShellsRemoved).toBe(1);
+    expect(summary.booksPruned).toBe(1);
+    expect(store.state.books).toHaveLength(1);
+    expect(store.state.books[0]?.title).toBe('Daughter of the Deep (New Edition)');
+  });
+
+  it('prunes the old book when a re-added item comes back under a new title', async () => {
+    const store = fakeStore({
+      // Same file, new media item id, new title: no re-link to observe.
+      items: [
+        item('mi-new', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep (New Edition)' }),
+      ],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Daughter of the Deep', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: null,
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.editionShellsRemoved).toBe(1);
+    expect(summary.booksPruned).toBe(1);
+    expect(store.state.books.map((book) => book.title)).toEqual([
+      'Daughter of the Deep (New Edition)',
+    ]);
+  });
+
+  it('keeps a shell nothing replaces, so its book does not become wanted', async () => {
+    // A removed server (or a file renamed under a new item id) leaves the
+    // shell's file path as the only sign that the book is on disk.
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: RIORDAN_PATH }, { title: 'A Book' })],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Gone', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: null,
+          filePath: '/data/media/books/Rick Riordan/Gone/Rick Riordan - Gone.epub',
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    expect(summary.editionShellsRemoved).toBe(0);
+    expect(summary.booksPruned).toBe(0);
+    expect(store.state.editions.filter((edition) => edition.bookId === 'book-1')).toHaveLength(1);
+  });
+
+  it('does not prune a book an edition re-fills later in the run', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep (New Edition)' }),
+        item('mi-2', { filePath: RIORDAN_PATH }, { title: 'Daughter of the Deep' }),
+      ],
+      authors: [{ id: 'author-1', name: 'Rick Riordan' }],
+      books: [{ id: 'book-1', authorId: 'author-1', title: 'Daughter of the Deep', year: null }],
+      editions: [
+        {
+          id: 'edition-1',
+          bookId: 'book-1',
+          mediaItemId: 'mi-1',
+          filePath: RIORDAN_PATH,
+          format: 'epub',
+          quality: null,
+          isbn10: null,
+          isbn13: null,
+        },
+      ],
+    });
+    const summary = await runBooksImport(store);
+
+    // mi-1 re-links to a new title's book, but mi-2 attributes back to the
+    // old book by title and re-fills it — reconciliation runs after the
+    // whole loop, so the count sees mi-2's edition and the book survives.
+    expect(summary.booksCreated).toBe(1);
+    expect(summary.booksPruned).toBe(0);
+    expect(store.state.books).toHaveLength(2);
+  });
+
+  it('never touches tracked-but-fileless books (the wanted sweep input)', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: RIORDAN_PATH }, { title: 'A New Book' })],
+    });
+    const summary = await runBooksImport(store);
+
+    // Nothing seeded: no edition exists to re-link, so the reconciliation
+    // has no input and deletes nothing — a book with no editions is the
+    // wanted sweep's signal, never this engine's to prune.
+    expect(summary.booksPruned).toBe(0);
+    expect(summary.editionShellsRemoved).toBe(0);
+    expect(store.state.books).toHaveLength(1);
   });
 });
