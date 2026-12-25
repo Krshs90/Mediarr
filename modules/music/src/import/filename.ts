@@ -140,8 +140,14 @@ function stripExtension(name: string): string {
 const FOUR_TOKEN_PATTERN =
   /^(?<artist>.+?) - (?<album>.+?) - (?<track>\d{1,3}) - (?<title>.+)$/;
 
-/** "<NN> - <title>" when the four-token shape is absent. */
-const LEADING_TRACK_PATTERN = /^(?<track>\d{1,3}) - (?<title>.+)$/;
+/** "<NN> - <title>", "<NN>. <title>", or "<NN> <title>" when the four-token shape is absent. */
+const LEADING_TRACK_PATTERN = /^(?<track>\d{1,3})(?:\s*-\s*|\.\s*|\s+)(?<title>.+)$/;
+
+/** Trailing release tags like "[FLAC]" or "[MP3-320]" on a torrent album folder. */
+const TRAILING_BRACKET_TAGS_PATTERN = /(?:\s+\[[^\]]*\])+$/;
+
+/** "Artist - Album" folder convention used by single-folder music torrents. */
+const ARTIST_ALBUM_DIR_PATTERN = /^(?<artist>.+?) - (?<album>.+)$/;
 
 /** Trailing "(1999)" on an album directory — the 18/19/20 prefix keeps
  *  arbitrary bracketed noise out, mirroring the movie year rules. */
@@ -176,19 +182,30 @@ export function parseMusicTrackPath(path: string): MusicPathParse {
   // filename wins on whatever it carried; directories fill the holes.
   // BOTH directory levels are required — a file sitting directly under a
   // single directory is never attributed to that folder's name.
-  const albumDir = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
+  const albumDirRaw = directories.length > 1 ? (directories[directories.length - 1] ?? '') : '';
   const artistDir = directories.length > 1 ? (directories[directories.length - 2] ?? '') : '';
-  const yearMatch = YEAR_SUFFIX_PATTERN.exec(albumDir);
+  const albumDirClean = albumDirRaw.replace(TRAILING_BRACKET_TAGS_PATTERN, '').trim();
+  const yearMatch = YEAR_SUFFIX_PATTERN.exec(albumDirClean);
+  const albumDirBase =
+    yearMatch !== null ? albumDirClean.replace(YEAR_SUFFIX_PATTERN, '').trim() : albumDirClean;
   if (yearMatch !== null) {
     albumYear = Number(yearMatch[1]);
-    if (album === null) {
-      album = trimToNull(albumDir.replace(YEAR_SUFFIX_PATTERN, ''));
-    }
-  } else if (album === null) {
-    album = trimToNull(albumDir);
   }
-  if (artist === null) {
-    artist = trimToNull(artistDir);
+  const splitAlbumDir = ARTIST_ALBUM_DIR_PATTERN.exec(albumDirBase);
+  if (splitAlbumDir !== null && splitAlbumDir.groups !== undefined) {
+    if (artist === null) {
+      artist = trimToNull(splitAlbumDir.groups.artist);
+    }
+    if (album === null) {
+      album = trimToNull(splitAlbumDir.groups.album);
+    }
+  } else {
+    if (album === null) {
+      album = trimToNull(albumDirBase);
+    }
+    if (artist === null) {
+      artist = trimToNull(artistDir);
+    }
   }
 
   return { artist, album, albumYear, trackNumber, title };

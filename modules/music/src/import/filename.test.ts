@@ -32,6 +32,20 @@ describe('parseMusicTrackPath — filenames', () => {
       trackNumber: 1,
       title: 'One More Time',
     });
+    expect(parseMusicTrackPath('01. Airbag.flac')).toEqual({
+      artist: null,
+      album: null,
+      albumYear: null,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
+    expect(parseMusicTrackPath('01 Airbag.flac')).toEqual({
+      artist: null,
+      album: null,
+      albumYear: null,
+      trackNumber: 1,
+      title: 'Airbag',
+    });
   });
 
   it('reports a null track number when the filename carries no position', () => {
@@ -55,6 +69,20 @@ describe('parseMusicTrackPath — directories', () => {
       albumYear: 2001,
       trackNumber: 1,
       title: 'One More Time',
+    });
+  });
+
+  it('splits single-folder "Artist - Album (Year) [Format]" torrent layouts', () => {
+    expect(
+      parseMusicTrackPath(
+        '/downloads/music/Radiohead - OK Computer (1997) [FLAC]/01. Airbag.flac',
+      ),
+    ).toEqual({
+      artist: 'Radiohead',
+      album: 'OK Computer',
+      albumYear: 1997,
+      trackNumber: 1,
+      title: 'Airbag',
     });
   });
 
