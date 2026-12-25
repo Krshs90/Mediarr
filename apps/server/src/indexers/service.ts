@@ -36,6 +36,12 @@ export interface IndexerServiceDeps {
    * is disabled and every probe fetch stays direct.
    */
   solverSettings?: IndexerSolverSettingsStore;
+  /**
+   * Requests a background check of a just-saved indexer: the hourly sweep
+   * alone would leave a mistyped URL or key unreported for up to an hour.
+   * Must not reject — the row is already saved.
+   */
+  requestCheck?: (id: string) => Promise<void>;
 }
 
 export interface IndexerService {
@@ -163,6 +169,9 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
         categories: request.categories,
         enabled: request.enabled,
       });
+      if (row.enabled) {
+        await deps.requestCheck?.(row.id);
+      }
       return toDto(row);
     },
 
@@ -198,6 +207,9 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
       // badge no longer describes this configuration (same posture as the
       // media-server credential on edit).
       await deps.store.setHealth(id, null);
+      if (row.enabled) {
+        await deps.requestCheck?.(id);
+      }
       return toDto(row);
     },
 
@@ -258,8 +270,10 @@ export function createIndexerService(deps: IndexerServiceDeps): IndexerService {
           result = { ok: false, message: indexerFailureCode(error) };
         }
       }
-      // Persist so the health sweep and the UI share one source of truth.
-      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() });
+      // Persist so the health sweep and the UI share one source of truth —
+      // unless the indexer was edited while the probe ran: this outcome
+      // describes the old configuration, and the edit requested its own check.
+      await deps.store.setHealth(id, { ...result, checkedAt: new Date().toISOString() }, row);
       return result;
     },
   };

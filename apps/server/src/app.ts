@@ -25,6 +25,7 @@ import { libraryRoutes } from './libraries/routes.js';
 import { createIndexerStore } from './indexers/store.js';
 import { createIndexerService } from './indexers/service.js';
 import { createIndexerSearchService } from './indexers/search.js';
+import { createIndexerCheckTrigger } from './jobs/indexer-health.js';
 import { indexerRoutes } from './indexers/routes.js';
 import { createIndexerSolverSettingsStore } from './indexers/solver.js';
 import { createDownloadClientStore } from './download-clients/store.js';
@@ -300,6 +301,7 @@ export function createApp(deps: AppDeps): Express {
         store: indexerStore,
         credentialKey: deps.config.credentialKey,
         solverSettings: indexerSolverSettings,
+        requestCheck: createIndexerCheckTrigger(deps.enqueueJob, deps.logger),
       }),
       search: createIndexerSearchService({
         store: indexerStore,

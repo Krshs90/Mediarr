@@ -36,6 +36,7 @@ import {
   indexerCategoriesText,
   indexerErrorText,
   indexerHealthText,
+  indexerRefetchInterval,
   indexerProbeMessageText,
   indexerTestResultText,
   moveQuality,
@@ -432,9 +433,23 @@ describe('indexer helpers (issue #80)', () => {
     expect(indexerHealthText({ ok: true, checkedAt: '2026-12-12T00:00:00.000Z' })).toContain(
       'Healthy',
     );
+    // The sweep is hourly, so a failure must say how old it is.
     expect(
       indexerHealthText({ ok: false, message: 'unreachable', checkedAt: '2026-12-12T00:00:00.000Z' }),
-    ).toBe('Unhealthy — Could not reach the server.');
+    ).toMatch(/^Unhealthy — Could not reach the server\. Checked .+\.$/);
+  });
+
+  it('indexerRefetchInterval polls only while an enabled indexer is unchecked', () => {
+    const checked = { ok: true, checkedAt: '2026-12-12T00:00:00.000Z' };
+    expect(indexerRefetchInterval(undefined)).toBe(false);
+    expect(indexerRefetchInterval([{ enabled: true, health: checked }])).toBe(false);
+    expect(indexerRefetchInterval([{ enabled: false, health: null }])).toBe(false);
+    expect(
+      indexerRefetchInterval([
+        { enabled: true, health: checked },
+        { enabled: true, health: null },
+      ]),
+    ).toBeGreaterThan(0);
   });
 
   it('parseIndexerCategories accepts empty, lists, and rejects anything else', () => {
