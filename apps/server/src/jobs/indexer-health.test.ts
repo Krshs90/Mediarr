@@ -107,7 +107,7 @@ describe('runIndexerHealthCheck', () => {
     expect(result).toEqual({ checked: 0, unhealthy: 0, errors: 0 });
   });
 
-  it('schedules every five minutes', () => {
-    expect(INDEXER_HEALTH_INTERVAL_MS).toBe(5 * 60 * 1000);
+  it('schedules once per hour', () => {
+    expect(INDEXER_HEALTH_INTERVAL_MS).toBe(60 * 60 * 1000);
   });
 });

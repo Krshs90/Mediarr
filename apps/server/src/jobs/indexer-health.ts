@@ -1,8 +1,8 @@
 import type { Logger } from '../lib/logger.js';
 import { IndexerError, type IndexerService } from '../indexers/service.js';
 
-/** How often the background sweep re-checks every enabled indexer. */
-export const INDEXER_HEALTH_INTERVAL_MS = 5 * 60 * 1000;
+/** How often the background sweep re-checks every enabled indexer (hourly to spare API quotas and browser runs). */
+export const INDEXER_HEALTH_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface IndexerHealthSweepResult {
   checked: number;
