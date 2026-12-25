@@ -5,6 +5,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import {
   ROOT_FOLDER_MODULE,
   type DownloadAcquisitionDefaults,
@@ -171,11 +172,11 @@ export function DownloadClientsManager() {
                 >
                   Edit
                 </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                <ConfirmDeleteButton
+                  itemName={client.name}
+                  consequence="Its grab history will also be removed."
                   disabled={deleteMutation.isPending}
-                  onClick={() => {
+                  onConfirm={() => {
                     setActionError(null);
                     deleteMutation.mutate(client.id, {
                       onSuccess: () => {
@@ -188,9 +189,7 @@ export function DownloadClientsManager() {
                       onError: (error) => setActionError(downloadClientErrorText(error)),
                     });
                   }}
-                >
-                  Delete
-                </button>
+                />
               </div>
             </li>
           );

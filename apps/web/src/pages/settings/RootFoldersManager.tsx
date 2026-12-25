@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton';
 import { ROOT_FOLDER_MODULE } from '@mediarr/shared';
 import type { RootFolderDto, RootFolderModule, RootFolderRequest } from '@mediarr/shared';
 import {
@@ -123,11 +124,11 @@ export function RootFoldersManager() {
                         >
                           Edit
                         </button>
-                        <button
-                          type="button"
-                          className="rounded-lg border border-red-900 px-3 py-1.5 text-sm text-red-400 transition hover:bg-red-950 disabled:opacity-50"
+                        <ConfirmDeleteButton
+                          itemName={folder.path}
+                          consequence="It will be removed from library management. Files on disk are not deleted."
                           disabled={deleteMutation.isPending}
-                          onClick={() => {
+                          onConfirm={() => {
                             setActionError(null);
                             deleteMutation.mutate(folder.id, {
                               onSuccess: () =>
@@ -135,9 +136,7 @@ export function RootFoldersManager() {
                               onError: (error) => setActionError(rootFolderErrorText(error)),
                             });
                           }}
-                        >
-                          Delete
-                        </button>
+                        />
                       </div>
                     </li>
                   ))}
