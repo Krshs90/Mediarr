@@ -214,11 +214,14 @@ function isMediaFile(moduleId: RootFolderModule, filePath: string): boolean {
 /**
  * Resolves a client-reported file name under the torrent's save path. null
  * for a name that would climb out of it — clients sanitize these, but the
- * name originates in a torrent somebody else made.
+ * name originates in a torrent somebody else made. Windows spellings count
+ * too (#388); only the check normalizes, since a backslash is an ordinary
+ * filename character on Linux.
  */
 function torrentFilePath(savePath: string, name: string): string | null {
-  const segments = name.split('/');
-  return name.startsWith('/') || segments.includes('..') ? null : joinPath(savePath, name);
+  const normalized = name.replaceAll('\\', '/');
+  const isAbsolute = normalized.startsWith('/') || /^[a-z]:\//i.test(normalized);
+  return isAbsolute || normalized.split('/').includes('..') ? null : joinPath(savePath, name);
 }
 
 /**
@@ -552,8 +555,10 @@ async function importTorrent(
   }
 
   if (filesImported === 0) {
-    if (duplicateSkips === filesSkipped && filesSkipped > 0) {
-      // Every file was already in place: an idempotent success.
+    if (duplicateSkips > 0) {
+      // Everything attributable was already in place: an idempotent
+      // success. Files the layout can't attribute don't change that, just
+      // as they don't fail a first run (#386).
       return { status: 'imported', reason: null, moduleId, filesImported: 0, filesSkipped };
     }
     return { status: 'failed', reason: 'unparseable', moduleId, filesImported: 0, filesSkipped };
