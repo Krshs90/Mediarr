@@ -24,6 +24,9 @@ export interface MovieRow {
   tmdbId: number | null;
   /** Tracked year — the engine uses it to break title ties (remakes). */
   year: number | null;
+  /** The synced item the row is linked to — recognizes a re-identified or
+   *  year-corrected movie on re-import; null when unlinked. */
+  mediaItemId: string | null;
 }
 
 export interface MovieFileWrite {
@@ -56,6 +59,14 @@ export interface MovieImportStore {
   backfillMovieTmdbId(movieId: string, tmdbId: number): Promise<boolean>;
 }
 
+/** The columns behind a MovieRow, shared by every read and the insert. */
+const MOVIE_ROW = {
+  id: schema.movies.id,
+  tmdbId: schema.movies.tmdbId,
+  year: schema.movies.year,
+  mediaItemId: schema.movies.mediaItemId,
+};
+
 export function createMovieImportStore(db: MediarrDb): MovieImportStore {
   return {
     async listMovieItems() {
@@ -85,7 +96,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
 
     async findMovieByTmdbId(tmdbId) {
       const [row] = await db
-        .select({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year })
+        .select(MOVIE_ROW)
         .from(schema.movies)
         .where(eq(schema.movies.tmdbId, tmdbId))
         .limit(1);
@@ -94,7 +105,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
 
     async findMoviesByTitle(title) {
       return db
-        .select({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year })
+        .select(MOVIE_ROW)
         .from(schema.movies)
         .where(eq(schema.movies.title, title));
     },
@@ -103,7 +114,7 @@ export function createMovieImportStore(db: MediarrDb): MovieImportStore {
       const [created] = await db
         .insert(schema.movies)
         .values({ title: row.title, tmdbId: row.tmdbId, year: row.year })
-        .returning({ id: schema.movies.id, tmdbId: schema.movies.tmdbId, year: schema.movies.year });
+        .returning(MOVIE_ROW);
       if (!created) {
         throw new Error('Movie insert returned no row');
       }
