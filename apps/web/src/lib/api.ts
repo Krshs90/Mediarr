@@ -119,7 +119,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const error = new ApiError(
       res.status,
       await res.json().catch(() => null),
-      parseRetryAfterSeconds(res.headers.get('Retry-After')),
+      parseRetryAfterSeconds(res.headers?.get('Retry-After') ?? null),
     );
     if (res.status === 401 && path !== '/api/v1/auth/login') {
       for (const listener of unauthorizedListeners) listener();
