@@ -63,6 +63,43 @@ export interface BookGrabScope {
   bookYear: number | null;
 }
 
+/** A per-disc folder inside one album: "CD1", "Disc 2", "disk_03 - Live". */
+const DISC_FOLDER_PATTERN = /^(?:cd|disc|disk)[ ._-]*\d{1,2}\b/i;
+
+/**
+ * Whether a download's audio files are one album. The sweeps match a
+ * release by the names it contains, so a discography can be grabbed for a
+ * single album; the grab scope must not name its other albums. Per-disc
+ * folders and folders nested in the album (a bonus folder) still count as
+ * the same album.
+ */
+export function isSingleAlbum(torrentPaths: readonly string[]): boolean {
+  const albumFolders = new Set(
+    torrentPaths.map((path) => {
+      const folders = path.split('/').slice(0, -1);
+      if (DISC_FOLDER_PATTERN.test(folders[folders.length - 1] ?? '')) {
+        folders.pop();
+      }
+      return folders.map((folder) => `${folder}/`).join('');
+    }),
+  );
+  const outermost = [...albumFolders].filter(
+    (folder) =>
+      ![...albumFolders].some((other) => other !== folder && folder.startsWith(other)),
+  );
+  return outermost.length <= 1;
+}
+
+/**
+ * Whether a download's ebook files are one book, possibly in several
+ * formats. Two files of the same format are two books: a collection
+ * grabbed for one of them, which the grab scope must not name.
+ */
+export function isSingleBook(torrentPaths: readonly string[]): boolean {
+  const formats = torrentPaths.map((path) => path.slice(path.lastIndexOf('.') + 1).toLowerCase());
+  return new Set(formats).size === formats.length;
+}
+
 export function attributeTvFile(filePath: string): TvAttribution {
   const seriesTitle = parseSeriesTitle(filePath);
   const numbering = parseEpisodePath(filePath);

@@ -1587,6 +1587,69 @@ describe('runDownloadImport — grab-scope attribution (#280)', () => {
     ).toHaveLength(0);
   });
 
+  it('never files a collection under the one book it was grabbed for', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'books', bookId: 'book-1', torrentId: 't1' })],
+      scopes: { book: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 } },
+    });
+    harness.fs.addFile('/dl/Dune Saga/Frank Herbert - Children of Dune.epub', 300);
+    harness.fs.addFile('/dl/Dune Saga/Frank Herbert - Dune.epub', 512);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')?.size).toBe(512);
+    expect(
+      harness.fs.get('/library/Frank Herbert/Frank Herbert - Children of Dune.epub')?.size,
+    ).toBe(300);
+  });
+
+  it('keeps the recorded book for one book in several formats', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'books', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('books', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'books', bookId: 'book-1', torrentId: 't1' })],
+      scopes: { book: { author: 'Frank Herbert', title: 'Dune', bookYear: 1965 } },
+    });
+    harness.fs.addFile('/dl/Dune/dune.epub', 512);
+    harness.fs.addFile('/dl/Dune/dune.mobi', 600);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, filesImported: 2 });
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.epub')).toBeDefined();
+    expect(harness.fs.get('/library/Frank Herbert/Frank Herbert - Dune.mobi')).toBeDefined();
+  });
+
+  it('never files a discography under the one album it was grabbed for', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+      grabs: [grabRow({ id: 'g1', moduleId: 'music', albumId: 'album-1', torrentId: 't1' })],
+      scopes: { album: { artist: 'Weezer', album: 'Weezer', albumYear: 1994 } },
+    });
+    harness.fs.addFile('/dl/Weezer/Pinkerton (1996)/01 - Tired of Sex.flac', 300);
+    harness.fs.addFile('/dl/Weezer/Weezer (1994)/01 - My Name Is Jonas.flac', 512);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    expect(
+      harness.fs.get('/library/Weezer/Pinkerton (1996)/Weezer - Pinkerton - 01 - Tired of Sex.flac'),
+    ).toBeDefined();
+    expect(
+      harness.fs.get('/library/Weezer/Weezer (1994)/Weezer - Weezer - 01 - My Name Is Jonas.flac'),
+    ).toBeDefined();
+  });
+
   it('degrades to folder attribution when the scope lookup fails', async () => {
     const harness = createHarness({
       clients: [

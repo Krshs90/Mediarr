@@ -4,6 +4,8 @@ import {
   attributeMovieFile,
   attributeMusicFile,
   attributeTvFile,
+  isSingleAlbum,
+  isSingleBook,
 } from './attribution.js';
 
 describe('attributeTvFile', () => {
@@ -180,5 +182,28 @@ describe('attributeBookFile — grab scope (#280)', () => {
       title: 'Dune',
       bookYear: 1965,
     });
+  });
+});
+
+describe('isSingleAlbum (#280)', () => {
+  it.each([
+    ['one folder', ['Album/01 - A.flac', 'Album/02 - B.flac'], true],
+    ['loose files', ['01 - A.flac', '02 - B.flac'], true],
+    ['disc folders', ['Album/CD1/01 - A.flac', 'Album/Disc 2/01 - B.flac'], true],
+    ['a bonus folder in the album', ['Album/01 - A.flac', 'Album/Bonus/01 - B.flac'], true],
+    ['two albums', ['Artist/One (1994)/01 - A.flac', 'Artist/Two (1996)/01 - B.flac'], false],
+    ['an album name that prefixes another', ['X/Live/01 - A.flac', 'X/Live 2/01 - B.flac'], false],
+  ])('%s', (_label, paths, expected) => {
+    expect(isSingleAlbum(paths)).toBe(expected);
+  });
+});
+
+describe('isSingleBook (#280)', () => {
+  it.each([
+    ['one file', ['Dune/dune.epub'], true],
+    ['one book in several formats', ['Dune/dune.epub', 'Dune/dune.mobi'], true],
+    ['two books', ['Saga/Dune.epub', 'Saga/Children of Dune.EPUB'], false],
+  ])('%s', (_label, paths, expected) => {
+    expect(isSingleBook(paths)).toBe(expected);
   });
 });

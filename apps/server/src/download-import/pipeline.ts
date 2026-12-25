@@ -13,7 +13,12 @@ import type { DownloadClientService } from '../download-clients/service.js';
 import type { DownloadGrabRow, DownloadGrabStore } from '../grabs/store.js';
 import type { RootFolderRow, RootFolderStore } from '../root-folders/store.js';
 import type { Logger } from '../lib/logger.js';
-import type { BookGrabScope, MusicGrabScope } from './attribution.js';
+import {
+  isSingleAlbum,
+  isSingleBook,
+  type BookGrabScope,
+  type MusicGrabScope,
+} from './attribution.js';
 import { classifyCategory } from './categories.js';
 import { effectiveFormat, extensionOf, joinPath, planTarget } from './layout.js';
 import { isRetryDue, selectExpiredSentGrabs, type SentGrab, type TrackedImport } from './failures.js';
@@ -172,7 +177,8 @@ interface MediaFile {
   /**
    * The client-reported name relative to the torrent's save path — what
    * the books attribution reads (#280), so the download directory itself
-   * is never mistaken for an author.
+   * is never mistaken for an author. Also tells a single album or book
+   * from a collection.
    */
   torrentPath: string;
   size: number;
@@ -408,9 +414,18 @@ async function importTorrent(
   // the authority for music and books placement — the download folder's
   // guesses lose to it. Best-effort like the grab lookup itself: a failed
   // scope query degrades to folder attribution, never fails the import.
+  // The scope names one album or book, so a collection grabbed for one of
+  // its items keeps folder attribution: applying it to every file would
+  // file the other items under the wrong name.
+  const torrentPaths = files.map((file) => file.torrentPath);
   let musicScope: MusicGrabScope | null = null;
   let bookScope: BookGrabScope | null = null;
-  if (grab !== null && moduleId === 'music' && grab.albumId !== null) {
+  if (
+    grab !== null &&
+    moduleId === 'music' &&
+    grab.albumId !== null &&
+    isSingleAlbum(torrentPaths)
+  ) {
     try {
       musicScope = await context.grabStore.findAlbumScope(grab.albumId);
     } catch (error) {
@@ -419,7 +434,12 @@ async function importTorrent(
         'Grab album scope lookup failed',
       );
     }
-  } else if (grab !== null && moduleId === 'books' && grab.bookId !== null) {
+  } else if (
+    grab !== null &&
+    moduleId === 'books' &&
+    grab.bookId !== null &&
+    isSingleBook(torrentPaths)
+  ) {
     try {
       bookScope = await context.grabStore.findBookScope(grab.bookId);
     } catch (error) {
