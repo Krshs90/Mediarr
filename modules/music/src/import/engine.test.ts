@@ -131,18 +131,38 @@ function fakeStore(state: Partial<FakeState> = {}): MusicImportStore & { state: 
     }),
     findAlbumByReleaseGroupId: vi.fn(async (releaseGroupId: string) => {
       const match = full.albums.find((album) => album.releaseGroupId === releaseGroupId) ?? null;
-      return match ? { id: match.id, artistId: match.artistId, title: match.title, year: match.year } : null;
+      return match
+        ? {
+            id: match.id,
+            artistId: match.artistId,
+            title: match.title,
+            year: match.year,
+            releaseGroupId: match.releaseGroupId,
+          }
+        : null;
     }),
     findAlbumsByTitle: vi.fn(async (artistId: string, title: string) =>
       full.albums
         .filter((album) => album.artistId === artistId && album.title === title)
-        .map((album) => ({ id: album.id, artistId: album.artistId, title: album.title, year: album.year })),
+        .map((album) => ({
+          id: album.id,
+          artistId: album.artistId,
+          title: album.title,
+          year: album.year,
+          releaseGroupId: album.releaseGroupId,
+        })),
     ),
     createAlbum: vi.fn(
       async (row: { artistId: string; title: string; year: number | null; releaseGroupId: string | null }) => {
         const created = { id: `album-${nextAlbumId++}`, ...row };
         full.albums.push(created);
-        return { id: created.id, artistId: created.artistId, title: created.title, year: created.year };
+        return {
+          id: created.id,
+          artistId: created.artistId,
+          title: created.title,
+          year: created.year,
+          releaseGroupId: created.releaseGroupId,
+        };
       },
     ),
     upsertTrack: vi.fn(async (write: FakeState['writes'][number]) => {
@@ -418,6 +438,63 @@ describe('runMusicImport — attribution', () => {
     expect(summary.unparsed).toEqual([{ itemId: 'mi-1', reason: 'ambiguous_title' }]);
     expect(store.state.writes).toEqual([]);
     expect(summary.parseSuccessRate).toBe(0);
+  });
+
+  it('creates separate albums when same-titled releases have different years (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/media/music/Weezer/Weezer (1994)/01 - My Name Is Jonas.flac', episodeNumber: 1 },
+          { title: 'My Name Is Jonas', year: 1994 },
+        ),
+        item(
+          'mi-2',
+          { filePath: '/data/media/music/Weezer/Weezer (2001)/01 - Don\'t Let Go.flac', episodeNumber: 1 },
+          { title: "Don't Let Go", year: 2001 },
+        ),
+      ],
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(2);
+    expect(summary.albumsMatched).toBe(0);
+    expect(summary.unparsed).toEqual([]);
+    expect(store.state.albums.map((album) => ({ id: album.id, title: album.title, year: album.year }))).toEqual([
+      { id: 'album-1', title: 'Weezer', year: 1994 },
+      { id: 'album-2', title: 'Weezer', year: 2001 },
+    ]);
+    expect(store.state.writes.map((write) => write.albumId)).toEqual(['album-1', 'album-2']);
+  });
+
+  it('creates a separate album when only the release-group MBID conflicts (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          {
+            filePath: '/data/media/music/Weezer/Weezer/01 - Track.flac',
+            episodeNumber: 1,
+            providerIds: { MusicBrainzReleaseGroupId: 'rg-2001' },
+          },
+          { title: 'Track', year: null },
+        ),
+      ],
+    });
+    store.state.artists.push({ id: 'artist-1', name: 'Weezer', artistMbid: null });
+    store.state.albums.push({
+      id: 'album-1994',
+      artistId: 'artist-1',
+      title: 'Weezer',
+      year: null,
+      releaseGroupId: 'rg-1994',
+    });
+    const summary = await runMusicImport(store);
+
+    expect(summary.albumsCreated).toBe(1);
+    expect(summary.albumsMatched).toBe(0);
+    expect(store.state.albums).toHaveLength(2);
+    expect(store.state.writes[0]?.albumId).toBe('album-1');
   });
 });
 

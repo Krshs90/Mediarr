@@ -48,6 +48,8 @@ export interface MusicAlbumRow {
   title: string;
   /** Tracked year — the engine uses it to break title ties (editions). */
   year: number | null;
+  /** Tracked release-group MBID — rejects conflicting lone title matches (#276). */
+  releaseGroupId: string | null;
 }
 
 export interface MusicTrackWrite {
@@ -267,6 +269,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
         })
         .from(schema.musicAlbums)
         .where(eq(schema.musicAlbums.releaseGroupId, releaseGroupId))
@@ -281,6 +284,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
         })
         .from(schema.musicAlbums)
         .where(and(eq(schema.musicAlbums.artistId, artistId), eq(schema.musicAlbums.title, title)));
@@ -300,6 +304,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
         });
       if (!created) {
         throw new Error('Music album insert returned no row');

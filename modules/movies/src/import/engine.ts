@@ -111,7 +111,19 @@ export async function runMovieImport(store: MovieImportStore): Promise<MovieImpo
       }
       titleCandidates = moviesByTitle.get(item.title) ?? [];
       if (titleCandidates.length === 1) {
-        movie = titleCandidates[0] ?? null;
+        const candidate = titleCandidates[0] ?? null;
+        // A lone title match is not proof of identity when both sides carry
+        // a year or TMDB id and they disagree (remakes, #276).
+        const yearsConflict =
+          candidate !== null && year !== null && candidate.year !== null && year !== candidate.year;
+        const tmdbIdsConflict =
+          candidate !== null &&
+          tmdbId !== null &&
+          candidate.tmdbId !== null &&
+          tmdbId !== candidate.tmdbId;
+        if (candidate !== null && !yearsConflict && !tmdbIdsConflict) {
+          movie = candidate;
+        }
       } else if (titleCandidates.length > 1) {
         // Remakes share a title; a KNOWN year breaks the tie or the item
         // is reported — matching is never a coin flip between copies, and

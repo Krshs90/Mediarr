@@ -320,11 +320,23 @@ export async function runMusicImport(store: MusicImportStore): Promise<MusicImpo
         albumsByTitle.set(titleKey, await store.findAlbumsByTitle(artist.id, albumTitle));
       }
       titleCandidates = albumsByTitle.get(titleKey) ?? [];
+      // Server year wins; the parsed album-directory year only backfills.
+      const year = item.year ?? parsed.albumYear;
       if (titleCandidates.length === 1) {
-        album = titleCandidates[0] ?? null;
+        const candidate = titleCandidates[0] ?? null;
+        // A lone title match is not proof of identity when both sides carry
+        // a year or release-group MBID and they disagree (#276).
+        const yearsConflict =
+          candidate !== null && year !== null && candidate.year !== null && year !== candidate.year;
+        const releaseGroupIdsConflict =
+          candidate !== null &&
+          releaseGroupId !== null &&
+          candidate.releaseGroupId !== null &&
+          releaseGroupId !== candidate.releaseGroupId;
+        if (candidate !== null && !yearsConflict && !releaseGroupIdsConflict) {
+          album = candidate;
+        }
       } else if (titleCandidates.length > 1) {
-        // Server year wins; the parsed album-directory year only backfills.
-        const year = item.year ?? parsed.albumYear;
         const withYear =
           year === null
             ? []

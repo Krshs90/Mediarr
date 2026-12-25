@@ -238,6 +238,65 @@ describe('runMovieImport — attribution', () => {
     expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-1']);
   });
 
+  it('creates separate rows when a lone title match has a conflicting year or TMDB id (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/movies/Dune.1984.1080p.BluRay.mkv', providerIds: { Tmdb: 841 } },
+          { title: 'Dune', year: 1984 },
+        ),
+        item(
+          'mi-2',
+          { filePath: '/data/movies/Dune.2021.2160p.WEB-DL.mkv', providerIds: { Tmdb: 438631 } },
+          { title: 'Dune', year: 2021 },
+        ),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(2);
+    expect(summary.moviesMatched).toBe(0);
+    expect(summary.unparsed).toEqual([]);
+    expect(store.state.movies).toEqual([
+      { id: 'movie-1', title: 'Dune', tmdbId: 841, year: 1984 },
+      { id: 'movie-2', title: 'Dune', tmdbId: 438631, year: 2021 },
+    ]);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-2']);
+  });
+
+  it('creates a separate row when only the year conflicts on a lone title match (#276)', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Dune.2021.mkv' }, { title: 'Dune', year: 2021 })],
+    });
+    store.state.movies.push({ id: 'movie-1984', title: 'Dune', tmdbId: null, year: 1984 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(0);
+    expect(store.state.movies).toHaveLength(2);
+    expect(store.state.writes[0]?.movieId).toBe('movie-1');
+  });
+
+  it('creates a separate row when only the TMDB id conflicts on a lone title match (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/movies/Dune.mkv', providerIds: { Tmdb: 438631 } },
+          { title: 'Dune', year: null },
+        ),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-841', title: 'Dune', tmdbId: 841, year: null });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(0);
+    expect(store.state.movies).toHaveLength(2);
+    expect(store.state.writes[0]?.movieId).toBe('movie-1');
+  });
+
   it('reports items without a file path as no_file', async () => {
     const store = fakeStore({
       items: [
