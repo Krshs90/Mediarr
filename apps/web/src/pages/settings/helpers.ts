@@ -140,6 +140,8 @@ export function rootFolderErrorText(error: unknown): string {
         return 'That path exists but is not a directory — a root folder must point at a directory.';
       case 'path_not_writable':
         return 'The Mediarr server cannot write to that path — check its ownership and permissions; imports create files inside it.';
+      case 'path_unresponsive':
+        return 'The Mediarr server got no answer from that path in time — check that the disk or network share behind it is online, then save again.';
       case 'invalid_request':
         return 'Check the module and path.';
       case 'not_found':

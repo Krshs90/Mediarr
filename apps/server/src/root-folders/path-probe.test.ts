@@ -7,8 +7,8 @@
 import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { probeRootFolderPath } from './path-probe.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBoundedProbe, probeRootFolderPath } from './path-probe.js';
 import { RootFolderError } from './service.js';
 
 /** Root bypasses permission bits, so the unwritable case would prove nothing. */
@@ -66,11 +66,12 @@ describe('probeRootFolderPath against a real temp directory', () => {
     await expectProbeError(file, 'not_a_directory');
   });
 
-  it.skipIf(runningAsRoot)(
-    'rejects a directory the server cannot write to with path_not_writable',
-    async () => {
+  // 0o600 has the write bit but no search bit, so nothing can be created inside.
+  it.skipIf(runningAsRoot).each([0o555, 0o600])(
+    'rejects a directory the server cannot create files in with path_not_writable (mode %i)',
+    async (mode) => {
       const dir = await tempDir();
-      await chmod(dir, 0o555); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
+      await chmod(dir, mode); // eslint-disable-line security/detect-non-literal-fs-filename -- a path inside the throwaway temp directory
       try {
         await expectProbeError(dir, 'path_not_writable');
       } finally {
@@ -79,4 +80,77 @@ describe('probeRootFolderPath against a real temp directory', () => {
       }
     },
   );
+});
+
+describe('createBoundedProbe', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const unresponsive = { status: 503, code: 'path_unresponsive' };
+
+  /** A probe whose checks stay pending until the test settles them. */
+  function hangingProbe() {
+    const finish = new Map<string, () => void>();
+    const probe = vi.fn(
+      (path: string) =>
+        new Promise<void>((resolve) => {
+          finish.set(path, resolve);
+        }),
+    );
+    return { probe, finish };
+  }
+
+  it('passes the result of a check that answers in time through', async () => {
+    await expect(createBoundedProbe(async () => {}, 1000)('/a')).resolves.toBeUndefined();
+    const failing = createBoundedProbe(async () => {
+      throw new RootFolderError(400, 'path_not_found');
+    }, 1000);
+    await expect(failing('/a')).rejects.toMatchObject({ status: 400, code: 'path_not_found' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives up with path_unresponsive, and a retry joins the stuck check', async () => {
+    const { probe, finish } = hangingProbe();
+    const bounded = createBoundedProbe(probe, 1000);
+
+    const first = expect(bounded('/a')).rejects.toMatchObject(unresponsive);
+    await vi.advanceTimersByTimeAsync(1000);
+    await first;
+
+    const retry = bounded('/a');
+    expect(probe).toHaveBeenCalledTimes(1);
+    finish.get('/a')?.();
+    await expect(retry).resolves.toBeUndefined();
+
+    // Once the stuck check has settled, the next save starts a fresh one.
+    const next = bounded('/a');
+    expect(probe).toHaveBeenCalledTimes(2);
+    finish.get('/a')?.();
+    await next;
+  });
+
+  it('refuses new paths while two checks are stuck, and recovers afterwards', async () => {
+    const { probe, finish } = hangingProbe();
+    const bounded = createBoundedProbe(probe, 1000);
+
+    const stuck = Promise.all(
+      ['/a', '/b'].map((path) => expect(bounded(path)).rejects.toMatchObject(unresponsive)),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    await stuck;
+
+    await expect(bounded('/c')).rejects.toMatchObject(unresponsive);
+    expect(probe).toHaveBeenCalledTimes(2);
+
+    finish.get('/a')?.();
+    await vi.advanceTimersByTimeAsync(0);
+    const next = bounded('/c');
+    expect(probe).toHaveBeenCalledTimes(3);
+    finish.get('/c')?.();
+    await expect(next).resolves.toBeUndefined();
+  });
 });

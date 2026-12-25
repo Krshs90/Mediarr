@@ -60,7 +60,8 @@ server-side paths the UI shows (`/data/media/tv`, …).
 
 **Root folders are verified when you save them.** Mediarr checks that the
 path exists and is writable from the server container, and rejects the save
-otherwise (`path_not_found`, `not_a_directory`, `path_not_writable`) — a
+otherwise (`path_not_found`, `not_a_directory`, `path_not_writable`, or
+`path_unresponsive` when a disk or network share does not answer) — a
 typo'd or unmounted path fails at save time instead of surfacing as a
 failed import later. It never auto-creates a missing folder: inside a
 container an auto-created directory would land in the writable layer and

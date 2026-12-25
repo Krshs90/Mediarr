@@ -130,6 +130,7 @@ describe('rootFolderErrorText', () => {
     expect(rootFolderErrorText(apiError(400, 'path_not_found'))).toContain('does not exist');
     expect(rootFolderErrorText(apiError(400, 'not_a_directory'))).toContain('not a directory');
     expect(rootFolderErrorText(apiError(400, 'path_not_writable'))).toContain('cannot write');
+    expect(rootFolderErrorText(apiError(503, 'path_unresponsive'))).toContain('no answer');
   });
 
   it('falls back for unknown codes and non-errors', () => {

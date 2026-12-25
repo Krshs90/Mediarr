@@ -75,7 +75,7 @@ import { createTvMetadataRefreshTrigger, tvMetadataRefreshRoutes } from './tv-re
 import { createTvRegradeTrigger, tvRegradeRoutes } from './tv-regrade/routes.js';
 import { createRootFolderStore } from './root-folders/store.js';
 import { createRootFolderService } from './root-folders/service.js';
-import { probeRootFolderPath } from './root-folders/path-probe.js';
+import { createBoundedProbe, probeRootFolderPath } from './root-folders/path-probe.js';
 import { rootFolderRoutes } from './root-folders/routes.js';
 import { createQualityProfileModule } from './quality-profiles/module.js';
 import {
@@ -694,7 +694,7 @@ export function createApp(deps: AppDeps): Express {
     rootFolderRoutes({
       service: createRootFolderService({
         store: createRootFolderStore(deps.db),
-        probePath: probeRootFolderPath,
+        probePath: createBoundedProbe(probeRootFolderPath),
       }),
     }),
   );

@@ -287,4 +287,46 @@ describe('createRootFolderService save-time path check (issue #337)', () => {
     );
     expect(probed).toHaveLength(2);
   });
+
+  it('changes only the module without probing, so an offline mount does not block it', async () => {
+    const service = createRootFolderService({
+      store: createFakeStore([row('rf-1', 'tv', '/media/tv')]),
+      probePath: probeFailingWith('path_not_found'),
+    });
+    await expect(
+      service.update('rf-1', { moduleId: 'movies', path: '/media/tv/' }),
+    ).resolves.toMatchObject({ moduleId: 'movies', path: '/media/tv' });
+  });
+
+  it('rejects an overlap that another save created while the probe was running', async () => {
+    // Both saves pass the first conflict check before either probe answers.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let probes = 0;
+    const service = createRootFolderService({
+      store: createFakeStore([row('rf-x', 'books', '/media/books')]),
+      probePath: async () => {
+        probes += 1;
+        if (probes === 3) release();
+        await gate;
+      },
+    });
+
+    const results = await Promise.allSettled([
+      service.create({ moduleId: 'tv', path: '/data/media' }),
+      service.create({ moduleId: 'tv', path: '/data/media/tv' }),
+      service.update('rf-x', { moduleId: 'books', path: '/data/media/books' }),
+    ]);
+
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'rejected']);
+    for (const result of results.slice(1)) {
+      expect(result).toMatchObject({ reason: { status: 409, code: 'path_overlap' } });
+    }
+    // The rejected saves do not block the queue for later ones.
+    await expect(
+      service.create({ moduleId: 'music', path: '/data/music' }),
+    ).resolves.toMatchObject({ path: '/data/music' });
+  });
 });

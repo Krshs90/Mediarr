@@ -14,7 +14,8 @@ export class RootFolderError extends Error {
 
 /**
  * Save-time filesystem check (issue #337); throws RootFolderError with the
- * static codes path_not_found / not_a_directory / path_not_writable.
+ * static codes path_not_found / not_a_directory / path_not_writable /
+ * path_unresponsive.
  */
 export type RootFolderProbe = (path: string) => Promise<void>;
 
@@ -44,7 +45,7 @@ function toDto(row: RootFolderRow): RootFolderDto {
  * control characters, redundant slashes collapsed and the trailing slash
  * removed. Normalization itself never touches the filesystem — the
  * exists-and-writable check is the separate injected probe (issue #337),
- * which the service runs on every save.
+ * which the service runs whenever a save sets a new path.
  */
 export function normalizeRootFolderPath(raw: string): string {
   const trimmed = raw.trim();
@@ -104,6 +105,27 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
     await deps.probePath(path);
   }
 
+  /**
+   * Runs the conflict check and the write as one step. The probe can take
+   * seconds on a slow mount, so a check made before it may be out of date by
+   * the time the row is written, and the database only enforces exact-path
+   * uniqueness. The API runs in a single process, so a queue is enough.
+   */
+  let lastWrite: Promise<unknown> = Promise.resolve();
+  function writeUnlessConflict<T>(
+    path: string,
+    exceptId: string | null,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    const result = lastWrite.then(async () => {
+      await assertNoConflict(path, exceptId);
+      return write();
+    });
+    // A failed save must not block the ones queued behind it.
+    lastWrite = result.catch(() => undefined);
+    return result;
+  }
+
   return {
     async list() {
       const rows = await deps.store.list();
@@ -114,7 +136,9 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
       const path = normalizeRootFolderPath(request.path);
       await assertNoConflict(path, null);
       await assertPathUsable(path);
-      const row = await deps.store.insert({ moduleId: request.moduleId, path });
+      const row = await writeUnlessConflict(path, null, () =>
+        deps.store.insert({ moduleId: request.moduleId, path }),
+      );
       return toDto(row);
     },
 
@@ -127,8 +151,14 @@ export function createRootFolderService(deps: RootFolderServiceDeps): RootFolder
       // Keeping this folder's own path (or only changing the module) is not
       // a conflict with itself.
       await assertNoConflict(path, id);
-      await assertPathUsable(path);
-      const row = await deps.store.update(id, { moduleId: request.moduleId, path });
+      // An unchanged path is not re-verified: changing only the module must
+      // work while the mount is offline.
+      if (path !== existing.path) {
+        await assertPathUsable(path);
+      }
+      const row = await writeUnlessConflict(path, id, () =>
+        deps.store.update(id, { moduleId: request.moduleId, path }),
+      );
       if (!row) {
         throw new RootFolderError(404, 'not_found');
       }
