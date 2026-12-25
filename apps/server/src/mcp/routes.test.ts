@@ -1,9 +1,11 @@
 /**
- * HTTP-level tests for the MCP endpoint (issue #216): the stateless
+ * HTTP-level tests for the MCP endpoint (issues #216/#217): the stateless
  * Streamable HTTP wiring on a bare express app behind the real requireAuth
- * bearer chain — the resolver stands in for the token service, which is
+ * chain — the bearer resolver stands in for the token service, which is
  * slice A's tested surface — with the SDK's own client driving the protocol
- * paths, exactly as an agent would.
+ * paths, exactly as an agent would. Slice C's read tools register through
+ * the real createMcpServer over neutral stub deps, so these tests prove the
+ * wire registration shape and both auth paths end to end.
  */
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -11,15 +13,18 @@ import type { Server } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
-import { afterAll, describe, expect, it } from 'vitest';
+import { SESSION_COOKIE } from '@mediarr/shared';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { requireAuth } from '../auth/middleware.js';
-import type { SessionData, SessionStore } from '../auth/sessions.js';
+import { createSession, type SessionData, type SessionStore } from '../auth/sessions.js';
+import type { Logger } from '../lib/logger.js';
 import { SERVER_VERSION } from '../version.js';
-import { MCP_INSTRUCTIONS, MCP_SERVER_NAME } from './server.js';
+import { createMcpServer, MCP_INSTRUCTIONS, MCP_SERVER_NAME } from './server.js';
 import { mcpAuthContext } from './auth.js';
+import type { McpToolDeps } from './tools.js';
 import { mcpRoutes } from './routes.js';
 
 const servers: Server[] = [];
@@ -51,6 +56,47 @@ function fakeSessionStore(): SessionStore {
   };
 }
 
+/**
+ * Neutral tool deps for the registration-level assertions: every store
+ * answers empty and the unconfigured providers are null, so createMcpServer
+ * registers the six read tools without touching anything real. Each tool's
+ * behaviour is tools.test.ts's job.
+ */
+function stubToolDeps(): McpToolDeps {
+  return {
+    librarySearch: { search: async () => ({ results: [], truncated: false }) },
+    tvSeriesStore: { getSeriesDetail: async () => null },
+    tvCalendarStore: {
+      listEpisodesInWindow: async () => [],
+      listMissingEpisodes: async () => [],
+    },
+    movieLibraryStore: { getMovie: async () => null },
+    musicLibraryStore: {
+      getArtistWithAlbums: async () => null,
+      getAlbumWithTracks: async () => null,
+    },
+    booksLibraryStore: {
+      getAuthorWithBooks: async () => null,
+      getBookWithEditions: async () => null,
+    },
+    tvMetadataProvider: null,
+    movieMetadataProvider: null,
+    musicMetadataProvider: {
+      searchArtists: async () => [],
+      getArtist: async () => null,
+      getAlbum: async () => null,
+      getRelease: async () => null,
+    },
+    booksMetadataProvider: {
+      searchBooks: async () => [],
+      getAuthor: async () => null,
+      getWork: async () => null,
+      getEdition: async () => null,
+    },
+    logger: { error: vi.fn() } as unknown as Logger,
+  };
+}
+
 function initializeBody(id = 1) {
   return {
     jsonrpc: '2.0',
@@ -67,6 +113,7 @@ function initializeBody(id = 1) {
 async function mount(createServer?: () => McpServer): Promise<{
   url: string;
   live: Set<string>;
+  sessionStore: SessionStore;
 }> {
   const sessionStore = fakeSessionStore();
   // The bearer resolver stands in for the token service: AGENT_TOKEN
@@ -83,7 +130,7 @@ async function mount(createServer?: () => McpServer): Promise<{
     '/api/v1/mcp',
     requireAuth(sessionStore, resolveSession),
     mcpAuthContext(),
-    mcpRoutes({ createServer }),
+    mcpRoutes({ createServer: createServer ?? (() => createMcpServer(stubToolDeps())) }),
   );
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) return;
@@ -93,7 +140,7 @@ async function mount(createServer?: () => McpServer): Promise<{
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const { port } = server.address() as AddressInfo;
   servers.push(server);
-  return { url: `http://127.0.0.1:${port}/api/v1/mcp`, live };
+  return { url: `http://127.0.0.1:${port}/api/v1/mcp`, live, sessionStore };
 }
 
 function sdkClient(url: string) {
@@ -102,6 +149,17 @@ function sdkClient(url: string) {
     requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
   });
   return { client, transport };
+}
+
+// callTool's return is a union with a task-style { toolResult } variant;
+// the index-signature shape accepts both, and the tools under test always
+// answer with text content.
+function jsonText(result: Record<string, unknown>): unknown {
+  const parts = Array.isArray(result.content) ? result.content : [];
+  const text = parts
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join('');
+  return JSON.parse(text);
 }
 
 afterAll(async () => {
@@ -121,9 +179,53 @@ describe('MCP endpoint (issue #216)', () => {
       version: SERVER_VERSION,
     });
     expect(client.getInstructions()).toBe(MCP_INSTRUCTIONS);
-    // The scaffold ships the registry plumbing; tools land in slices C/D/E.
+    // Slice C's read tools, registered through the real factory: the wire
+    // shape (names, converted input schemas, annotations) is what agents
+    // see. Mutation tools land in slices D/E.
     const tools = await client.listTools();
-    expect(tools.tools).toEqual([]);
+    expect(tools.tools.map((tool) => tool.name)).toEqual([
+      'search_library',
+      'get_item',
+      'get_calendar',
+      'get_missing',
+      'search_metadata',
+      'search_releases',
+    ]);
+    for (const tool of tools.tools) {
+      expect(tool.annotations).toEqual({ readOnlyHint: true });
+    }
+    expect(
+      Object.keys(
+        tools.tools.find((tool) => tool.name === 'search_library')?.inputSchema?.properties ?? {},
+      ),
+    ).toEqual(['query', 'module', 'limit']);
+
+    // The bearer path reaches real tool execution end to end.
+    const missing = await client.callTool({ name: 'get_missing', arguments: {} });
+    expect(jsonText(missing)).toEqual({ episodes: [], total: 0, truncated: false });
+
+    await client.close();
+  });
+
+  it('authenticates a cookie session and runs a read tool through it', async () => {
+    const { url, sessionStore } = await mount();
+    // A real session row in the store, minted through the same helper the
+    // login route uses — the cookie path is the browser half of the dual
+    // auth model, and it must reach the tools exactly like a bearer token.
+    const { token } = await createSession(sessionStore, {
+      userId: USER_ID,
+      username: AGENT_SESSION.username,
+      role: AGENT_SESSION.role,
+      epoch: AGENT_SESSION.epoch,
+    });
+    const client = new Client({ name: 'mediarr-test-client', version: '0.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { cookie: `${SESSION_COOKIE}=${token}` } },
+    });
+    await client.connect(transport);
+
+    const missing = await client.callTool({ name: 'get_missing', arguments: {} });
+    expect(jsonText(missing)).toEqual({ episodes: [], total: 0, truncated: false });
 
     await client.close();
   });
@@ -206,11 +308,7 @@ describe('MCP endpoint (issue #216)', () => {
     await client.connect(transport);
 
     const result = await client.callTool({ name: 'whoami', arguments: {} });
-    const parts = Array.isArray(result.content) ? result.content : [];
-    const text = parts
-      .map((part) => (part.type === 'text' ? part.text : ''))
-      .join('');
-    expect(JSON.parse(text)).toEqual({
+    expect(jsonText(result)).toEqual({
       token: 'api-token',
       clientId: 'mediarr',
       scopes: [],

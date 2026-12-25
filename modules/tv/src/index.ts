@@ -95,6 +95,7 @@ export {
   type TvRefreshStore,
   type TvUnmatchedSeriesRow,
 } from './metadata/refresh-store.js';
+export { TvMetadataError } from './metadata/types.js';
 export type { TvMetadataProvider } from './metadata/types.js';
 
 export interface TvModuleOptions {
