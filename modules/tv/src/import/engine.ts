@@ -25,10 +25,12 @@ import type { TvImportStore } from './store.js';
  *
  * Repair (issue #278): the engine used to write an episode's TMDB id onto
  * newly created series rows, so auto-match skipped them as "already
- * matched". After the item loop, every row whose id differs from its
- * title's synced series-item id is corrected — unless another row already
- * holds the target (the unique index on tmdb_id) — so installs that ran
- * the old engine heal on their next import.
+ * matched". After the item loop, a row whose id is the own id of one of its
+ * episode items is corrected to its title's synced series-item id — unless
+ * another row already holds the target (the unique index on tmdb_id) — so
+ * installs that ran the old engine heal on their next import. Any other
+ * differing id is left alone: it may be a match the user picked by hand
+ * (#131), and the import must never undo that.
  */
 
 export type TvUnparsedReason = 'no_file' | 'no_series' | FilenameParseReason;
@@ -82,7 +84,7 @@ function asIdNumber(value: unknown): number | null {
 /**
  * The item's TMDB provider id. On a SERIES item this is the series-level
  * id (issue #278); episode items carry their own episode-level id, which
- * the engine no longer reads for series attribution.
+ * the engine reads only as evidence for the repair, never for attribution.
  */
 function providerTmdbId(details: Record<string, unknown>): number | null {
   const providerIds = details.providerIds;
@@ -108,6 +110,10 @@ export async function runTvImport(
       seriesItemTmdbByTitle.set(seriesItem.title, tmdbId);
     }
   }
+
+  // Episode items' own TMDB ids per series title: the only ids the old
+  // engine could have leaked onto a series row, so the repair's evidence.
+  const episodeTmdbIdsByTitle = new Map<string, Set<number>>();
 
   let seriesCreated = 0;
   let seriesMatched = 0;
@@ -146,6 +152,13 @@ export async function runTvImport(
     if (seriesTitle === null) {
       unparsed.push({ itemId: item.id, reason: 'no_series' });
       continue;
+    }
+
+    const episodeTmdbId = providerTmdbId(details);
+    if (episodeTmdbId !== null) {
+      const known = episodeTmdbIdsByTitle.get(seriesTitle) ?? new Set<number>();
+      known.add(episodeTmdbId);
+      episodeTmdbIdsByTitle.set(seriesTitle, known);
     }
 
     // Numbering: walker data wins; filename parsing is the fallback.
@@ -232,14 +245,11 @@ export async function runTvImport(
     }
   }
 
-  // Repair (issue #278): rows the old engine created carry an episode's
-  // TMDB id. A synced series item with the same title is the anchor —
-  // when its series-level id differs from the row's, the row's id is
-  // wrong and gets corrected, unless another row already holds the target
-  // (the unique index on tmdb_id makes that a skip, never a collision).
-  // Rows with no id, or no series-item anchor, are left alone — never
-  // guessed. One pass over the rows, so a remake title collision can
-  // never flap a row between two ids in one run.
+  // Repair (issue #278): rows the old engine created carry the TMDB id of
+  // one of their episodes. That id showing up on the title's episode items
+  // proves the leak; an id from anywhere else may be the user's own match
+  // and stays. Rows with no id, or no series-item anchor, are left alone —
+  // never guessed.
   for (const row of await store.listSeriesRows()) {
     if (row.tmdbId === null) {
       continue;
@@ -248,11 +258,10 @@ export async function runTvImport(
     if (target === null || target === row.tmdbId) {
       continue;
     }
-    const holder = await store.findSeriesByTmdbId(target);
-    if (holder !== null && holder.id !== row.id) {
+    if (episodeTmdbIdsByTitle.get(row.title)?.has(row.tmdbId) !== true) {
       continue;
     }
-    if (await store.repairSeriesTmdbId(row.id, target)) {
+    if (await store.repairSeriesTmdbId(row.id, row.tmdbId, target)) {
       seriesIdRepaired += 1;
     }
   }

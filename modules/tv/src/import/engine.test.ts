@@ -32,9 +32,9 @@ function fakeStore(state: Partial<FakeState> = {}): TvImportStore & { state: Fak
       full.series.push(created);
       return { id: created.id };
     }),
-    repairSeriesTmdbId: vi.fn(async (seriesId: string, tmdbId: number) => {
+    repairSeriesTmdbId: vi.fn(async (seriesId: string, wrongTmdbId: number, tmdbId: number) => {
       const row = full.series.find((series) => series.id === seriesId);
-      if (row === undefined || row.tmdbId === tmdbId) {
+      if (row?.tmdbId !== wrongTmdbId || full.series.some((series) => series.tmdbId === tmdbId)) {
         return false;
       }
       row.tmdbId = tmdbId;
@@ -253,9 +253,38 @@ describe('runTvImport — series TMDB id from series items (issue #278)', () => 
     expect(store.state.series).toHaveLength(1);
   });
 
+  it('never overwrites an id that no episode item carries (a manual match)', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Show S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Show',
+          providerIds: { Tmdb: '62085' },
+        }),
+      ],
+      // The user replaced the media server's match by hand (#131).
+      series: [{ id: 'series-manual', title: 'Show', tmdbId: 777 }],
+      seriesItems: [item('mi-series-1', { providerIds: { Tmdb: 1396 } }, 'Show')],
+    });
+    const summary = await runTvImport(store);
+
+    expect(store.state.series).toEqual([{ id: 'series-manual', title: 'Show', tmdbId: 777 }]);
+    expect(summary.seriesIdRepaired).toBe(0);
+  });
+
   it('skips the repair when another row already holds the target id', async () => {
     const store = fakeStore({
-      items: [],
+      items: [
+        item('mi-1', {
+          filePath: '/data/tv/Remake S01E01.mkv',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          seriesTitle: 'Remake',
+          providerIds: { Tmdb: '111' },
+        }),
+      ],
       series: [
         { id: 'series-a', title: 'Remake', tmdbId: 111 },
         { id: 'series-b', title: 'Remake', tmdbId: 222 },

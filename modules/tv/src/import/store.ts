@@ -1,6 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { TvEpisodeQuality } from '@mediarr/shared';
+import { replaceSeriesTmdbId } from '../series/replace-tmdb-id.js';
 
 /**
  * Minimal persistence surface the TV import engine (issue #88) needs, so
@@ -54,9 +55,9 @@ export interface TvImportStore {
   /** Every episode item under libraries mapped to the 'tv' module. */
   listEpisodeItems(): Promise<TvImportItemRow[]>;
   /**
-   * Every series item under the same libraries (issue #278) — the only
-   * place the series-level TMDB id is reported; the engine maps title →
-   * id from these instead of reading episode items' own ids.
+   * Every series item under the same libraries, in a stable order (issue
+   * #278) — the only place the series-level TMDB id is reported; the
+   * engine maps title → id from these, never from episode items' own ids.
    */
   listSeriesItems(): Promise<TvSeriesItemRow[]>;
   /** Every tv_series row — the issue #278 repair pass scans these. */
@@ -65,12 +66,12 @@ export interface TvImportStore {
   findSeriesByTitle(title: string): Promise<TvSeriesRow | null>;
   createSeries(row: { title: string; tmdbId: number | null }): Promise<TvSeriesRow>;
   /**
-   * Overwrites a series row's TMDB id (issue #278 repair). The engine
-   * guards uniqueness first — a target id another row already holds is
-   * never written — and the write skips rows that already carry the id;
-   * resolves true when THIS call changed the row.
+   * Swaps a series row's wrong TMDB id for the series-level one (issue #278
+   * repair) and drops what the wrong match left behind: provider-managed
+   * columns and file-less provider-created episodes. False when another row
+   * holds the target id or the row no longer carries `wrongTmdbId`.
    */
-  repairSeriesTmdbId(seriesId: string, tmdbId: number): Promise<boolean>;
+  repairSeriesTmdbId(seriesId: string, wrongTmdbId: number, tmdbId: number): Promise<boolean>;
   findSeason(seriesId: string, seasonNumber: number): Promise<TvSeriesRow | null>;
   createSeason(seriesId: string, seasonNumber: number): Promise<TvSeriesRow>;
   /** Insert-or-update by (seasonId, episodeNumber); re-imports refresh the file link. */
@@ -117,7 +118,10 @@ export function createTvImportStore(db: MediarrDb): TvImportStore {
             eq(schema.mediaLibraries.moduleId, 'tv'),
           ),
         )
-        .where(eq(schema.mediaItems.contentType, 'series'));
+        .where(eq(schema.mediaItems.contentType, 'series'))
+        // The engine takes the first item per title, so the order must not
+        // change from run to run.
+        .orderBy(asc(schema.mediaItems.id));
       return rows.map((row) => ({
         id: row.id,
         title: row.title,
@@ -161,20 +165,9 @@ export function createTvImportStore(db: MediarrDb): TvImportStore {
       return created;
     },
 
-    async repairSeriesTmdbId(seriesId, tmdbId) {
-      // IS DISTINCT FROM also covers the null case, so the write never
-      // touches a row that already carries the target id.
-      const updated = await db
-        .update(schema.tvSeries)
-        .set({ tmdbId })
-        .where(
-          and(
-            eq(schema.tvSeries.id, seriesId),
-            sql`${schema.tvSeries.tmdbId} IS DISTINCT FROM ${tmdbId}`,
-          ),
-        )
-        .returning({ id: schema.tvSeries.id });
-      return updated.length > 0;
+    async repairSeriesTmdbId(seriesId, wrongTmdbId, tmdbId) {
+      const outcome = await replaceSeriesTmdbId(db, seriesId, wrongTmdbId, tmdbId);
+      return outcome.status === 'replaced';
     },
 
     async findSeason(seriesId, seasonNumber) {
