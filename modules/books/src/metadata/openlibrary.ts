@@ -46,6 +46,12 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 /** One request per second keeps well under OpenLibrary's anonymous limits. */
 const DEFAULT_MIN_REQUEST_INTERVAL_MS = 1_100;
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000;
+/**
+ * Lookups allowed to wait for a throttle slot. At the default interval the
+ * last one starts within ~9 s, inside DEFAULT_TIMEOUT_MS; any more are
+ * refused as rate_limited rather than left hanging.
+ */
+const MAX_QUEUED_REQUESTS = 8;
 /** OL's UA policy wants "App/Version (contact)"; the repo URL is the contact. */
 const DEFAULT_USER_AGENT = 'Mediarr (https://github.com/brandenk514/Mediarr)';
 const SEARCH_PAGE_SIZE = 20;
@@ -300,29 +306,61 @@ export function createOpenLibraryClient(
   const cache = new Map<string, CacheEntry>();
   // -Infinity so the first request is never throttled.
   let lastRequestAt = Number.NEGATIVE_INFINITY;
+  // Serialize slot reservations so parallel calls cannot read the same
+  // lastRequestAt and fire together (#299).
+  let throttleTail: Promise<void> = Promise.resolve();
+  let queuedRequests = 0;
+  // Lookups under way, by URL, so identical parallel calls share one slot.
+  const inFlight = new Map<string, Promise<unknown>>();
 
   const baseHeaders: Record<string, string> = {
     accept: 'application/json',
     'user-agent': userAgent,
   };
 
-  async function throttledFetch(url: string): Promise<OpenLibraryFetchResponse> {
-    const timestamp = now();
-    const waitMs = lastRequestAt + minIntervalMs - timestamp;
-    if (waitMs > 0) {
-      await sleep(waitMs);
+  function shareInFlight<T>(url: string, load: () => Promise<T>): Promise<T> {
+    const pending = inFlight.get(url);
+    if (pending) return pending as Promise<T>;
+    const started = load().finally(() => {
+      inFlight.delete(url);
+    });
+    inFlight.set(url, started);
+    return started;
+  }
+
+  async function waitForThrottleSlot(): Promise<void> {
+    if (queuedRequests >= MAX_QUEUED_REQUESTS) {
+      throw new BooksMetadataError('rate_limited');
     }
-    let response: OpenLibraryFetchResponse;
+    queuedRequests += 1;
+    const previous = throttleTail;
+    let release: (() => void) | undefined;
+    throttleTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
     try {
-      response = await fetchImpl(url, {
+      const waitMs = lastRequestAt + minIntervalMs - now();
+      if (waitMs > 0) {
+        await sleep(waitMs);
+      }
+      lastRequestAt = now();
+    } finally {
+      queuedRequests -= 1;
+      release?.();
+    }
+  }
+
+  async function throttledFetch(url: string): Promise<OpenLibraryFetchResponse> {
+    await waitForThrottleSlot();
+    try {
+      return await fetchImpl(url, {
         headers: baseHeaders,
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new BooksMetadataError(classifyFetchError(error));
     }
-    lastRequestAt = now();
-    return response;
   }
 
   async function request<T>(url: string, schema: z.ZodType<T>): Promise<T> {
@@ -331,7 +369,10 @@ export function createOpenLibraryClient(
     if (cached && cached.expiresAt > timestamp) {
       return cached.value as T;
     }
+    return shareInFlight(url, () => fetchAndCache(url, schema));
+  }
 
+  async function fetchAndCache<T>(url: string, schema: z.ZodType<T>): Promise<T> {
     const response = await throttledFetch(url);
 
     if (response.status === 404) {

@@ -48,13 +48,16 @@ export function FilenameAttributionManager() {
         import.
       </p>
       {query.isError && (
-        <p className="text-sm text-red-400">{filenameAttributionErrorText(query.error)}</p>
+        <p role="alert" className="text-sm text-red-400">
+          {filenameAttributionErrorText(query.error)}
+        </p>
       )}
       <div className="flex items-center gap-3">
         <button
           type="button"
           role="switch"
           aria-checked={enabled}
+          aria-label="Use filename as series attribution fallback"
           disabled={query.isLoading || saveMutation.isPending}
           onClick={handleToggle}
           className={`relative h-6 w-11 rounded-full transition disabled:opacity-50 ${
@@ -71,8 +74,16 @@ export function FilenameAttributionManager() {
           {enabled ? 'Enabled — filenames are used as a fallback' : 'Disabled (default)'}
         </span>
       </div>
-      {error && <p className="text-sm text-red-400">{error}</p>}
-      {saved && <p className="text-sm text-emerald-400">Setting saved.</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-400">
+          {error}
+        </p>
+      )}
+      {saved && (
+        <p role="status" className="text-sm text-emerald-400">
+          Setting saved.
+        </p>
+      )}
     </div>
   );
 }

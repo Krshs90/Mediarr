@@ -689,6 +689,10 @@ describe('runDownloadImport — placement', () => {
           { name: 'Show.S01E01/Show.S01E02.mkv', size: 1024, complete: false },
           { name: '../secret/Show.S01E04.mkv', size: 1024, complete: true },
           { name: '/secret/Show.S01E05.mkv', size: 1024, complete: true },
+          // The same escapes as a Windows client would spell them (#388).
+          { name: 'Show.S01E01\\..\\..\\secret\\Show.S01E06.mkv', size: 1024, complete: true },
+          { name: '\\secret\\Show.S01E07.mkv', size: 1024, complete: true },
+          { name: 'C:\\secret\\Show.S01E08.mkv', size: 1024, complete: true },
         ],
       },
     });
@@ -698,6 +702,10 @@ describe('runDownloadImport — placement', () => {
     harness.fs.addFile('/dl/Show.S01E03.mkv', 400);
     harness.fs.addFile('/secret/Show.S01E04.mkv', 1024);
     harness.fs.addFile('/secret/Show.S01E05.mkv', 1024);
+    // Present under their literal names, so only the guard keeps them out.
+    harness.fs.addFile('/dl/Show.S01E01\\..\\..\\secret\\Show.S01E06.mkv', 1024);
+    harness.fs.addFile('/dl/\\secret\\Show.S01E07.mkv', 1024);
+    harness.fs.addFile('/dl/C:\\secret\\Show.S01E08.mkv', 1024);
 
     const summary = await harness.run();
 
@@ -968,6 +976,18 @@ describe('runDownloadImport — skipping and idempotency', () => {
       filesSkipped: 1,
     });
     expect(harness.syncCalls).toBe(0);
+  });
+
+  it('counts a re-run as imported when the torrent also has a file it cannot attribute (#386)', async () => {
+    const harness = tvHarness();
+    harness.fs.addFile('/dl/Show.S01E01.mkv', 1024);
+    harness.fs.addFile('/dl/sample.mkv', 64);
+    harness.fs.addFile('/library/Show/Season 01/Show - S01E01.mkv', 1024);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 0, filesSkipped: 2 });
+    expect(harness.rows[0]).toMatchObject({ status: 'imported', reason: null });
   });
 
   it('does not re-check torrents that already have a tracking row', async () => {
@@ -1343,6 +1363,25 @@ describe('runDownloadImport — module coverage', () => {
     const album = '/library/Radiohead/OK Computer (1997)/Radiohead - OK Computer';
     expect(harness.fs.get(`${album} - 09 - Climbing Up the Walls.flac`)).toBeDefined();
     expect(harness.fs.get(`${album} - 10 - No Surprises.flac`)).toBeDefined();
+  });
+
+  it('imports a multi-disc torrent under its artist, with same-named tracks on both discs', async () => {
+    const harness = createHarness({
+      clients: [
+        { id: 'c1', torrents: [torrent({ id: 't1', category: 'music', downloadPath: '/dl/music' })] },
+      ],
+      rootFolders: [rootFolder('music', '/library')],
+    });
+    const folder = '/dl/music/Pink Floyd - The Wall (1979) [FLAC]';
+    harness.fs.addFile(`${folder}/CD1/01 - Intro.flac`, 8192);
+    harness.fs.addFile(`${folder}/CD2/01 - Intro.flac`, 4096);
+
+    const summary = await harness.run();
+
+    expect(summary).toMatchObject({ imported: 1, failed: 0, filesImported: 2 });
+    const album = '/library/Pink Floyd/The Wall (1979)';
+    expect(harness.fs.get(`${album}/CD1/Pink Floyd - The Wall - 01 - Intro.flac`)).toBeDefined();
+    expect(harness.fs.get(`${album}/CD2/Pink Floyd - The Wall - 01 - Intro.flac`)).toBeDefined();
   });
 
   it('keeps the artist folder of a music torrent that carries one', async () => {

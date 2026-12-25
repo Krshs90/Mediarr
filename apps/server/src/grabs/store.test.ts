@@ -5,19 +5,19 @@ import { createBookWantedStore } from '../book-wanted/store.js';
 import { createMovieWantedStore } from '../movie-wanted/store.js';
 import { createMusicWantedStore } from '../music-wanted/store.js';
 import { createTvWantedStore } from '../tv-wanted/store.js';
-import { createDownloadGrabStore } from './store.js';
+import { createDownloadGrabStore, type DownloadGrabNewRow } from './store.js';
 
 /**
  * The SQL behind the wanted sweeps' re-grab shield (#294). The sweep tests
  * run against fakes, so what the stores really ask the database is checked
  * here: a driver that records each query and answers with no rows.
  */
-function recordingDb() {
+function recordingDb(answer: (sql: string) => unknown[][] = () => []) {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const db = drizzle(
     async (sql, params) => {
       queries.push({ sql, params });
-      return { rows: [] };
+      return { rows: answer(sql) };
     },
     { schema },
   );
@@ -132,5 +132,58 @@ describe('download grab store — scope attribution (#280)', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]?.sql).toContain('inner join "book_authors"');
     expect(queries[0]?.params).toEqual(['book-1', 1]);
+  });
+});
+
+describe('download grab store — insert', () => {
+  const ROW: DownloadGrabNewRow = {
+    moduleId: 'tv',
+    seriesId: 'series-1',
+    movieId: null,
+    albumId: null,
+    bookId: null,
+    title: 'Show.S01E05E06.1080p',
+    downloadUrl: 'magnet:?xt=urn:btih:abc',
+    guid: 'guid-1',
+    size: null,
+    seeders: null,
+    category: null,
+    clientId: 'client-1',
+    torrentId: 'torrent-1',
+    status: 'sent',
+    reason: null,
+    rootFolderId: null,
+  };
+
+  /** The proxy driver has no transactions; the callback runs on the recorder. */
+  function insertDb(existing: string[]) {
+    const { db, queries } = recordingDb((sql) => {
+      if (sql.startsWith('insert into "download_grabs"')) return [['grab-1']];
+      if (sql.startsWith('select')) return existing.map((id) => [id]);
+      return [];
+    });
+    const withTransaction = Object.assign(db, {
+      transaction: (run: (tx: unknown) => Promise<unknown>) => run(db),
+    });
+    return { db: withTransaction as unknown as MediarrDb, queries };
+  }
+
+  it('records the grab without the episodes that were purged meanwhile', async () => {
+    const { db, queries } = insertDb(['ep-5']);
+    const created = await createDownloadGrabStore(db).insert(ROW, ['ep-5', 'ep-6']);
+
+    expect(created.id).toBe('grab-1');
+    expect(queries).toHaveLength(3);
+    expect(queries[1]?.sql).toContain('for key share');
+    expect(queries[2]?.sql).toMatch(/^insert into "download_grab_episodes"/);
+    expect(queries[2]?.params).toEqual(['grab-1', 'ep-5']);
+  });
+
+  it('still records the grab when every episode is gone', async () => {
+    const { db, queries } = insertDb([]);
+    const created = await createDownloadGrabStore(db).insert(ROW, ['ep-5']);
+
+    expect(created.id).toBe('grab-1');
+    expect(queries.some(({ sql }) => sql.includes('into "download_grab_episodes"'))).toBe(false);
   });
 });

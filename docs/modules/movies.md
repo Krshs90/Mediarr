@@ -48,18 +48,22 @@ which cannot be deleted and is the fallback whenever an assignment is
 missing. Editing, deleting, or reassigning a profile automatically enqueues
 a **regrade** job that re-grades stored movie qualities.
 
-## Naming (preview)
+## Naming
 
 Movie naming formats are configurable with a live **preview** (`{movie}`,
-`{year}` placeholders). *Actually renaming files on disk arrives with
-milestone M10*; today the naming surface is preview-only.
+`{year}` placeholders).
+[Download import](/architecture#downloads) names the files it places with
+this format. Files already in your library are never renamed.
 
-## Release search
+## Release search and grabbing
 
 Movie detail pages can search your configured indexers for releases of that
-movie. Results are search-only: they carry release metadata and download
-links — **grab-and-download lands with the download-client milestone
-(M10)**.
+movie. Admins can **grab** a result, which sends it to a download client,
+and see the movie's grab history on the same page.
+
+Monitored movies without a file are also searched for **automatically**.
+Upgrade candidates are not: grab those by hand from the movie page. See
+[Downloads](/architecture#downloads) for how auto-search and import work.
 
 ## Library import
 
@@ -82,11 +86,11 @@ files: attribution is by provider ids, paths, and filenames only.
 | Route | What it shows |
 |---|---|
 | `/movies` | Movie grid and the wanted view (missing + upgrade candidates) |
-| `/movies/:id` | Movie detail with release search |
+| `/movies/:id` | Movie detail with release search and grabs |
 | `/settings/movies` | Movie settings tab: quality profiles, naming |
 
 Reads are available to any signed-in user; imports, refresh, regrade,
-naming, identify, monitored toggles, and profile assignment are
+grabs, naming, identify, monitored toggles, and profile assignment are
 **admin-only** (the movie settings tab and movie detail — module settings
 follow the [settings architecture](/architecture#settings-architecture)).
 
@@ -94,6 +98,6 @@ follow the [settings architecture](/architecture#settings-architecture)).
 
 - No daily metadata scheduler — movie metadata refresh is manual (by design
   for now).
-- No grabbing/downloading and no file renaming yet (both M10).
+- Files already in your library are never renamed.
 - TMDB only; import attributes from library metadata and filenames — it
   does not open movie files.

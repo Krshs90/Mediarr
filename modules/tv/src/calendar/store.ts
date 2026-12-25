@@ -92,7 +92,13 @@ export function createTvCalendarStore(db: MediarrDb): TvCalendarStore {
       .innerJoin(schema.tvSeasons, eq(schema.tvEpisodes.seasonId, schema.tvSeasons.id))
       .innerJoin(schema.tvSeries, eq(schema.tvSeasons.seriesId, schema.tvSeries.id));
   }
-  const order = [asc(schema.tvEpisodes.airDate), asc(schema.tvSeries.title)];
+  // The id settles ties (a season released on one day), so callers that page
+  // through a list never see a row twice or miss one.
+  const order = [
+    asc(schema.tvEpisodes.airDate),
+    asc(schema.tvSeries.title),
+    asc(schema.tvEpisodes.id),
+  ];
 
   return {
     async listEpisodesInWindow(start, end) {

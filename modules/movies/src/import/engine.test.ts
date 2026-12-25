@@ -4,29 +4,42 @@ import type { MovieFileWrite, MovieImportItemRow, MovieImportStore } from './sto
 
 interface FakeState {
   items: MovieImportItemRow[];
-  movies: Array<{ id: string; title: string; tmdbId: number | null; year: number | null }>;
+  movies: Array<{
+    id: string;
+    title: string;
+    tmdbId: number | null;
+    year: number | null;
+    /** Omitted by tests that don't care about the item link; reads as null. */
+    mediaItemId?: string | null;
+  }>;
   writes: MovieFileWrite[];
 }
 
 function fakeStore(state: Partial<FakeState> = {}): MovieImportStore & { state: FakeState } {
   const full: FakeState = { items: [], movies: [], writes: [], ...state };
   let nextId = 1;
+  const movieRow = (movie: FakeState['movies'][number]) => ({
+    id: movie.id,
+    tmdbId: movie.tmdbId,
+    year: movie.year,
+    mediaItemId: movie.mediaItemId ?? null,
+  });
   const store: MovieImportStore & { state: FakeState } = {
     state: full,
     listMovieItems: vi.fn(async () => full.items),
     findMovieByTmdbId: vi.fn(async (tmdbId: number) => {
       const match = full.movies.find((movie) => movie.tmdbId === tmdbId) ?? null;
-      return match ? { id: match.id, tmdbId: match.tmdbId, year: match.year } : null;
+      return match ? movieRow(match) : null;
     }),
     findMoviesByTitle: vi.fn(async (title: string) =>
       full.movies
         .filter((movie) => movie.title === title)
-        .map((movie) => ({ id: movie.id, tmdbId: movie.tmdbId, year: movie.year })),
+        .map(movieRow),
     ),
     createMovie: vi.fn(async (row: { title: string; tmdbId: number | null; year: number | null }) => {
       const created = { id: `movie-${nextId++}`, ...row };
       full.movies.push(created);
-      return { id: created.id, tmdbId: created.tmdbId, year: created.year };
+      return movieRow(created);
     }),
     updateMovieFile: vi.fn(async (write: MovieFileWrite) => {
       full.writes.push(write);
@@ -238,6 +251,65 @@ describe('runMovieImport — attribution', () => {
     expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-1']);
   });
 
+  it('creates separate rows when a lone title match has a conflicting year or TMDB id (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/movies/Dune.1984.1080p.BluRay.mkv', providerIds: { Tmdb: 841 } },
+          { title: 'Dune', year: 1984 },
+        ),
+        item(
+          'mi-2',
+          { filePath: '/data/movies/Dune.2021.2160p.WEB-DL.mkv', providerIds: { Tmdb: 438631 } },
+          { title: 'Dune', year: 2021 },
+        ),
+      ],
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(2);
+    expect(summary.moviesMatched).toBe(0);
+    expect(summary.unparsed).toEqual([]);
+    expect(store.state.movies).toEqual([
+      { id: 'movie-1', title: 'Dune', tmdbId: 841, year: 1984 },
+      { id: 'movie-2', title: 'Dune', tmdbId: 438631, year: 2021 },
+    ]);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-1', 'movie-2']);
+  });
+
+  it('creates a separate row when only the year conflicts on a lone title match (#276)', async () => {
+    const store = fakeStore({
+      items: [item('mi-1', { filePath: '/data/movies/Dune.2021.mkv' }, { title: 'Dune', year: 2021 })],
+    });
+    store.state.movies.push({ id: 'movie-1984', title: 'Dune', tmdbId: null, year: 1984 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(0);
+    expect(store.state.movies).toHaveLength(2);
+    expect(store.state.writes[0]?.movieId).toBe('movie-1');
+  });
+
+  it('creates a separate row when only the TMDB id conflicts on a lone title match (#276)', async () => {
+    const store = fakeStore({
+      items: [
+        item(
+          'mi-1',
+          { filePath: '/data/movies/Dune.mkv', providerIds: { Tmdb: 438631 } },
+          { title: 'Dune', year: null },
+        ),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-841', title: 'Dune', tmdbId: 841, year: null });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(summary.moviesMatched).toBe(0);
+    expect(store.state.movies).toHaveLength(2);
+    expect(store.state.writes[0]?.movieId).toBe('movie-1');
+  });
+
   it('reports items without a file path as no_file', async () => {
     const store = fakeStore({
       items: [
@@ -254,6 +326,98 @@ describe('runMovieImport — attribution', () => {
     expect(store.state.movies).toEqual([]);
     expect(store.state.writes).toEqual([]);
     expect(summary.parseSuccessRate).toBe(0);
+  });
+});
+
+describe('runMovieImport — same movie despite a conflict (#276)', () => {
+  const heat = (id: string, tmdb: number | null, year: number | null, file = `${id}.mkv`) =>
+    item(
+      id,
+      { filePath: `/data/movies/${file}`, ...(tmdb === null ? {} : { providerIds: { Tmdb: tmdb } }) },
+      { title: 'Heat', year },
+    );
+
+  it('keeps a manually re-identified movie when the server still reports the old id', async () => {
+    const store = fakeStore({ items: [heat('mi-1', 100, 1995)] });
+    store.state.movies.push({
+      id: 'movie-heat', title: 'Heat', tmdbId: 200, year: null, mediaItemId: 'mi-1',
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(0);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-heat']);
+    expect(store.state.movies[0]?.tmdbId).toBe(200);
+  });
+
+  it('keeps every file of a re-identified movie on its row, whichever comes first', async () => {
+    const store = fakeStore({ items: [heat('mi-2', 100, 1995), heat('mi-1', 100, 1995)] });
+    store.state.movies.push({
+      id: 'movie-heat', title: 'Heat', tmdbId: 200, year: null, mediaItemId: 'mi-1',
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(0);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-heat', 'movie-heat']);
+  });
+
+  it('keeps a movie whose year was corrected on the server', async () => {
+    const store = fakeStore({ items: [heat('mi-1', null, 1995)] });
+    store.state.movies.push({
+      id: 'movie-heat', title: 'Heat', tmdbId: null, year: 1986, mediaItemId: 'mi-1',
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(0);
+    expect(store.state.writes[0]?.movieId).toBe('movie-heat');
+  });
+
+  it.each([
+    ['TMDB ids', 841, 438631],
+    ['years alone', null, null],
+  ])('separates a row #276 linked to the wrong remake, by %s', async (_label, oldId, newId) => {
+    // The 2021 film overwrote the 1984 row's file; both items are present.
+    const store = fakeStore({ items: [heat('mi-2021', newId, 2021), heat('mi-1984', oldId, 1984)] });
+    store.state.movies.push({
+      id: 'movie-1984', title: 'Heat', tmdbId: oldId, year: 1984, mediaItemId: 'mi-2021',
+    });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+    expect(store.state.writes.map((write) => [write.mediaItemId, write.movieId])).toEqual([
+      ['mi-2021', 'movie-1'],
+      ['mi-1984', 'movie-1984'],
+    ]);
+  });
+
+  it('does not read a year in the title as a conflicting release year', async () => {
+    const store = fakeStore({
+      items: [
+        item('mi-1', { filePath: '/data/movies/Blade Runner 2049.mkv' }, { title: 'Blade Runner 2049' }),
+      ],
+    });
+    store.state.movies.push({ id: 'movie-br', title: 'Blade Runner 2049', tmdbId: 335984, year: 2017 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(0);
+    expect(store.state.writes[0]?.movieId).toBe('movie-br');
+  });
+
+  it('still separates remakes by a filename year that is not in the title', async () => {
+    const store = fakeStore({ items: [heat('mi-1', null, null, 'Heat.1995.mkv')] });
+    store.state.movies.push({ id: 'movie-1986', title: 'Heat', tmdbId: null, year: 1986 });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesCreated).toBe(1);
+  });
+
+  it('sees an id backfilled earlier in the same run', async () => {
+    const store = fakeStore({ items: [heat('mi-1984', 841, 1984), heat('mi-2021', 438631, 2021)] });
+    store.state.movies.push({ id: 'movie-old', title: 'Heat', tmdbId: null, year: null });
+    const summary = await runMovieImport(store);
+
+    expect(summary.moviesTmdbBackfilled).toBe(1);
+    expect(summary.moviesCreated).toBe(1);
+    expect(store.state.writes.map((write) => write.movieId)).toEqual(['movie-old', 'movie-1']);
   });
 });
 

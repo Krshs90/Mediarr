@@ -26,6 +26,7 @@ import {
   runMovieRegrade,
 } from '@mediarr/module-movies';
 import {
+  createMusicBrainzClient,
   createMusicImportStore,
   createMusicModule,
   createMusicRegradeStore,
@@ -36,6 +37,7 @@ import {
   createBookRegradeStore,
   createBooksImportStore,
   createBooksModule,
+  createOpenLibraryClient,
   runBookRegrade,
   runBooksImport,
 } from '@mediarr/module-books';
@@ -177,8 +179,8 @@ async function main(): Promise<void> {
     mediaServerStore,
     credentialKey: config.credentialKey,
   };
-  // One provider instance for the worker's refresh job; the module builds
-  // its own for the metadata routes (the client is stateless).
+  // One provider instance for the worker's refresh job and the MCP tools;
+  // the module builds its own for the metadata routes.
   const tmdbProvider = config.tmdbApiKey ? createTmdbClient({ apiKey: config.tmdbApiKey }) : null;
   // Same posture for the movie metadata-refresh job (#36); the movies module
   // builds its own client for its metadata routes.
@@ -636,12 +638,14 @@ async function main(): Promise<void> {
   const registry = createModuleRegistry();
   registry.register(createTvModule({ tmdbApiKey: config.tmdbApiKey }));
   registry.register(createMoviesModule({ tmdbApiKey: config.tmdbApiKey }));
-  // MusicBrainz is anonymous — no API key, so no config gating (#39); the
-  // module builds its own client for its metadata routes.
-  registry.register(createMusicModule());
-  // OpenLibrary is anonymous — no API key, so no config gating (#43); the
-  // module builds its own client for its metadata routes.
-  registry.register(createBooksModule());
+  // MusicBrainz and OpenLibrary are anonymous — no API key, so no config
+  // gating (#39/#43) — and allow about one request per second. The throttle
+  // lives in the client, so the module routes and the MCP tools (#217)
+  // share one instance of each.
+  const musicMetadataProvider = createMusicBrainzClient();
+  const booksMetadataProvider = createOpenLibraryClient();
+  registry.register(createMusicModule({ metadataProvider: musicMetadataProvider }));
+  registry.register(createBooksModule({ metadataProvider: booksMetadataProvider }));
 
   const moduleCtx: ModuleContext = {
     db,
@@ -676,6 +680,12 @@ async function main(): Promise<void> {
     logger,
     registry,
     moduleCtx,
+    metadataProviders: {
+      tvMetadataProvider: tmdbProvider,
+      movieMetadataProvider: movieTmdbProvider,
+      musicMetadataProvider,
+      booksMetadataProvider,
+    },
     startedAt,
     importLock,
     enqueueJob: async (jobName, data, opts) => {

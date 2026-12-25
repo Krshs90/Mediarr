@@ -16,6 +16,8 @@ export interface MusicImportItemRow {
   year: number | null;
   /** Walker details (issue #86 contract); `details` is jsonb, so unknown. */
   details: Record<string, unknown> | null;
+  /** The folders of the item's library; absent when the server names none. */
+  libraryRoots?: readonly string[] | undefined;
 }
 
 /**
@@ -48,6 +50,10 @@ export interface MusicAlbumRow {
   title: string;
   /** Tracked year — the engine uses it to break title ties (editions). */
   year: number | null;
+  /** Tracked release-group MBID — rejects conflicting lone title matches (#276). */
+  releaseGroupId: string | null;
+  /** The synced container the album is linked to (#172); null when unlinked. */
+  mediaItemId: string | null;
 }
 
 export interface MusicTrackWrite {
@@ -134,6 +140,7 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           title: schema.mediaItems.title,
           year: schema.mediaItems.year,
           details: schema.mediaItems.details,
+          libraryPath: schema.mediaLibraries.path,
         })
         .from(schema.mediaItems)
         .innerJoin(
@@ -149,6 +156,8 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
         title: row.title,
         year: row.year,
         details: (row.details ?? null) as Record<string, unknown> | null,
+        // The sync joins a library's folders with "|".
+        libraryRoots: row.libraryPath?.split('|').filter((root) => root !== ''),
       }));
     },
 
@@ -267,6 +276,8 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
+          mediaItemId: schema.musicAlbums.mediaItemId,
         })
         .from(schema.musicAlbums)
         .where(eq(schema.musicAlbums.releaseGroupId, releaseGroupId))
@@ -281,6 +292,8 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
+          mediaItemId: schema.musicAlbums.mediaItemId,
         })
         .from(schema.musicAlbums)
         .where(and(eq(schema.musicAlbums.artistId, artistId), eq(schema.musicAlbums.title, title)));
@@ -300,6 +313,8 @@ export function createMusicImportStore(db: MediarrDb): MusicImportStore {
           artistId: schema.musicAlbums.artistId,
           title: schema.musicAlbums.title,
           year: schema.musicAlbums.year,
+          releaseGroupId: schema.musicAlbums.releaseGroupId,
+          mediaItemId: schema.musicAlbums.mediaItemId,
         });
       if (!created) {
         throw new Error('Music album insert returned no row');

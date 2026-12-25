@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne, notExists } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 
 /**
@@ -85,6 +85,23 @@ export interface TvRefreshStore {
   ): Promise<void>;
   /** Creates a tracked episode the provider knows about but no file matches yet. */
   insertEpisode(row: TvEpisodeMetadataWrite): Promise<void>;
+  /**
+   * Removes file-less provider-created episodes belonging to a previous match
+   * (#359) once every season of the current match has been fetched. Mirrors
+   * replaceSeriesTmdbId (#131/#278): file-linked and non-provider rows are
+   * never deleted.
+   *
+   * This runs on every refresh, not only after a re-match, so it is stricter
+   * than the replacement: an episode a grab points to also survives, because
+   * deleting it would take the grab's in-flight marker along. Nothing is
+   * purged when the series no longer carries `tmdbId`, the id `keepBySeason`
+   * was fetched for. Returns how many rows were deleted.
+   */
+  purgeStaleProviderEpisodes(
+    seriesId: string,
+    tmdbId: number,
+    keepBySeason: ReadonlyMap<number, ReadonlySet<string>>,
+  ): Promise<number>;
   /**
    * Backfills the series-level metadata columns (issue #123) for a matched
    * series. Write-through, never destructive: only keys present in `values`
@@ -187,6 +204,70 @@ export function createTvRefreshStore(db: MediarrDb): TvRefreshStore {
         stillUrl: row.stillUrl,
         providerCreated: row.providerCreated,
         ...(row.monitored !== undefined ? { monitored: row.monitored } : {}),
+      });
+    },
+
+    async purgeStaleProviderEpisodes(seriesId, tmdbId, keepBySeason) {
+      const episodes = schema.tvEpisodes;
+      const seasons = schema.tvSeasons;
+      const grabEpisodes = schema.downloadGrabEpisodes;
+      return db.transaction(async (tx) => {
+        // The sweep read this id when it started. Locking the row makes a
+        // concurrent re-match (replaceSeriesTmdbId) wait for this
+        // transaction, so the check still holds when the delete runs.
+        const [current] = await tx
+          .select({ id: schema.tvSeries.id })
+          .from(schema.tvSeries)
+          .where(and(eq(schema.tvSeries.id, seriesId), eq(schema.tvSeries.tmdbId, tmdbId)))
+          .for('no key update');
+        if (current === undefined) {
+          return 0;
+        }
+
+        const purgeable = and(
+          eq(episodes.providerCreated, true),
+          isNull(episodes.mediaItemId),
+          isNull(episodes.filePath),
+        );
+        // Locked in id order, like the grab store's insert, so the two can
+        // wait for each other but never deadlock.
+        const candidates = await tx
+          .select({
+            id: episodes.id,
+            seasonNumber: seasons.seasonNumber,
+            episodeNumber: episodes.episodeNumber,
+          })
+          .from(episodes)
+          .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
+          .where(and(eq(seasons.seriesId, seriesId), purgeable))
+          .orderBy(asc(episodes.id))
+          .for('update', { of: episodes });
+        const staleIds = candidates
+          .filter((row) => keepBySeason.get(row.seasonNumber)?.has(row.episodeNumber) !== true)
+          .map((row) => row.id);
+        if (staleIds.length === 0) {
+          return 0;
+        }
+
+        // The grab check belongs in this statement, not in the select above:
+        // only a statement started after the locks were taken is sure to see
+        // a grab that committed while the select waited for it.
+        const purged = await tx
+          .delete(episodes)
+          .where(
+            and(
+              inArray(episodes.id, staleIds),
+              purgeable,
+              notExists(
+                tx
+                  .select({ id: grabEpisodes.id })
+                  .from(grabEpisodes)
+                  .where(eq(grabEpisodes.episodeId, episodes.id)),
+              ),
+            ),
+          )
+          .returning({ id: episodes.id });
+        return purged.length;
       });
     },
 
