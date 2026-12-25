@@ -1,6 +1,7 @@
 import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or } from 'drizzle-orm';
 import { schema, type MediarrDb } from '@mediarr/db';
 import type { GrabStatus, RootFolderModule } from '@mediarr/shared';
+import type { BookGrabScope, MusicGrabScope } from '../download-import/attribution.js';
 import { LOCAL_FAILURE_REASONS, type SentGrab } from '../download-import/failures.js';
 
 /**
@@ -82,6 +83,17 @@ export interface DownloadGrabStore {
   listBySeries(seriesId: string, limit: number): Promise<DownloadGrabRowWithClient[]>;
   /** The latest grab for a client+torrent — the import sweep's attribution and root-folder override lookup. */
   findByTorrent(clientId: string, torrentId: string): Promise<DownloadGrabRow | null>;
+  /**
+   * The tracked names of the album a music grab recorded (#280) — the
+   * attribution authority for its download's placement. Null when the
+   * album row is gone.
+   */
+  findAlbumScope(albumId: string): Promise<MusicGrabScope | null>;
+  /**
+   * The tracked names of the book a book grab recorded (#280) — the same
+   * authority rule as the album. Null when the book row is gone.
+   */
+  findBookScope(bookId: string): Promise<BookGrabScope | null>;
   /**
    * Stamps the sweep's outcome onto the torrent's grabs; returns how many
    * rows changed. A failed grab takes the verdict of a later retry; an
@@ -193,6 +205,38 @@ export function createDownloadGrabStore(db: MediarrDb): DownloadGrabStore {
         .from(grabs)
         .where(and(eq(grabs.clientId, clientId), eq(grabs.torrentId, torrentId)))
         .orderBy(desc(grabs.createdAt))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async findAlbumScope(albumId) {
+      // The grab row carries only the album id (#161); the attribution
+      // authority is the tracked artist + album names (#280), read through
+      // the join. A deleted album yields no row — the sweep falls back to
+      // folder attribution.
+      const [row] = await db
+        .select({
+          artist: schema.musicArtists.name,
+          album: schema.musicAlbums.title,
+          albumYear: schema.musicAlbums.year,
+        })
+        .from(schema.musicAlbums)
+        .innerJoin(schema.musicArtists, eq(schema.musicAlbums.artistId, schema.musicArtists.id))
+        .where(eq(schema.musicAlbums.id, albumId))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async findBookScope(bookId) {
+      const [row] = await db
+        .select({
+          author: schema.bookAuthors.name,
+          title: schema.bookBooks.title,
+          bookYear: schema.bookBooks.year,
+        })
+        .from(schema.bookBooks)
+        .innerJoin(schema.bookAuthors, eq(schema.bookBooks.authorId, schema.bookAuthors.id))
+        .where(eq(schema.bookBooks.id, bookId))
         .limit(1);
       return row ?? null;
     },

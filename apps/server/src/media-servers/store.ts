@@ -32,6 +32,12 @@ export interface MediaServerStore {
     id: string,
     patch: { name?: string; type?: MediaServerType; url?: string; credential?: string | null },
   ): Promise<MediaServerRow | null>;
+  /**
+   * Removes a media server row; its libraries and items go with it via the
+   * FK cascades. The linked module rows deliberately keep file_path/quality
+   * (#277): disconnecting a server says nothing about the files on disk, and
+   * clearing them would make the wanted sweeps re-download owned media.
+   */
   remove(id: string): Promise<boolean>;
   /**
    * Persists (or clears, with null) the last health-check outcome. With

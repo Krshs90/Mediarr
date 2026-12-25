@@ -1,13 +1,9 @@
-import { type MediarrDb, schema } from '@mediarr/db';
+import { schema, type MediarrDb } from '@mediarr/db';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { describe, expect, it } from 'vitest';
 import { createMediaServerStore } from './store.js';
 
-/**
- * The SQL behind the health write. The service tests run against fakes, so
- * the guard that keeps a stale probe off an edited row is checked here: a
- * driver that records each query and answers with no rows.
- */
+/** A driver that records each query and answers with no rows. */
 function recordingDb() {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const db = drizzle(
@@ -19,6 +15,20 @@ function recordingDb() {
   );
   return { db: db as unknown as MediarrDb, queries };
 }
+
+describe('createMediaServerStore — remove (#277)', () => {
+  it('only deletes the server: linked module rows stay owned', async () => {
+    const { db, queries } = recordingDb();
+    const removed = await createMediaServerStore(db).remove('srv-1');
+
+    // No file-state clear: disconnecting a server does not remove any file,
+    // and clearing would make the wanted sweeps re-download owned media.
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql).toContain('delete from "media_servers"');
+    expect(queries[0]?.params).toEqual(['srv-1']);
+    expect(removed).toBe(false); // the driver answered the delete with no rows
+  });
+});
 
 describe('media-server store — setHealth', () => {
   it('matches the probed configuration', async () => {
