@@ -205,12 +205,18 @@ const [movieLibrary] = await db
   })
   .returning({ id: schema.mediaLibraries.id });
 
-// Pre-existing series for attribution testing: an item carrying this TMDB id
-// must match it by provider id even when its title differs.
+// Pre-existing series for attribution testing: episodes match it through
+// the synced SERIES item's series-level TMDB id (issue #278) — episode
+// items carry their own episode-level ids, which are never read.
 const [existingSeries] = await db
   .insert(schema.tvSeries)
   .values({ title: 'Existing Show (2019)', tmdbId: 424242 })
   .returning({ id: schema.tvSeries.id });
+
+// A series row carrying an episode-level TMDB id — the shape the old
+// engine wrote (issue #278). The synced series item seeded below anchors
+// the repair to the series-level id.
+await db.insert(schema.tvSeries).values({ title: 'Broken Match (2020)', tmdbId: 999999 });
 
 async function seedItem(libraryId, externalId, title, contentType, details) {
   const [row] = await db
@@ -221,8 +227,9 @@ async function seedItem(libraryId, externalId, title, contentType, details) {
 }
 
 const items = {
-  // Walker numbering + string provider id (Jellyfin sends ProviderIds as
-  // strings): matches the pre-existing series by TMDB id, not by title.
+  // Walker numbering + the episode's OWN TMDB id (episode-level —
+  // issue #278; Jellyfin sends ProviderIds as strings): the match runs
+  // through the synced series item's series-level id, not through this.
   // Scene-style quality tokens grade on write (issue #110).
   pilot: await seedItem(tvLibrary.id, 'ep-1', 'Pilot', 'episode', {
     filePath: '/tv/Existing Show (2019)/Season 01/Existing Show S01E01.1080p.WEB-DL.mkv',
@@ -273,7 +280,16 @@ const items = {
     seriesTitle: 'Weird Show',
   }),
 };
-pass(`seeded 6 TV episodes + 2 non-TV items + 1 pre-existing series`);
+// Synced series items (issue #278): the series-level TMDB ids live HERE —
+// the 'Broken Match' item anchors the repair of the wrong-id series row.
+await seedItem(tvLibrary.id, 'series-1', 'Existing Show (2019)', 'series', {
+  providerIds: { Tmdb: '424242' },
+});
+await seedItem(tvLibrary.id, 'series-2', 'Broken Match (2020)', 'series', {
+  providerIds: { Tmdb: '555555' },
+});
+
+pass(`seeded 6 TV episodes + 2 non-TV items + 2 series rows + 2 series items`);
 
 const tvItemIds = new Set([
   items.pilot,
@@ -293,6 +309,7 @@ console.log(JSON.stringify(run1, null, 2));
 checkEqual('only TV-library episodes were scanned', run1.itemsScanned, 6);
 checkEqual('provider-id and title attribution matched the existing series', run1.seriesMatched, 3);
 checkEqual('the unmatched show was created', run1.seriesCreated, 1);
+checkEqual('the episode-level series id was repaired', run1.seriesIdRepaired, 1);
 checkEqual('episode rows written (multi-episode expanded)', run1.episodesWritten, 5);
 checkEqual('scene-named files graded on write (#110)', run1.episodesGraded, 4);
 const unparsed = new Map(run1.unparsed.map((entry) => [entry.itemId, entry.reason]));
@@ -304,11 +321,13 @@ checkEqual('parse success rate', run1.parseSuccessRate, 0.667);
 // ------------------------------------------------------------ assert rows 1
 step('asserting imported rows');
 const series = await db.select().from(schema.tvSeries);
-checkEqual('exactly two series exist (pre-existing + created)', series.length, 2);
+checkEqual('exactly three series exist (pre-existing + broken + created)', series.length, 3);
 const existingRow = series.find((row) => row.title === 'Existing Show (2019)');
 const createdRow = series.find((row) => row.title === 'Brand New Show (2023)');
+const brokenRow = series.find((row) => row.title === 'Broken Match (2020)');
 check('pre-existing series kept its TMDB id', existingRow?.tmdbId === 424242, `got ${String(existingRow?.tmdbId)}`);
 check('created series has no TMDB id', createdRow !== undefined && createdRow.tmdbId === null);
+check('the broken series was repaired to the series-level id', brokenRow?.tmdbId === 555555, `got ${String(brokenRow?.tmdbId)}`);
 check(
   'no series was created for unparseable or non-TV items',
   !series.some(
@@ -377,6 +396,7 @@ const run2 = await runTvImport(store);
 console.log(JSON.stringify(run2, null, 2));
 checkEqual('nothing was created the second time', run2.seriesCreated, 0);
 checkEqual('every attributable item matched its series', run2.seriesMatched, 4);
+checkEqual('the repair settled', run2.seriesIdRepaired, 0);
 checkEqual('the same five episode rows were upserted', run2.episodesWritten, 5);
 checkEqual('the same rows re-graded', run2.episodesGraded, 4);
 checkEqual('same items scanned', run2.itemsScanned, 6);
@@ -384,7 +404,7 @@ checkEqual('same parse success rate', run2.parseSuccessRate, 0.667);
 const seriesAfter = await db.select().from(schema.tvSeries);
 const seasonsAfter = await db.select().from(schema.tvSeasons);
 const episodesAfter = await db.select().from(schema.tvEpisodes);
-checkEqual('series count unchanged', seriesAfter.length, 2);
+checkEqual('series count unchanged', seriesAfter.length, 3);
 checkEqual('season count unchanged', seasonsAfter.length, 2);
 checkEqual('episode count unchanged', episodesAfter.length, 5);
 
