@@ -9,7 +9,11 @@
 
 export interface FetchResponse {
   status: number;
-  headers: { get(name: string): string | null };
+  headers: {
+    get(name: string): string | null;
+    /** One entry per Set-Cookie header; `get` joins them with commas. */
+    getSetCookie?(): string[];
+  };
   json(): Promise<unknown>;
   /** Plex speaks XML; the library walkers (issue #62) need the raw text. */
   text(): Promise<string>;
