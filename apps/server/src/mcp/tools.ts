@@ -373,8 +373,8 @@ export function createMcpTools(deps: McpToolDeps): McpToolDefinition[] {
       name: 'get_missing',
       description:
         'The tracked TV episodes that are monitored, past their air date, and still missing a file, ' +
-        'oldest first. Answers at most limit episodes (default 100); total counts them all, and when ' +
-        'truncated is true, pass offset for more.',
+        'oldest first. Specials (season 0) are left out. Answers at most limit episodes (default 100); ' +
+        'total counts them all, and when truncated is true, pass offset for more.',
       inputSchema: GET_MISSING_INPUT.shape,
       run: async (args) => {
         const input = GET_MISSING_INPUT.parse(args);

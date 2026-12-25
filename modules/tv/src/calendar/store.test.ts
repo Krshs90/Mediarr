@@ -1,5 +1,11 @@
+import { schema, type MediarrDb } from '@mediarr/db';
+import { drizzle } from 'drizzle-orm/pg-proxy';
 import { describe, expect, it } from 'vitest';
-import { toCalendarEpisodeDto, type TvCalendarEpisodeRow } from './store.js';
+import {
+  createTvCalendarStore,
+  toCalendarEpisodeDto,
+  type TvCalendarEpisodeRow,
+} from './store.js';
 
 function row(overrides: Partial<TvCalendarEpisodeRow> = {}): TvCalendarEpisodeRow {
   return {
@@ -61,5 +67,28 @@ describe('toCalendarEpisodeDto — quality slot (issue #112)', () => {
       hasFile: true,
       quality: null,
     });
+  });
+});
+
+describe('listMissingEpisodes — specials (#297)', () => {
+  it('leaves season 0 out of the missing list but not out of the calendar', async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db = drizzle(
+      async (sql, params) => {
+        queries.push({ sql, params });
+        return { rows: [] };
+      },
+      { schema },
+    ) as unknown as MediarrDb;
+    const now = new Date('2026-12-23T12:00:00.000Z');
+    const store = createTvCalendarStore(db);
+
+    await store.listMissingEpisodes(now);
+    await store.listEpisodesInWindow(now, now);
+
+    const [missing, calendar] = queries;
+    expect(missing?.sql).toContain('"tv_seasons"."season_number" <>');
+    expect(missing?.params).toContain(0);
+    expect(calendar?.sql).not.toContain('"season_number" <>');
   });
 });
