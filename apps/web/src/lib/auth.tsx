@@ -13,15 +13,34 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** The signed-in user, or null when the server says there is no session. */
+async function fetchSession(): Promise<{ user: UserDto } | null> {
+  try {
+    return await api.me();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null;
+    throw err;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const meQuery = useQuery({
     queryKey: ['me'],
-    queryFn: api.me,
+    queryFn: fetchSession,
     retry: false,
   });
 
-  useEffect(() => onUnauthorized(() => queryClient.setQueryData(['me'], null)), [queryClient]);
+  // One refused call does not prove the session is gone: it may have been sent
+  // under an earlier session, or landed while a password change re-stamped this
+  // one. Ask the server; concurrent refusals share a single check.
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        void queryClient.invalidateQueries({ queryKey: ['me'] }, { cancelRefetch: false });
+      }),
+    [queryClient],
+  );
 
   const user = meQuery.data?.user ?? null;
 

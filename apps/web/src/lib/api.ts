@@ -89,12 +89,26 @@ export class ApiError extends Error {
 type UnauthorizedListener = () => void;
 const unauthorizedListeners = new Set<UnauthorizedListener>();
 
-/** Subscribe to 401 responses from authenticated API calls. */
+/**
+ * Subscribe to API calls the server refused for lack of a live session. The
+ * session check itself (/auth/me) does not notify: its caller reads the 401.
+ */
 export function onUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
   return () => {
     unauthorizedListeners.delete(listener);
   };
+}
+
+const ME_PATH = '/api/v1/auth/me';
+
+/**
+ * True for the session check's 401. A 401 alone is not enough: a wrong
+ * password (login, change-password) answers 401 invalid_credentials.
+ */
+function isMissingSession(error: ApiError): boolean {
+  const code = (error.body as { error?: unknown } | null)?.error;
+  return error.status === 401 && code === 'unauthenticated';
 }
 
 function parseRetryAfterSeconds(header: string | null): number | undefined {
@@ -121,7 +135,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       await res.json().catch(() => null),
       parseRetryAfterSeconds(res.headers?.get('Retry-After') ?? null),
     );
-    if (res.status === 401 && path !== '/api/v1/auth/login') {
+    if (isMissingSession(error) && path !== ME_PATH) {
       for (const listener of unauthorizedListeners) listener();
     }
     throw error;
@@ -132,7 +146,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>('/api/v1/health'),
-  me: () => request<{ user: UserDto }>('/api/v1/auth/me'),
+  me: () => request<{ user: UserDto }>(ME_PATH),
   login: (body: LoginRequest) =>
     request<{ user: UserDto }>('/api/v1/auth/login', {
       method: 'POST',
